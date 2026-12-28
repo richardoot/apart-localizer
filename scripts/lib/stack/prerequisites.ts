@@ -44,7 +44,7 @@ export function checkNode(version: string, engines: string): Check {
   if (String(actual[0]) !== major) {
     return {
       ok: false,
-      message: `Node ${version} : attendu ${engines} (volta ou nvm ; le dépôt fixe la version dans package.json).`,
+      message: `Node ${version} : attendu ${engines} (Vite+ \`vp env\` ou nvm ; le dépôt fixe la version dans .node-version).`,
     }
   }
   return { ok: true, message: `Node ${version}` }
@@ -64,7 +64,7 @@ export function checkPnpm(version: string, packageManager: string): Check {
   if (actual[0] !== expected[0]) {
     return {
       ok: false,
-      message: `pnpm ${actual.join('.')} : attendu ${wanted} (\`corepack enable\` ou volta).`,
+      message: `pnpm ${actual.join('.')} : attendu ${wanted} (Vite+ \`vp env\` ou \`corepack enable\`).`,
     }
   }
   if (compareVersions(actual, expected) !== 0) {

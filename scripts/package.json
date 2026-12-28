@@ -7,9 +7,6 @@
   "engines": {
     "node": "24.x"
   },
-  "volta": {
-    "extends": "../package.json"
-  },
   "scripts": {
     "import:artifact": "tsx import-artifact.ts",
     "import:rent-control": "tsx import-rent-control.ts",

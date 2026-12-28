@@ -23,8 +23,8 @@ Puis http://localhost:5173, « Connexion locale » : `demo@apart.local` / `demo-
 
 | Outil         | Version                                              | Remarque                                                                                                                                                              |
 | ------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node          | 24.x (`engines`)                                     | volta lit `package.json` ; sinon nvm                                                                                                                                  |
-| pnpm          | 12.5.1 (`packageManager`)                            | `corepack enable`, ou volta                                                                                                                                           |
+| Node          | 24 (`.node-version`)                                 | Vite+ (`vp env`) lit `.node-version` ; sinon nvm                                                                                                                      |
+| pnpm          | 12.5.1 (`packageManager`)                            | Vite+ (`vp env`), ou `corepack enable`                                                                                                                                |
 | Supabase CLI  | 3.0 au moins                                         | [installation](https://supabase.com/docs/guides/local-development/cli/getting-started) : binaire des releases GitHub, `npm i -g supabase`, ou gestionnaire de paquets |
 | podman/docker | podman 5 ou plus avec une machine (macOS), ou Docker | `podman machine init` une fois ; `stack:up` démarre la machine si elle est arrêtée et trouve son socket                                                               |
 

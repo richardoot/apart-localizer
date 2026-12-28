@@ -73,8 +73,8 @@ pnpm dev                       # api sur http://localhost:3000, web sur http://l
 ```
 
 Puis http://localhost:5173, « Connexion locale » : `demo@apart.local` / `demo-apart-local`
-(ou `demo2@apart.local` pour l'autre membre). Prérequis : Node 24, pnpm 12.5.1 (`corepack
-enable` ou volta), le [Supabase CLI](https://supabase.com/docs/guides/local-development) 3.0 ou
+(ou `demo2@apart.local` pour l'autre membre). Prérequis : Node 24, pnpm 12.5.1 (Vite+ `vp env`
+ou `corepack enable`), le [Supabase CLI](https://supabase.com/docs/guides/local-development) 3.0 ou
 plus, podman (ou Docker). Tout est détaillé dans
 [docs/developpement-local.md](docs/developpement-local.md) : ce que fait chaque commande, les
 jeux de données, les comptes de démo, le test du MCP (Claude Code, inspecteur), du partage et du

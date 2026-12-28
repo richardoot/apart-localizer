@@ -6,9 +6,6 @@
   "engines": {
     "node": "24.x"
   },
-  "volta": {
-    "extends": "../../package.json"
-  },
   "scripts": {
     "build": "pnpm prisma:generate && nest build",
     "build:vercel": "pnpm prisma:generate && pnpm prisma:deploy && nest build && pnpm check:vercel-runtime",

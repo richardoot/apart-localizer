@@ -65,8 +65,5 @@
     "*.{js,ts,vue,json,md,yaml,yml,css}": [
       "prettier --write"
     ]
-  },
-  "volta": {
-    "node": "24.21.0"
   }
 }

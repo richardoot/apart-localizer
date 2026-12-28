@@ -7,9 +7,6 @@
   "engines": {
     "node": "24.x"
   },
-  "volta": {
-    "extends": "../../package.json"
-  },
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --build && vite build && node scripts/check-build.mjs",

@@ -461,7 +461,7 @@ Zod en français.
 ## Commandes
 
 ```bash
-pnpm install                 # Node 24, pnpm 12.5.1 (volta ou corepack)
+pnpm install                 # Node 24, pnpm 12.5.1 (Vite+ ou corepack)
 pnpm stack:up --dataset demo # pile locale : Supabase CLI, .env fusionnés, migrations, base de test (54329), espace « Démo »
 pnpm dev                     # api (3000) + web (5173) + paquets en watch
 pnpm stack:status            # état, annonces et membres par espace ; stack:down arrête sans rien perdre
