@@ -28,6 +28,7 @@
     DRAW_MAP_ZOOM,
     DRAW_MIN_ZOOM,
   } from '@/lib/map-style'
+  import { MAP_LOCALE_FR, onStyleReady } from '@/lib/map-view'
   import {
     drawnToPerimeter,
     perimeterBounds,
@@ -232,6 +233,7 @@
       container: container.value,
       ...styleOptions(),
       ...initialView(),
+      locale: MAP_LOCALE_FR,
       fitBoundsOptions: { padding: FIT_PADDING, maxZoom: FIT_MAX_ZOOM },
       attributionControl: { compact: true },
       // Lot 26 : au toucher, hors dessin, un doigt fait défiler le panneau.
@@ -239,7 +241,8 @@
     })
     map = created
     created.addControl(new maplibregl.NavigationControl(), 'top-right')
-    created.on('load', () => {
+    // Dès le style lu : le dessin n'attend plus toutes les tuiles (ADR 0050).
+    onStyleReady(created, () => {
       ready.value = true
       renderPerimeter()
       draw = new TerraDraw({

@@ -226,3 +226,41 @@ body {
     outline-offset: 2px;
   }
 }
+
+/*
+ * ADR 0050 : les fenêtres et les boutons de MapLibre suivent le thème. Leur
+ * fond restait blanc et leur texte prenait l'encre claire du thème sombre :
+ * illisible. Le fond de carte, lui, reste clair.
+ */
+.maplibregl-popup-content {
+  background: var(--surface);
+  color: var(--fg);
+  border-radius: 0.75rem;
+  padding: 0.75rem;
+  font-family: var(--f-body);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  box-shadow: var(--shadow);
+}
+.maplibregl-popup-anchor-top .maplibregl-popup-tip,
+.maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
+.maplibregl-popup-anchor-top-right .maplibregl-popup-tip {
+  border-bottom-color: var(--surface);
+}
+.maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
+.maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
+.maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip {
+  border-top-color: var(--surface);
+}
+.maplibregl-popup-anchor-left .maplibregl-popup-tip {
+  border-right-color: var(--surface);
+}
+.maplibregl-popup-anchor-right .maplibregl-popup-tip {
+  border-left-color: var(--surface);
+}
+@media (pointer: coarse) {
+  .maplibregl-ctrl-group button {
+    width: 44px;
+    height: 44px;
+  }
+}

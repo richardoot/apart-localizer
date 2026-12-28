@@ -5,6 +5,7 @@ import App from './App.vue'
 import router from './router'
 import { useAuthStore } from './stores/auth'
 import { useBaseMapStore } from './stores/base-map'
+import { useMapDisplayStore } from './stores/map-display'
 import { useThemeStore } from './stores/theme'
 import { useFeedbackStore } from './stores/feedback'
 import { useLeaveGuardStore } from './stores/leave-guard'
@@ -29,12 +30,15 @@ useThemeStore().initialize()
 
 const auth = useAuthStore()
 const baseMap = useBaseMapStore()
+const mapDisplay = useMapDisplayStore()
 watch(
   () => auth.user?.id,
   id => {
     setSentryUser(id)
     // Le fond de carte de cette personne sur cet appareil (lot 10).
     baseMap.load(id)
+    // Les couches allumées de la carte des annonces, de même (ADR 0050).
+    mapDisplay.load(id)
   },
   { immediate: true }
 )

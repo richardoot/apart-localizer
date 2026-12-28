@@ -24,12 +24,23 @@ import {
   formatEurosPerM2,
   formatSurface,
 } from './format'
+import { isOnMarkerOrPopup } from './map-view'
 
 /** Une collection vide, pour éteindre une couche sans la retirer. */
 export const EMPTY_COLLECTION = {
   type: 'FeatureCollection' as const,
   features: [] as unknown[],
 }
+
+/** Couleurs des arrêts et des ventes : une seule source, carte et légende. */
+export const POINT_COLORS = {
+  tram: '#dc2626',
+  bus: '#6b7280',
+  dvf: '#7c3aed',
+} as const
+
+/** Le contour des périmètres des critères et du rayon. */
+export const CRITERIA_COLOR = '#0e6b63'
 
 /** Couleurs des zones d'encadrement (1 à 4). */
 export const RENT_ZONE_COLORS: Record<number, string> = {
@@ -91,11 +102,16 @@ export function perimeterLayers(
   ]
 }
 
+/** La dernière collection posée sur chaque source : la même ne repart pas. */
+const lastData = new WeakMap<object, unknown>()
+
 /**
  * Pose ou met à jour une source GeoJSON et ses couches : une source par
  * couche de contexte, des données vides quand la couche est éteinte. Les
  * couches sont marquées comme couches de l'application (`metadata`) : un
  * changement de fond les recopie avec leurs données (lib/base-maps.ts).
+ * Une collection inchangée n'est pas renvoyée : cocher une case ne fait plus
+ * recalculer toutes les autres couches (contours des quartiers compris).
  */
 export function upsertGeoJsonLayer(
   map: MapLibreMap,
@@ -110,6 +126,8 @@ export function upsertGeoJsonLayer(
     GeoJSONSource['setData']
   >[0]
   if (source) {
+    if (lastData.get(source) === geojson) return
+    lastData.set(source, geojson)
     source.setData(geojson)
     return
   }
@@ -118,6 +136,8 @@ export function upsertGeoJsonLayer(
     data: geojson,
     ...(attribution ? { attribution } : {}),
   })
+  const added: unknown = map.getSource(sourceId)
+  if (added) lastData.set(added, geojson)
   for (const layer of layers) {
     map.addLayer({
       id: layer.id,
@@ -133,7 +153,7 @@ export function upsertGeoJsonLayer(
 
 export const CRITERIA_LAYERS: readonly LayerStyle[] = perimeterLayers(
   'criteria',
-  '#0e6b63',
+  CRITERIA_COLOR,
   { dashed: true, selectable: true }
 )
 
@@ -395,6 +415,17 @@ export const POPUP_LAYER_IDS = [
   'fitness-points',
 ] as const
 
+/** Les couches de points propres à la carte du quartier d'une fiche. */
+export const CONTEXT_COMPARABLES_LAYER = 'context-comparables-points'
+export const CONTEXT_POPUP_LAYER_IDS = [
+  'context-tram-point',
+  'athletics-points',
+  'drives-preferred-points',
+  'drives-other-points',
+  'fitness-points',
+  CONTEXT_COMPARABLES_LAYER,
+] as const
+
 /** La couche des contours, pour le survol et le clic. */
 export const NEIGHBOURHOOD_HIT_LAYER = 'neighbourhoods-fill'
 
@@ -408,6 +439,7 @@ const str = (value: unknown): string | null =>
 export const NEIGHBOURHOOD_HOVER_SOURCE = 'neighbourhood-hover'
 
 interface LayerEvent {
+  originalEvent?: Event
   point?: { x: number; y: number }
   features?: Array<{ properties?: Record<string, unknown> | null }>
 }
@@ -429,7 +461,11 @@ export function bindNeighbourhoodHover(
     ) => void
   }
 ): void {
+  let current: unknown = null
   const highlight = (feature: unknown): void => {
+    // Le pointeur bouge dans le même quartier : rien à redessiner.
+    if (feature === current) return
+    current = feature
     upsertGeoJsonLayer(
       map,
       NEIGHBOURHOOD_HOVER_SOURCE,
@@ -438,6 +474,12 @@ export function bindNeighbourhoodHover(
     )
   }
   map.on('mousemove', NEIGHBOURHOOD_HIT_LAYER, (event: LayerEvent) => {
+    // Sur un repère ou une fenêtre, c'est l'annonce que l'on regarde.
+    if (isOnMarkerOrPopup(event)) {
+      highlight(null)
+      options.onHover(null, null)
+      return
+    }
     const code = event.features?.[0]?.properties?.code
     const feature =
       options.features()?.features.find(f => f.properties.code === code) ?? null
@@ -561,7 +603,10 @@ export function layerFeaturePopupHtml(feature: {
   }
   const num = (value: unknown): number | null =>
     typeof value === 'number' && Number.isFinite(value) ? value : null
-  if (feature.layer?.id === 'dvf-sales-points') {
+  if (
+    feature.layer?.id === 'dvf-sales-points' ||
+    feature.layer?.id === CONTEXT_COMPARABLES_LAYER
+  ) {
     const price = num(p.price)
     const surface = num(p.surface)
     const perM2 = num(p.pricePerM2)

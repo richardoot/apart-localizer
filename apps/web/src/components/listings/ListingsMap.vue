@@ -1,6 +1,5 @@
 <script setup lang="ts">
   import UiButton from '@/components/ui/UiButton.vue'
-  import UiCheckbox from '@/components/ui/UiCheckbox.vue'
   import UiSegmented from '@/components/ui/UiSegmented.vue'
   import {
     computed,
@@ -30,12 +29,14 @@
   import { useBaseMap } from '@/composables/useBaseMap'
   import type {
     MapLayerData,
+    MapLayerStatus,
     MapLayerToggles,
   } from '@/composables/useMapLayers'
   import { DEFAULT_LAYER_TOGGLES } from '@/composables/useMapLayers'
   import { circlePolygon } from '@/lib/geo-circle'
   import {
     ATHLETICS_LAYERS,
+    CRITERIA_COLOR,
     CRITERIA_LAYERS,
     DRIVE_LAYERS,
     FITNESS_LAYERS,
@@ -45,8 +46,8 @@
     NEIGHBOURHOOD_HOVER_LAYERS,
     NEIGHBOURHOOD_HOVER_SOURCE,
     NEIGHBOURHOOD_LAYERS,
+    POINT_COLORS,
     POPUP_LAYER_IDS,
-    RENT_ZONE_COLORS,
     RENT_ZONE_LAYERS,
     SURROUNDINGS_ATTRIBUTIONS,
     bindNeighbourhoodHover,
@@ -63,11 +64,20 @@
     formatPercent,
     plural,
   } from '@/lib/format'
+  import { LISTING_STATUS_LABELS, VERDICT_LABELS } from '@/lib/labels'
+  import { LISTINGS_LAYER_GROUPS } from '@/lib/map-layer-options'
+  import { groupByPoint, markerColor, markerLegend } from '@/lib/map-markers'
+  import type { MarkerColorBy, MarkerGroup } from '@/lib/map-markers'
   import {
-    LISTING_STATUS_LABELS,
-    VERDICT_COLORS,
-    VERDICT_LABELS,
-  } from '@/lib/labels'
+    HIT_TOLERANCE,
+    MAP_LOCALE_FR,
+    bindPointerCursor,
+    featureAt,
+    isOnMarkerOrPopup,
+    onStyleReady,
+    pointsBounds,
+  } from '@/lib/map-view'
+  import type { MapCamera } from '@/stores/map-display'
   import {
     DEFAULT_MAP_CENTER,
     DEFAULT_MAP_ZOOM,
@@ -75,7 +85,7 @@
     RADIUS_STEPS,
   } from '@/lib/map-style'
   import BaseMapSwitcher from '@/components/map/BaseMapSwitcher.vue'
-  import SurroundingsLegend from '@/components/map/SurroundingsLegend.vue'
+  import LayerPicker from '@/components/map/LayerPicker.vue'
   import { useMediaQuery } from '@/composables/useMediaQuery'
   import {
     COARSE_POINTER_QUERY,
@@ -93,20 +103,31 @@
    * Couches, légendes, couleur des repères et fond de carte sont repliés dans
    * un panneau posé sur la carte. Au toucher, un doigt fait défiler la page,
    * deux doigts déplacent la carte (`cooperativeGestures`).
+   *
+   * ADR 0050 : les couches se posent dès que le style du fond est lu ; chaque
+   * case porte sa légende et l'état de sa lecture ; les annonces au même
+   * endroit partagent un repère numéroté ; la carte s'ouvre sur les annonces,
+   * ou là où on l'avait laissée (`camera`).
    */
 
   const props = withDefaults(
     defineProps<{
       items: EvaluatedListing[]
       near: PointRadius | undefined
-      colorBy: 'verdict' | 'status'
+      colorBy: MarkerColorBy
       layers?: MapLayerData | null
+      /** Où en est la lecture de chaque couche allumée. */
+      layerStatus?: Partial<Record<keyof MapLayerToggles, MapLayerStatus>>
+      /** L'endroit à rouvrir ; sans lui, la carte se cadre sur les annonces. */
+      camera?: MapCamera | null
       toggles?: MapLayerToggles
       /** Lot 12 : contours des annonces placées au quartier (`GET /listings/areas`). */
       areas?: LayerFeatureCollection | null
     }>(),
     {
       layers: null,
+      layerStatus: () => ({}),
+      camera: null,
       toggles: () => ({ ...DEFAULT_LAYER_TOGGLES }),
       areas: null,
     }
@@ -115,7 +136,9 @@
     open: [id: string]
     'update:near': [near: PointRadius | undefined]
     'update:toggles': [toggles: MapLayerToggles]
-    'update:colorBy': [colorBy: 'verdict' | 'status']
+    'update:colorBy': [colorBy: MarkerColorBy]
+    'update:camera': [camera: MapCamera]
+    retryLayer: [key: keyof MapLayerToggles]
     bounds: [bbox: [number, number, number, number]]
   }>()
 
@@ -126,7 +149,7 @@
   const panelId = useId()
   const layersButton = ref<{ $el?: HTMLElement } | null>(null)
   const layerCount = computed(() => activeLayerCount(props.toggles))
-  const COLOR_OPTIONS: { value: 'verdict' | 'status'; label: string }[] = [
+  const COLOR_OPTIONS: { value: MarkerColorBy; label: string }[] = [
     { value: 'verdict', label: 'par rentabilité' },
     { value: 'status', label: 'par statut' },
   ]
@@ -140,23 +163,16 @@
     void nextTick(() => layersButton.value?.$el?.focus?.())
   }
 
-  const LAYER_LABELS: { key: keyof MapLayerToggles; label: string }[] = [
-    { key: 'criteria', label: 'Périmètres des critères' },
-    { key: 'tram', label: 'Arrêts de tram' },
-    { key: 'bus', label: 'Arrêts de bus' },
-    { key: 'dvf', label: 'Ventes DVF (3 ans)' },
-    { key: 'rentZones', label: 'Zones d’encadrement' },
-    { key: 'neighbourhoods', label: 'Quartiers' },
-    { key: 'athletics', label: 'Pistes d’athlétisme' },
-    { key: 'drives', label: 'Supermarchés drive' },
-    { key: 'fitness', label: 'Fitness Park' },
-  ]
-
-  function toggle(key: keyof MapLayerToggles, event: Event): void {
-    emit('update:toggles', {
-      ...props.toggles,
-      [key]: (event.target as HTMLInputElement).checked,
-    })
+  function toggle(key: keyof MapLayerToggles, on: boolean): void {
+    emit('update:toggles', { ...props.toggles, [key]: on })
+  }
+  function hideAllLayers(): void {
+    emit(
+      'update:toggles',
+      Object.fromEntries(
+        Object.keys(DEFAULT_LAYER_TOGGLES).map(key => [key, false])
+      ) as unknown as MapLayerToggles
+    )
   }
 
   /** Les couches de contexte, sous les marqueurs ; une couche éteinte reçoit des données vides. */
@@ -194,19 +210,19 @@
       map,
       'dvf-sales',
       on.dvf ? data?.dvf : null,
-      pointLayer('dvf-sales-points', '#7c3aed', 3)
+      pointLayer('dvf-sales-points', POINT_COLORS.dvf, 3)
     )
     upsertGeoJsonLayer(
       map,
       'bus-stops',
       on.bus ? data?.bus : null,
-      pointLayer('bus-stops-points', '#6b7280', 2.5)
+      pointLayer('bus-stops-points', POINT_COLORS.bus, 2.5)
     )
     upsertGeoJsonLayer(
       map,
       'tram-stops',
       on.tram ? data?.tram : null,
-      pointLayer('tram-stops-points', '#dc2626', 4)
+      pointLayer('tram-stops-points', POINT_COLORS.tram, 4)
     )
     upsertGeoJsonLayer(
       map,
@@ -281,22 +297,12 @@
   const radius = ref(props.near?.radiusMeters ?? DEFAULT_RADIUS_METERS)
   const radiusIndex = ref(Math.max(0, RADIUS_STEPS.indexOf(radius.value)))
 
-  const STATUS_COLORS: Record<string, string> = {
-    to_study: 'var(--muted)',
-    to_visit: 'var(--accent)',
-    visited: 'var(--accent)',
-    offer_made: 'var(--good)',
-    offer_accepted: 'var(--good)',
-    offer_refused: 'var(--bad)',
-    discarded: 'var(--line)',
-    sold_or_withdrawn: 'var(--line)',
-  }
-
-  function colorOf(item: EvaluatedListing): string {
-    return props.colorBy === 'status'
-      ? (STATUS_COLORS[item.listing.status] ?? 'var(--muted)')
-      : VERDICT_COLORS[item.evaluation.metrics.verdict]
-  }
+  /** La légende des couleurs présentes sur la carte. */
+  const colorLegend = computed(() => markerLegend(props.items, props.colorBy))
+  const hasNew = computed(() => props.items.some(item => item.isNewForMe))
+  const placedCount = computed(
+    () => props.items.filter(i => i.listing.location.point).length
+  )
 
   /**
    * Lot 12 : la forme du repère dit sa précision. Point plein (cerclé de
@@ -314,13 +320,32 @@
     none: 'h-4 w-4 rounded-full border-2 border-white shadow',
   }
 
-  function markerElement(item: EvaluatedListing): HTMLElement {
+  /** Au doigt, 44 px cliquables autour d'un repère de 16 à 24 px. */
+  const TOUCH_TARGET =
+    "pointer-coarse:before:absolute pointer-coarse:before:-inset-3 pointer-coarse:before:content-['']"
+
+  function markerElement(group: MarkerGroup): HTMLElement {
     const el = document.createElement('button')
     el.type = 'button'
-    const badge = precisionBadge(item.listing.location)
-    el.className = `${MARKER_SHAPES[badge.tone]} cursor-pointer focus:outline-none focus:ring-2 focus:ring-accent`
-    const color = colorOf(item)
-    if (badge.tone === 'district' || badge.tone === 'commune') {
+    const [first] = group.items
+    if (!first) return el
+    const several = group.items.length > 1
+    const badge = precisionBadge(first.listing.location)
+    const colors = new Set(
+      group.items.map(item => markerColor(item, props.colorBy))
+    )
+    // Des annonces de couleurs différentes : un repère neutre, le détail dans la fenêtre.
+    const color =
+      colors.size === 1 ? ([...colors][0] as string) : 'var(--muted)'
+    const shape = several
+      ? `h-7 min-w-7 rounded-full border-[3px] px-1 text-xs font-bold text-fg shadow ${badge.tone === 'commune' ? 'border-dashed' : ''}`
+      : MARKER_SHAPES[badge.tone]
+    el.className = `${shape} ${TOUCH_TARGET} cursor-pointer focus:outline-none focus:ring-2 focus:ring-accent`
+    if (several) {
+      el.textContent = String(group.items.length)
+      el.style.background = 'var(--surface)'
+      el.style.borderColor = color
+    } else if (badge.tone === 'district' || badge.tone === 'commune') {
       // Creux : la carte se voit au centre ; seul l'anneau porte la couleur.
       el.style.background = 'transparent'
       el.style.borderColor = color
@@ -328,17 +353,25 @@
       el.style.background = color
     }
     el.dataset.precision = badge.tone
-    el.setAttribute('aria-label', `${item.listing.title} — ${badge.label}`)
-    el.title = badge.label
-    el.dataset.id = item.listing.id
-    if (item.isNewForMe) el.classList.add('ring-2', 'ring-accent')
+    el.setAttribute(
+      'aria-label',
+      several
+        ? `${group.items.length} annonces au même endroit : ${group.items.map(i => i.listing.title).join(', ')} — ${badge.label}`
+        : `${first.listing.title} — ${badge.label}`
+    )
+    el.title = several
+      ? `${group.items.length} annonces ici · ${badge.label}`
+      : badge.label
+    el.dataset.id = first.listing.id
+    if (group.items.some(item => item.isNewForMe))
+      el.classList.add('ring-2', 'ring-accent')
     if (badge.tone === 'district') {
       const show = () => {
-        hoveredId.value = item.listing.id
+        hoveredId.value = first.listing.id
         renderArea()
       }
       const hide = () => {
-        if (hoveredId.value !== item.listing.id) return
+        if (hoveredId.value !== first.listing.id) return
         hoveredId.value = null
         renderArea()
       }
@@ -381,6 +414,22 @@
     )
   }
 
+  function groupPopupHtml(group: MarkerGroup): string {
+    const [first] = group.items
+    if (group.items.length === 1 && first) return popupHtml(first)
+    return (
+      `<p style="font-weight:600;margin-bottom:6px">${group.items.length} annonces au même endroit</p>` +
+      `<div style="display:grid;gap:8px;max-height:260px;overflow-y:auto">` +
+      group.items
+        .map(
+          item =>
+            `<div style="border-top:1px solid var(--line);padding-top:6px">${popupHtml(item)}</div>`
+        )
+        .join('') +
+      `</div>`
+    )
+  }
+
   function renderMarkers(): void {
     if (!map) return
     for (const marker of markers) marker.remove()
@@ -389,36 +438,68 @@
     hoveredId.value = null
     selectedId.value = null
     renderArea()
-    for (const item of props.items) {
-      const point = item.listing.location.point
-      if (!point) continue
+    for (const group of groupByPoint(props.items)) {
+      const id = group.items[0]?.listing.id ?? null
       const popup = new maplibregl.Popup({
-        offset: 12,
+        offset: 14,
         closeButton: false,
-      }).setHTML(popupHtml(item))
+        maxWidth: '280px',
+      }).setHTML(groupPopupHtml(group))
+      const element = markerElement(group)
       popup.on('open', () => {
-        popup
-          .getElement()
-          ?.querySelector<HTMLButtonElement>('[data-open]')
-          ?.addEventListener('click', () => emit('open', item.listing.id))
-        selectedId.value = item.listing.id
+        const content = popup.getElement()
+        // `onclick` et non `addEventListener` : la fenêtre garde son contenu d'une ouverture à l'autre.
+        content
+          ?.querySelectorAll<HTMLButtonElement>('[data-open]')
+          .forEach(button => {
+            button.onclick = () => emit('open', button.dataset.open as string)
+          })
+        if (content) {
+          content.onkeydown = event => {
+            if (event.key !== 'Escape') return
+            event.stopPropagation()
+            popup.remove()
+            element.focus()
+          }
+        }
+        selectedId.value = id
         renderArea()
       })
       popup.on('close', () => {
-        if (selectedId.value !== item.listing.id) return
+        if (selectedId.value !== id) return
         selectedId.value = null
         renderArea()
       })
-      const marker = new maplibregl.Marker({ element: markerElement(item) })
-        .setLngLat(point.coordinates)
+      const marker = new maplibregl.Marker({ element })
+        .setLngLat(group.coordinates)
         .setPopup(popup)
         .addTo(map)
       markers.push(marker)
     }
   }
 
+  /** Cadre la carte sur toutes les annonces placées ; faux s'il n'y en a pas. */
+  function fitListings(animate = true): boolean {
+    const bounds = pointsBounds(
+      props.items.flatMap(item =>
+        item.listing.location.point
+          ? [item.listing.location.point.coordinates]
+          : []
+      )
+    )
+    if (!map || !bounds) return false
+    map.fitBounds(bounds, { padding: 56, maxZoom: 14, animate })
+    return true
+  }
+  /** Le cadrage d'ouverture ne se fait qu'une fois : ensuite, la vue est à la personne. */
+  let framed = false
+  function frameOnce(): void {
+    if (framed || !ready.value) return
+    framed = Boolean(props.camera ?? props.near) || fitListings(false)
+  }
+
   const RADIUS_SOURCE = 'near-radius'
-  const RADIUS_LAYERS = perimeterLayers(RADIUS_SOURCE, '#0e6b63')
+  const RADIUS_LAYERS = perimeterLayers(RADIUS_SOURCE, CRITERIA_COLOR)
 
   function renderRadius(): void {
     if (!map || !ready.value) return
@@ -465,23 +546,32 @@
     const created = new maplibregl.Map({
       container: container.value,
       ...styleOptions(),
-      center: props.near
-        ? [props.near.longitude, props.near.latitude]
-        : DEFAULT_MAP_CENTER,
-      zoom: props.near ? 13 : DEFAULT_MAP_ZOOM,
+      center:
+        props.camera?.center ??
+        (props.near
+          ? [props.near.longitude, props.near.latitude]
+          : DEFAULT_MAP_CENTER),
+      zoom: props.camera?.zoom ?? (props.near ? 13 : DEFAULT_MAP_ZOOM),
+      locale: MAP_LOCALE_FR,
       attributionControl: { compact: true },
       // Lot 26 : au toucher, un doigt fait défiler la page, deux déplacent la carte.
       cooperativeGestures: coarse.value,
     })
     map = created
     created.addControl(new maplibregl.NavigationControl(), 'top-right')
-    created.on('load', () => {
+    onStyleReady(created, () => {
       ready.value = true
       renderLayers()
       renderRadius()
+      frameOnce()
       emitBounds()
     })
-    created.on('moveend', emitBounds)
+    created.on('moveend', () => {
+      emitBounds()
+      const { lng, lat } = created.getCenter()
+      emit('update:camera', { center: [lng, lat], zoom: created.getZoom() })
+    })
+    bindPointerCursor(created, POPUP_LAYER_IDS)
     bindNeighbourhoodHover(created, {
       features: () =>
         props.toggles.neighbourhoods
@@ -499,11 +589,16 @@
         setCenter(event.lngLat.lng, event.lngLat.lat)
         return
       }
+      // Le clic sur un repère ouvre déjà la fenêtre de l'annonce.
+      if (isOnMarkerOrPopup(event)) return
       // Un arrêt ou une vente sous le clic : sa fiche.
       const hit = ready.value
-        ? created.queryRenderedFeatures(event.point, {
-            layers: [...POPUP_LAYER_IDS],
-          })[0]
+        ? featureAt(
+            created,
+            event.point,
+            POPUP_LAYER_IDS,
+            coarse.value ? HIT_TOLERANCE.coarse : HIT_TOLERANCE.fine
+          )
         : undefined
       if (hit) {
         new maplibregl.Popup({ offset: 8, closeButton: false })
@@ -515,9 +610,7 @@
       // Le quartier sous le clic (utile sans survol, sur un téléphone).
       const area =
         ready.value && props.toggles.neighbourhoods
-          ? created.queryRenderedFeatures(event.point, {
-              layers: [NEIGHBOURHOOD_HIT_LAYER],
-            })[0]
+          ? featureAt(created, event.point, [NEIGHBOURHOOD_HIT_LAYER])
           : undefined
       if (area) {
         new maplibregl.Popup({ offset: 8, closeButton: false })
@@ -529,14 +622,32 @@
     renderMarkers()
   })
 
+  /** Échap abandonne le placement du point, où que soit le focus. */
+  function onPlacingKey(event: KeyboardEvent): void {
+    if (event.key === 'Escape') placing.value = false
+  }
+  watch(placing, on => {
+    if (on) window.addEventListener('keydown', onPlacingKey)
+    else window.removeEventListener('keydown', onPlacingKey)
+  })
+
   onBeforeUnmount(() => {
+    window.removeEventListener('keydown', onPlacingKey)
     for (const marker of markers) marker.remove()
     map?.remove()
     map = null
   })
 
-  watch(() => [props.items, props.colorBy], renderMarkers, { deep: false })
-  watch(() => [props.layers, props.toggles], renderLayers, { deep: true })
+  watch(
+    () => [props.items, props.colorBy],
+    () => {
+      renderMarkers()
+      frameOnce()
+    }
+  )
+  // Pas de `deep` : la page remplace ces objets, et parcourir des milliers de
+  // coordonnées à chaque case cochée figeait la carte.
+  watch(() => [props.layers, props.toggles], renderLayers)
   watch(() => props.areas, renderArea)
   watch(
     () => props.near,
@@ -625,21 +736,28 @@
       >
         {{ layersButtonLabel(layerCount) }}
       </UiButton>
-      <span class="ml-auto text-sm text-muted">
-        {{
-          plural(
-            items.filter(i => i.listing.location.point).length,
-            'annonce placée',
-            'annonces placées'
-          )
-        }}
+      <UiButton
+        v-if="placedCount > 0"
+        size="sm"
+        icon="search"
+        data-testid="fit-listings"
+        @click="fitListings()"
+      >
+        Tout voir
+      </UiButton>
+      <span class="sr-only text-sm text-muted sm:not-sr-only sm:ml-auto">
+        {{ plural(placedCount, 'annonce placée', 'annonces placées') }}
       </span>
     </div>
     <div class="relative">
       <div
         ref="container"
-        class="h-[calc(100dvh-var(--bottom-nav,0px)-16rem)] min-h-[360px] w-full overflow-hidden rounded-2xl border border-line sm:h-[60vh]"
-        :class="placing ? 'ring-2 ring-accent' : ''"
+        class="h-[calc(100dvh-var(--bottom-nav,0px)-16rem)] min-h-[360px] w-full overflow-hidden rounded-2xl border border-line sm:h-[70vh]"
+        :class="
+          placing
+            ? 'ring-2 ring-accent [&_.maplibregl-canvas-container]:cursor-crosshair [&_.maplibregl-marker]:pointer-events-none'
+            : ''
+        "
         role="region"
         aria-label="Carte des annonces"
       />
@@ -649,7 +767,7 @@
         :id="panelId"
         role="group"
         aria-label="Couches et légende"
-        class="absolute top-2 left-2 z-10 grid max-h-[calc(100%-1rem)] w-[min(22rem,calc(100%-4.5rem))] gap-3 overflow-y-auto rounded-xl border border-line bg-surface p-3 text-sm text-fg shadow-lg"
+        class="absolute inset-x-2 bottom-2 z-10 grid max-h-[60%] gap-3 overscroll-contain sm:inset-x-auto sm:top-2 sm:bottom-auto sm:left-2 sm:max-h-[calc(100%-1rem)] sm:w-[22rem] overflow-y-auto rounded-xl border border-line bg-surface p-3 text-sm text-fg shadow-lg"
         data-testid="layers-panel"
         @keydown.esc.stop="closeLayers"
       >
@@ -664,33 +782,54 @@
             @click="closeLayers"
           />
         </div>
-        <div class="grid gap-1">
-          <span class="text-xs text-muted">Fond de carte</span>
-          <BaseMapSwitcher
-            class="w-fit"
-            :model-value="baseMap"
-            @update:model-value="setBaseMap"
-          />
-        </div>
-        <div class="grid gap-1">
-          <span class="text-xs text-muted">Couleur des repères</span>
+        <LayerPicker
+          :groups="LISTINGS_LAYER_GROUPS"
+          :toggles="toggles"
+          :status="layerStatus"
+          @toggle="toggle"
+          @retry="key => emit('retryLayer', key)"
+        />
+        <UiButton
+          v-if="layerCount > 0"
+          size="sm"
+          class="w-fit"
+          data-testid="layers-none"
+          @click="hideAllLayers"
+        >
+          Tout masquer
+        </UiButton>
+        <div class="grid gap-1.5 border-t border-line pt-3">
+          <span class="text-xs font-semibold text-muted"
+            >Couleur des repères</span
+          >
           <UiSegmented
             v-model="colorModel"
             :options="COLOR_OPTIONS"
             label="Couleur des repères"
             data-testid="color-by"
           />
-        </div>
-        <div class="grid gap-0" role="group" aria-label="Couches de la carte">
-          <span class="text-xs text-muted">Couches</span>
-          <UiCheckbox
-            v-for="layer in LAYER_LABELS"
-            :key="layer.key"
-            :label="layer.label"
-            :model-value="toggles[layer.key]"
-            :data-layer="layer.key"
-            @change="toggle(layer.key, $event)"
-          />
+          <ul
+            class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted"
+            data-testid="color-legend"
+          >
+            <li
+              v-for="entry in colorLegend"
+              :key="entry.label"
+              class="flex items-center gap-1"
+            >
+              <span
+                class="inline-block size-3 rounded-full"
+                :style="{ background: entry.color }"
+                aria-hidden="true"
+              />{{ entry.label }} ({{ entry.count }})
+            </li>
+            <li v-if="hasNew" class="flex items-center gap-1">
+              <span
+                class="inline-block size-3 rounded-full ring-2 ring-accent"
+                aria-hidden="true"
+              />nouvelle pour toi
+            </li>
+          </ul>
         </div>
         <div
           class="grid gap-1 text-xs text-muted"
@@ -718,25 +857,16 @@
             />
             commune seulement ({{ precisionCounts.commune }})
           </span>
+          <span>Un nombre : plusieurs annonces au même endroit.</span>
         </div>
-        <SurroundingsLegend :toggles="toggles" class="text-xs" />
-        <span
-          v-if="toggles.rentZones"
-          class="flex flex-wrap items-center gap-2 text-xs text-muted"
-          data-testid="rent-zone-legend"
-        >
-          Zones :
-          <span
-            v-for="(color, zone) in RENT_ZONE_COLORS"
-            :key="zone"
-            class="flex items-center gap-1"
-          >
-            <span
-              class="inline-block h-2.5 w-2.5 rounded-sm"
-              :style="{ background: color }"
-            />{{ zone }}
-          </span>
-        </span>
+        <div class="grid gap-1 border-t border-line pt-3">
+          <span class="text-xs font-semibold text-muted">Fond de carte</span>
+          <BaseMapSwitcher
+            class="w-fit"
+            :model-value="baseMap"
+            @update:model-value="setBaseMap"
+          />
+        </div>
       </div>
       <div
         v-if="hoverLabel && hoverPoint"

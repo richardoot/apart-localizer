@@ -76,7 +76,7 @@ vi.mock('@/composables/useSearchCriteria', () => ({
 }))
 vi.mock('@/composables/useMapLayers', () => ({
   DEFAULT_LAYER_TOGGLES: {},
-  useMapLayers: () => ref({}),
+  useMapLayers: () => ({ data: ref({}), status: ref({}), retry: vi.fn() }),
 }))
 // Lot 20 : la liste lit les membres (une colonne d'avis chacun).
 vi.mock('@/composables/useWorkspace', () => ({

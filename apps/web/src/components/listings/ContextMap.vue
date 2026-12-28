@@ -1,5 +1,4 @@
 <script setup lang="ts">
-  import UiCheckbox from '@/components/ui/UiCheckbox.vue'
   import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
   import '@/lib/maplibre-worker'
   import * as maplibregl from 'maplibre-gl'
@@ -15,9 +14,12 @@
   } from '@/composables/useMapLayers'
   import {
     ATHLETICS_LAYERS,
+    CRITERIA_COLOR,
     CRITERIA_LAYERS,
     DRIVE_LAYERS,
     FITNESS_LAYERS,
+    CONTEXT_COMPARABLES_LAYER,
+    CONTEXT_POPUP_LAYER_IDS,
     LISTING_AREA_COLOR,
     LISTING_AREA_LAYERS,
     LISTING_AREA_SOURCE,
@@ -26,7 +28,7 @@
     NEIGHBOURHOOD_HOVER_LAYERS,
     NEIGHBOURHOOD_HOVER_SOURCE,
     NEIGHBOURHOOD_LAYERS,
-    POPUP_LAYER_IDS,
+    POINT_COLORS,
     SURROUNDINGS_ATTRIBUTIONS,
     bindNeighbourhoodHover,
     layerFeaturePopupHtml,
@@ -36,9 +38,19 @@
     surroundingsFrame,
     upsertGeoJsonLayer,
   } from '@/lib/map-layers'
+  import { LAYER_OPTIONS } from '@/lib/map-layer-options'
+  import { COARSE_POINTER_QUERY } from '@/lib/map-draw'
+  import {
+    HIT_TOLERANCE,
+    MAP_LOCALE_FR,
+    bindPointerCursor,
+    featureAt,
+    onStyleReady,
+  } from '@/lib/map-view'
+  import { useMediaQuery } from '@/composables/useMediaQuery'
   import { criteriaFeatures } from '@/lib/perimeter'
   import BaseMapSwitcher from '@/components/map/BaseMapSwitcher.vue'
-  import SurroundingsLegend from '@/components/map/SurroundingsLegend.vue'
+  import LayerPicker from '@/components/map/LayerPicker.vue'
 
   /**
    * Carte du quartier de la fiche : l'annonce, l'arrêt de tram et les
@@ -56,11 +68,17 @@
   const ready = ref(false)
   const { baseMap, setBaseMap, styleOptions } = useBaseMap(() => map)
 
-  const LAYER_LABELS: { key: SurroundingsLayerKey; label: string }[] = [
-    { key: 'neighbourhoods', label: 'Quartiers' },
-    { key: 'athletics', label: 'Pistes' },
-    { key: 'drives', label: 'Drives' },
-    { key: 'fitness', label: 'Fitness Park' },
+  const coarse = useMediaQuery(COARSE_POINTER_QUERY)
+  const LAYER_GROUPS = [
+    {
+      label: 'Quartier et équipements',
+      layers: [
+        LAYER_OPTIONS.neighbourhoods,
+        LAYER_OPTIONS.athletics,
+        LAYER_OPTIONS.drives,
+        LAYER_OPTIONS.fitness,
+      ],
+    },
   ]
   // Les contours sont allumés d'emblée : c'est la carte du quartier.
   const toggles = ref<Pick<MapLayerToggles, SurroundingsLayerKey>>({
@@ -70,7 +88,11 @@
     fitness: false,
   })
   // Ces couches se chargent entières (pas d'emprise) : la vue n'est pas suivie.
-  const layers = useMapLayers(toggles, null)
+  const {
+    data: layers,
+    status: layerStatus,
+    retry: retryLayer,
+  } = useMapLayers(toggles, null)
   // Lot 12 : le contour du quartier retenu d'une annonce placée au quartier.
   const areas = useListingAreas(
     computed(() => props.context.precision === 'district')
@@ -86,11 +108,8 @@
       : listingAreaCollection(null, null)
   )
 
-  function onToggle(key: SurroundingsLayerKey, event: Event): void {
-    toggles.value = {
-      ...toggles.value,
-      [key]: (event.target as HTMLInputElement).checked,
-    }
+  function onToggle(key: keyof MapLayerToggles, on: boolean): void {
+    toggles.value = { ...toggles.value, [key]: on }
   }
 
   function feature(
@@ -105,6 +124,13 @@
       properties: { ...extra, label, marker: kind },
     }
   }
+
+  /** Les points toujours montrés : sans légende, rien ne disait ce qu'ils sont. */
+  const FIXED_LEGEND = [
+    { color: CRITERIA_COLOR, label: 'annonce' },
+    { color: POINT_COLORS.tram, label: 'tram le plus proche' },
+    { color: POINT_COLORS.dvf, label: 'ventes comparables' },
+  ]
 
   /** Les équipements les plus proches du contexte, comme ceux des couches. */
   const nearest = computed(() => {
@@ -211,11 +237,19 @@
             feature(
               s.point?.coordinates as [number, number],
               'dvf',
-              `${s.mutationDate} · ${Math.round(s.pricePerM2)} €/m²`
+              `${s.mutationDate} · ${Math.round(s.pricePerM2)} €/m²`,
+              {
+                date: s.mutationDate,
+                price: s.price,
+                surface: s.surface,
+                pricePerM2: s.pricePerM2,
+                rooms: s.rooms,
+                address: s.address,
+              }
             )
           ),
       },
-      pointLayer('context-comparables-points', '#7c3aed', 4)
+      pointLayer(CONTEXT_COMPARABLES_LAYER, POINT_COLORS.dvf, 4)
     )
     upsertGeoJsonLayer(
       map,
@@ -237,7 +271,7 @@
             ]
           : [],
       },
-      pointLayer('context-tram-point', '#dc2626', 6)
+      pointLayer('context-tram-point', POINT_COLORS.tram, 6)
     )
     upsertGeoJsonLayer(
       map,
@@ -269,7 +303,7 @@
           ? [feature(c.point.coordinates, 'listing', 'Annonce')]
           : [],
       },
-      pointLayer('context-listing-point', '#0e6b63', 7)
+      pointLayer('context-listing-point', CRITERIA_COLOR, 7)
     )
   }
 
@@ -304,9 +338,16 @@
       center: point.coordinates,
       zoom: 14.5,
       attributionControl: { compact: true },
+      locale: MAP_LOCALE_FR,
+      // Au toucher, un doigt fait défiler la fiche, deux déplacent la carte.
+      cooperativeGestures: coarse.value,
     })
     map = created
-    created.on('load', () => {
+    created.addControl(
+      new maplibregl.NavigationControl({ showCompass: false }),
+      'top-right'
+    )
+    onStyleReady(created, () => {
       ready.value = true
       render()
       // Cadrage initial : l'annonce et ses équipements proches (3 km au plus).
@@ -325,16 +366,18 @@
         hoverPoint.value = at
       },
     })
+    bindPointerCursor(created, CONTEXT_POPUP_LAYER_IDS)
     created.on('click', event => {
       if (!ready.value) return
       const hit =
-        created.queryRenderedFeatures(event.point, {
-          layers: [...POPUP_LAYER_IDS, 'context-tram-point'],
-        })[0] ??
+        featureAt(
+          created,
+          event.point,
+          CONTEXT_POPUP_LAYER_IDS,
+          coarse.value ? HIT_TOLERANCE.coarse : HIT_TOLERANCE.fine
+        ) ??
         (toggles.value.neighbourhoods
-          ? created.queryRenderedFeatures(event.point, {
-              layers: [NEIGHBOURHOOD_HIT_LAYER],
-            })[0]
+          ? featureAt(created, event.point, [NEIGHBOURHOOD_HIT_LAYER])
           : undefined)
       if (!hit) return
       new maplibregl.Popup({ offset: 8, closeButton: false })
@@ -362,28 +405,33 @@
       retainedArea.value,
       perimeters.value,
     ],
-    render,
-    { deep: true }
+    render
   )
 </script>
 
 <template>
   <div v-if="context.point" class="grid gap-2">
-    <div
-      class="flex flex-wrap items-center gap-x-4 gap-y-0 text-sm"
-      role="group"
-      aria-label="Couches de la carte du quartier"
-    >
-      <span class="text-muted">Couches :</span>
-      <UiCheckbox
-        v-for="layer in LAYER_LABELS"
-        :key="layer.key"
-        :label="layer.label"
-        :model-value="toggles[layer.key]"
-        :data-layer="layer.key"
-        @change="onToggle(layer.key, $event)"
-      />
-      <SurroundingsLegend :toggles="toggles" />
+    <LayerPicker
+      inline
+      :groups="LAYER_GROUPS"
+      :toggles="toggles"
+      :status="layerStatus"
+      @toggle="onToggle"
+      @retry="retryLayer"
+    />
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+      <span
+        v-for="item in FIXED_LEGEND"
+        :key="item.label"
+        class="flex items-center gap-1 text-muted"
+      >
+        <span
+          class="inline-block size-2.5 rounded-full"
+          :style="{ background: item.color }"
+          aria-hidden="true"
+        />
+        {{ item.label }}
+      </span>
       <span
         v-if="retainedArea.features.length"
         class="flex items-center gap-1 text-muted"

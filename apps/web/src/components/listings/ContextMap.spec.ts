@@ -202,7 +202,7 @@ describe('ContextMap (MapLibre mocké)', () => {
       'Drive fictif de la couche',
     ])
     expect(features('neighbourhoods')).toHaveLength(1)
-    expect(wrapper.get('[data-testid="surroundings-legend"]').text()).toContain(
+    expect(wrapper.get('[data-layer-details="drives"]').text()).toContain(
       'autre enseigne'
     )
 
@@ -283,6 +283,34 @@ describe('ContextMap (MapLibre mocké)', () => {
     expect(features('drives')).toHaveLength(0)
     expect(features('athletics')).toHaveLength(0)
     expect(features('context-listing')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('ADR 0050 : une vente comparable et le tram s’ouvrent au clic', async () => {
+    const wrapper = mountMap({ props: { context: fakeContext() } })
+    await nextTick()
+    const map = mapLibreMock.maps[0]
+    map?.emit('load')
+    if (map)
+      map.rendered = [
+        {
+          layer: { id: 'context-comparables-points' },
+          properties: features('context-comparables')[0]?.properties,
+        },
+      ]
+    map?.emit('click', { lngLat: { lng: 0, lat: 0 }, point: { x: 1, y: 1 } })
+    expect(mapLibreMock.popups.at(-1)?.html).toContain(
+      'Vente DVF du 12 juin 2024'
+    )
+    if (map)
+      map.rendered = [
+        {
+          layer: { id: 'context-tram-point' },
+          properties: features('context-tram')[0]?.properties,
+        },
+      ]
+    map?.emit('click', { lngLat: { lng: 0, lat: 0 }, point: { x: 1, y: 1 } })
+    expect(mapLibreMock.popups.at(-1)?.html).toContain('Arrêt fictif')
     wrapper.unmount()
   })
 })

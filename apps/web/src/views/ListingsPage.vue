@@ -49,11 +49,8 @@
     useListingList,
     useListingMutations,
   } from '@/composables/useListings'
-  import {
-    DEFAULT_LAYER_TOGGLES,
-    useMapLayers,
-  } from '@/composables/useMapLayers'
-  import type { MapLayerToggles } from '@/composables/useMapLayers'
+  import { useMapLayers } from '@/composables/useMapLayers'
+  import { useMapDisplayStore } from '@/stores/map-display'
   import { useSearchCriteriaList } from '@/composables/useSearchCriteria'
   import { useWorkflowOverview } from '@/composables/useWorkflow'
   import { useWorkspace } from '@/composables/useWorkspace'
@@ -272,7 +269,6 @@
     for (const c of store.filters.commune ?? []) set.add(c)
     return [...set]
   })
-  const colorBy = ref<'verdict' | 'status'>('verdict')
   const filtersOpen = ref(false)
 
   /** Lot 26 : une puce par filtre actif, nommée par `domain`. */
@@ -385,12 +381,25 @@
   // Critères de recherche : sélecteur des filtres et périmètres sur la carte.
   const { data: criteriaData } = useSearchCriteriaList(false)
   const criteria = computed(() => criteriaData.value ?? [])
-  const toggles = ref<MapLayerToggles>({ ...DEFAULT_LAYER_TOGGLES })
   const bbox = ref<[number, number, number, number] | null>(null)
-  const layerData = useMapLayers(toggles, bbox)
+  // ADR 0050 : couches, couleur et endroit regardé, gardés d'une visite à l'autre.
+  const mapDisplay = useMapDisplayStore()
+  /** Les couches ne se lisent que quand la carte est affichée. */
+  const mapLayerToggles = computed(() =>
+    store.view === 'map' ? mapDisplay.toggles : {}
+  )
+  const {
+    data: layerData,
+    status: layerStatus,
+    retry: retryLayer,
+  } = useMapLayers(mapLayerToggles, bbox)
+  // À part : les périmètres ne changent pas quand une autre couche arrive.
+  const criteriaLayer = computed(() =>
+    criteriaFeatures(criteria.value, store.filters.criteriaId)
+  )
   const mapLayers = computed(() => ({
     ...layerData.value,
-    criteria: criteriaFeatures(criteria.value, store.filters.criteriaId),
+    criteria: criteriaLayer.value,
   }))
   /** Carte de l'étape « À valider » : les brouillons repérés. */
   const mapItems = computed<EvaluatedListing[]>(() =>
@@ -837,12 +846,18 @@
       <template v-else-if="draftsStage">
         <ListingsMap
           v-if="!pageFiche"
-          v-model:toggles="toggles"
-          v-model:color-by="colorBy"
+          :toggles="mapDisplay.toggles"
+          :color-by="mapDisplay.colorBy"
+          :camera="mapDisplay.camera"
+          :layer-status="layerStatus"
           :items="mapItems"
           :near="store.filters.near"
           :layers="mapLayers"
           :areas="null"
+          @update:toggles="mapDisplay.setToggles"
+          @update:color-by="mapDisplay.setColorBy"
+          @update:camera="mapDisplay.setCamera"
+          @retry-layer="retryLayer"
           @open="
             id => {
               draftsExpandedId = id
@@ -947,12 +962,18 @@
         <template v-else>
           <ListingsMap
             v-if="!pageFiche"
-            v-model:toggles="toggles"
-            v-model:color-by="colorBy"
+            :toggles="mapDisplay.toggles"
+            :color-by="mapDisplay.colorBy"
+            :camera="mapDisplay.camera"
+            :layer-status="layerStatus"
             :items="mapItems"
             :near="store.filters.near"
             :layers="mapLayers"
             :areas="listingAreas.data.value ?? null"
+            @update:toggles="mapDisplay.setToggles"
+            @update:color-by="mapDisplay.setColorBy"
+            @update:camera="mapDisplay.setCamera"
+            @retry-layer="retryLayer"
             @open="open"
             @update:near="onNear"
             @bounds="value => (bbox = value)"

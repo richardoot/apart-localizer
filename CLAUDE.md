@@ -338,7 +338,9 @@ Repères :
   (`src/test/setup.ts`). Changer de fond (`lib/base-maps.ts`, store `baseMap`) = `setStyle` +
   `transformStyle` qui recopie les couches marquées `metadata["apart:overlay"]` (posées par
   `upsertGeoJsonLayer`) et celles de terra-draw (préfixe `apart-draw`) : toute couche ajoutée doit
-  en passer par là (ADR 0020).
+  en passer par là (ADR 0020). Une carte pose ses couches à `onStyleReady`, jamais à `load`, et
+  cherche sous un clic par `featureAt` (`lib/map-view.ts`) ; une couche au choix se décrit dans
+  `lib/map-layer-options.ts` ; couches allumées et couleur dans le store `mapDisplay` (ADR 0050).
 - État dans l'URL, par le store `filters` : étape `?etape=`, onglet de la fiche `?onglet=`
   (`synthese` par défaut, `bien`, `budget`, `negocier`, `quartier`, `a-faire`, `historique` ;
   `lib/listing-tabs.ts`), filtres, sélection à comparer `?comparer=` ; les anciens paramètres sont
@@ -431,6 +433,7 @@ MCP et consentement OAuth : 0017.
 - Lot 32, photos du portail, brouillons lus comme une fiche, lecture complète par Claude : 0047
 - Coût CPU sur Vercel (même origine `/api`, portier des requêtes, paquets au premier usage) : 0048
 - Requêtes lentes (tram par l'index, décomptes des imports en mémoire) : 0049
+- Cartes : couches fiables, un repère par endroit, affichage retenu : 0050
 
 Identifiants de code en anglais ; textes d'interface, messages d'erreur métier et descriptions
 Zod en français.

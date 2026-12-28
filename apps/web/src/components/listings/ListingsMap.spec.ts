@@ -270,8 +270,8 @@ describe('ListingsMap (MapLibre mocké)', () => {
     await nextTick()
     const map = mapLibreMock.maps[0]
     map?.emit('load')
-    expect(wrapper.get('[data-testid="rent-zone-legend"]').text()).toContain(
-      'Zones'
+    expect(wrapper.get('[data-layer-details="rentZones"]').text()).toContain(
+      'zone 4'
     )
     if (map) {
       map.rendered = [
@@ -473,9 +473,7 @@ describe('ListingsMap (MapLibre mocké)', () => {
       (map?.sources.get(id)?.data as { features: unknown[] }).features
     for (const id of ['athletics', 'drives', 'fitness', 'neighbourhoods'])
       expect(data(id)).toHaveLength(0)
-    expect(wrapper.find('[data-testid="surroundings-legend"]').exists()).toBe(
-      false
-    )
+    expect(wrapper.find('[data-layer-details="drives"]').exists()).toBe(false)
     await wrapper.get('input[data-layer="drives"]').setValue(true)
     expect(wrapper.emitted('update:toggles')?.[0]?.[0]).toMatchObject({
       drives: true,
@@ -505,11 +503,12 @@ describe('ListingsMap (MapLibre mocké)', () => {
     expect(ids.indexOf('neighbourhoods-line')).toBeLessThan(
       ids.indexOf('tram-stops-points')
     )
-    const legend = wrapper.get('[data-testid="surroundings-legend"]').text()
-    expect(legend).toContain('drive Carrefour, Auchan, Intermarché')
+    const legend = wrapper.get('[data-layer-details="drives"]').text()
+    expect(legend).toContain('Carrefour, Auchan, Intermarché')
     expect(legend).toContain('autre enseigne')
-    expect(legend).toContain('Fitness Park')
-    expect(legend).toContain('quartiers')
+    expect(
+      wrapper.get('[data-layer-details="neighbourhoods"]').text()
+    ).toContain('IRIS')
 
     // Un clic sur un drive ouvre sa fenêtre sans déplacer le point.
     if (map) {
@@ -558,5 +557,225 @@ describe('ListingsMap (MapLibre mocké)', () => {
     await wrapper.setProps({ toggles: off })
     expect(data('neighbourhoods')).toHaveLength(0)
     wrapper.unmount()
+  })
+
+  describe('ADR 0050', () => {
+    const at = (id: string, lng: number, over = {}) =>
+      fakeEvaluated({
+        id,
+        title: `Annonce ${id.slice(0, 1)}`,
+        location: {
+          ...fakeEvaluated().listing.location,
+          point: { type: 'Point', coordinates: [lng, 44.8] },
+        },
+        ...over,
+      })
+    const A = '11111111-1111-4111-8111-111111111111'
+    const B = '22222222-2222-4222-8222-222222222222'
+    const C = '33333333-3333-4333-8333-333333333333'
+    const off = {
+      criteria: false,
+      tram: false,
+      bus: false,
+      dvf: false,
+      rentZones: false,
+      athletics: false,
+      drives: false,
+      fitness: false,
+      neighbourhoods: false,
+    }
+    const collection = {
+      type: 'FeatureCollection' as const,
+      features: [
+        {
+          type: 'Feature' as const,
+          geometry: {
+            type: 'Point' as const,
+            coordinates: [-0.58, 44.84] as [number, number],
+          },
+          properties: { name: 'Arrêt fictif', mode: 'tram' },
+        },
+      ],
+    }
+    const layers = {
+      criteria: null,
+      tram: collection,
+      bus: null,
+      dvf: null,
+      rentZones: null,
+    }
+
+    it('pose les couches dès le style lu, sans attendre les tuiles', async () => {
+      const wrapper = mount(ListingsMap, {
+        props: {
+          items: [placed],
+          near: undefined,
+          colorBy: 'verdict',
+          layers,
+          toggles: { ...off, tram: true },
+        },
+        attachTo: document.body,
+      })
+      await nextTick()
+      const map = mapLibreMock.maps[0]
+      map?.emit('style.load')
+      expect(
+        (map?.sources.get('tram-stops')?.data as { features: unknown[] })
+          .features
+      ).toHaveLength(1)
+      wrapper.unmount()
+    })
+
+    it('cocher une couche ne renvoie pas les autres', async () => {
+      const wrapper = mount(ListingsMap, {
+        props: {
+          items: [placed],
+          near: undefined,
+          colorBy: 'verdict',
+          layers,
+          toggles: { ...off, tram: true },
+        },
+        attachTo: document.body,
+      })
+      await nextTick()
+      const map = mapLibreMock.maps[0]
+      map?.emit('load')
+      const source = map?.sources.get('tram-stops')
+      const setData = vi.fn()
+      if (source) source.setData = setData
+      await wrapper.setProps({ toggles: { ...off, tram: true, bus: true } })
+      expect(setData).not.toHaveBeenCalled()
+      await wrapper.setProps({ toggles: off })
+      expect(setData).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    })
+
+    it('un clic sur un repère n’ouvre pas en plus le quartier dessous', async () => {
+      const wrapper = mount(ListingsMap, {
+        props: {
+          items: [placed],
+          near: undefined,
+          colorBy: 'verdict',
+          toggles: { ...off, neighbourhoods: true },
+        },
+        attachTo: document.body,
+      })
+      await nextTick()
+      const map = mapLibreMock.maps[0]
+      map?.emit('load')
+      if (map)
+        map.rendered = [
+          { layer: { id: 'neighbourhoods-fill' }, properties: { name: 'Q' } },
+        ]
+      const target = document.createElement('button')
+      target.className = 'maplibregl-marker'
+      map?.emit('click', {
+        lngLat: { lng: 0, lat: 0 },
+        point: { x: 1, y: 1 },
+        originalEvent: { target },
+      })
+      expect(mapLibreMock.popups).toHaveLength(0)
+      map?.emit('click', { lngLat: { lng: 0, lat: 0 }, point: { x: 1, y: 1 } })
+      expect(mapLibreMock.popups).toHaveLength(1)
+      wrapper.unmount()
+    })
+
+    it('les annonces au même endroit partagent un repère, chacune s’ouvre', async () => {
+      const wrapper = mount(ListingsMap, {
+        props: {
+          items: [at(A, -0.59), at(B, -0.59), at(C, -0.6)],
+          near: undefined,
+          colorBy: 'verdict',
+        },
+        attachTo: document.body,
+      })
+      await nextTick()
+      expect(mapLibreMock.markers).toHaveLength(2)
+      const group = mapLibreMock.markers[0]
+      expect(group?.options.element.textContent).toBe('2')
+      expect(group?.options.element.getAttribute('aria-label')).toContain(
+        '2 annonces au même endroit : Annonce 1, Annonce 2'
+      )
+      // Rouvrir la fenêtre n'ajoute pas un second écouteur.
+      group?.popup?.open()
+      group?.popup?.open()
+      group?.popup
+        ?.getElement()
+        .querySelector<HTMLButtonElement>(`[data-open="${B}"]`)
+        ?.click()
+      expect(wrapper.emitted('open')).toEqual([[B]])
+      wrapper.unmount()
+    })
+
+    it('s’ouvre cadrée sur les annonces, ou là où on l’avait laissée', async () => {
+      const items = [at(A, -0.59), at(C, -0.6)]
+      const first = mount(ListingsMap, {
+        props: { items, near: undefined, colorBy: 'verdict' },
+        attachTo: document.body,
+      })
+      await nextTick()
+      const map = mapLibreMock.maps[0]
+      map?.emit('load')
+      expect(map?.camera[0]?.args[0]).toEqual([
+        [-0.6, 44.8],
+        [-0.59, 44.8],
+      ])
+      // Une liste filtrée ensuite ne déplace plus la vue ; « Tout voir », si.
+      await first.setProps({ items: [items[0]!] })
+      expect(map?.camera).toHaveLength(1)
+      await first.get('[data-testid="fit-listings"]').trigger('click')
+      expect(map?.camera).toHaveLength(2)
+      map?.emit('moveend')
+      expect(first.emitted('update:camera')).toHaveLength(1)
+      first.unmount()
+
+      const back = mount(ListingsMap, {
+        props: {
+          items,
+          near: undefined,
+          colorBy: 'verdict',
+          camera: { center: [-0.5, 44.9], zoom: 13 },
+        },
+        attachTo: document.body,
+      })
+      await nextTick()
+      mapLibreMock.maps[1]?.emit('load')
+      expect(mapLibreMock.maps[1]?.options).toMatchObject({
+        center: [-0.5, 44.9],
+        zoom: 13,
+      })
+      expect(mapLibreMock.maps[1]?.camera).toHaveLength(0)
+      back.unmount()
+    })
+
+    it('dit l’état des couches, réessaie, masque tout ; Échap annule le placement', async () => {
+      const wrapper = mount(ListingsMap, {
+        props: {
+          items: [placed],
+          near: undefined,
+          colorBy: 'verdict',
+          toggles: { ...off, tram: true, bus: true, dvf: true },
+          layerStatus: { tram: 'loading', bus: 'error', dvf: 'truncated' },
+        },
+        attachTo: document.body,
+      })
+      await nextTick()
+      const details = (key: string) =>
+        wrapper.get(`[data-layer-details="${key}"]`).text()
+      expect(details('tram')).toContain('Chargement')
+      expect(details('dvf')).toContain('2 000 plus récentes')
+      await wrapper.get('[data-layer-retry="bus"]').trigger('click')
+      expect(wrapper.emitted('retryLayer')).toEqual([['bus']])
+      await wrapper.get('[data-testid="layers-none"]').trigger('click')
+      expect(wrapper.emitted('update:toggles')?.at(-1)).toEqual([off])
+      expect(wrapper.get('[data-testid="color-legend"]').text()).toContain(
+        'Hors cible (1)'
+      )
+      await wrapper.get('[data-testid="near-start"]').trigger('click')
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      await nextTick()
+      expect(wrapper.find('[data-testid="placing-hint"]').exists()).toBe(false)
+      wrapper.unmount()
+    })
   })
 })

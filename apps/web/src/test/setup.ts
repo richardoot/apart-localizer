@@ -194,10 +194,12 @@ export class MockMap {
   }
   /** Ce que `queryRenderedFeatures` rend sous le clic (filtré par couche). */
   rendered: Array<{ layer: { id: string }; properties: unknown }> = []
+  /** Comme MapLibre : une seule couche inconnue, et la recherche ne rend rien. */
   queryRenderedFeatures(
     _point: unknown,
     options?: { layers?: string[] }
   ): Array<{ layer: { id: string }; properties: unknown }> {
+    if (options?.layers?.some(id => !this.getLayer(id))) return []
     return this.rendered.filter(
       f => !options?.layers || options.layers.includes(f.layer.id)
     )
@@ -210,7 +212,11 @@ export class MockMap {
       ],
     }
   }
+  private styleReady = false
+  /** Comme MapLibre, `style.load` précède toujours le premier `load`. */
   emit(type: string, event?: unknown): void {
+    if (type === 'style.load') this.styleReady = true
+    if (type === 'load' && !this.styleReady) this.emit('style.load')
     for (const listener of this.listeners.get(type) ?? []) listener(event)
   }
   jumpTo(options: { center: [number, number] }): this {
@@ -236,6 +242,16 @@ export class MockMap {
   }
   removeSource(id: string): void {
     this.sources.delete(id)
+  }
+  getLayer(id: string): unknown {
+    return this.layers.find(l => (l as { id: string }).id === id)
+  }
+  canvas = document.createElement('canvas')
+  getCanvas(): HTMLCanvasElement {
+    return this.canvas
+  }
+  getCenter(): { lng: number; lat: number } {
+    return { lng: this.center[0], lat: this.center[1] }
   }
   addLayer(layer: unknown): void {
     this.layers.push(layer)
@@ -264,6 +280,10 @@ export class MockPopup {
     const list = this.listeners.get(type) ?? []
     list.push(listener)
     this.listeners.set(type, list)
+    return this
+  }
+  remove(): this {
+    for (const listener of this.listeners.get('close') ?? []) listener()
     return this
   }
   open(): void {

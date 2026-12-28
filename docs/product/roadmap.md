@@ -1590,3 +1590,15 @@ aucune variable nouvelle ; un script de rattrapage (`pnpm refresh:target-rent`).
 Limites : les brouillons « À valider » ne sont pas estimés ; sans adresse, l'estimation vient du
 centre du quartier ou des zones de la commune (« à confirmer avec l'adresse ») ; l'observatoire ne
 distingue pas le vide du meublé.
+
+## Cartes : couches fiables et repères groupés
+
+Statut : livré le 28 décembre 2026 (code, tests, documentation ; ADR 0050). Aucune migration, route
+ni variable.
+
+- **Pourquoi** : cocher une couche pouvait ne rien afficher, sans explication ; des annonces du même
+  quartier se cachaient l'une l'autre ; les fenêtres étaient illisibles en thème sombre.
+- **Ce qui change** : couches affichées sans attendre le fond, chacune avec sa légende et son état ;
+  un repère numéroté par endroit ; carte cadrée sur les annonces ; couches et couleur retenues.
+
+Limites : pas de message quand le fond de carte entier est injoignable ; non vérifié sur un iPhone.
