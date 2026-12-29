@@ -49,6 +49,12 @@ function fakeApi() {
       update: vi.fn((_l: string, t: string, u: { done: boolean }) =>
         guard(`task ${t} ${u.done}`, () => ({ id: t }) as never)
       ),
+      list: vi.fn(() =>
+        guard(
+          'tasks',
+          () => [{ id: 'same', label: 'appeler l’Agence ' }] as never
+        )
+      ),
     },
     visits: {
       list: vi.fn(() => guard('list', () => [] as Visit[])),
@@ -493,5 +499,125 @@ describe('Lot 24 : la file des écritures (useOutbox)', () => {
     await flushAll()
     expect(fake.api.visits.requestPhotoUpload).toHaveBeenCalledTimes(1)
     expect(outbox.entries.value).toEqual([])
+  })
+
+  const opinion = (base: string | null) => ({
+    kind: 'opinion' as const,
+    listingId: L,
+    rating: 4,
+    text: 'Bien',
+    ratingChanged: true,
+    scores: {},
+    labels: {},
+    base,
+  })
+
+  describe('lot 36 : la fiche a été fusionnée entre-temps', () => {
+    const KEPT = '44444444-4444-4444-8444-444444444444'
+    const merged = () =>
+      new ApiError(409, 'Fusionnée dans « A »', undefined, KEPT)
+    /** Toute écriture sur la fiche absorbée est refusée, avec la fiche gardée. */
+    const refuseOld = (fake: ReturnType<typeof fakeApi>) => {
+      const { tasks, visits, opinions } = fake.api
+      for (const call of [
+        tasks.update,
+        visits.create,
+        visits.update,
+        visits.requestPhotoUpload,
+        opinions.upsertMine,
+      ]) {
+        const pass = call.getMockImplementation() as (
+          ...a: unknown[]
+        ) => unknown
+        ;(call as ReturnType<typeof vi.fn>).mockImplementation(
+          (...args: unknown[]) =>
+            args[0] === L ? Promise.reject(merged()) : pass(...args)
+        )
+      }
+      visits.get.mockRejectedValue(new ApiError(404, 'Visite introuvable'))
+    }
+
+    it('renvoie la visite, ses remarques et mon avis sur la fiche gardée, sans rien perdre', async () => {
+      const { outbox, fake } = setup()
+      refuseOld(fake)
+      await outbox.start('u1', ME)
+      await outbox.add({
+        kind: 'visit-create',
+        listingId: L,
+        localId: 'v1',
+        input: { visitedAt: '2026-11-10T17:30:00.000Z' },
+      })
+      await outbox.add({
+        kind: 'remark',
+        listingId: L,
+        visitRef: 'local:v1',
+        text: 'Cave humide',
+        at: '2026-11-10T17:40:00.000Z',
+      })
+      await outbox.add({
+        kind: 'visit',
+        listingId: L,
+        visitRef: V,
+        changes: { pros: 'Calme' },
+        base: '2026-11-10T10:00:00.000Z',
+      })
+      await outbox.add(opinion(null), { holdMs: 0 })
+      await flushAll()
+      expect(outbox.entries.value).toEqual([])
+      expect(fake.api.visits.create).toHaveBeenLastCalledWith(
+        KEPT,
+        expect.anything()
+      )
+      expect(fake.api.visits.update).toHaveBeenCalledWith(KEPT, 'created', {
+        remark: { text: 'Cave humide', at: '2026-11-10T17:40:00.000Z' },
+      })
+      expect(fake.api.visits.update).toHaveBeenCalledWith(KEPT, V, {
+        pros: 'Calme',
+        expectedUpdatedAt: '2026-11-10T10:00:00.000Z',
+      })
+      expect(fake.api.opinions.upsertMine).toHaveBeenLastCalledWith(
+        KEPT,
+        expect.objectContaining({ text: 'Bien' })
+      )
+    })
+
+    it('coche la même tâche de la fiche gardée quand la sienne n’a pas suivi', async () => {
+      const { outbox, fake } = setup()
+      refuseOld(fake)
+      const pass = fake.api.tasks.update.getMockImplementation()
+      fake.api.tasks.update.mockImplementation((l, t, u) =>
+        t === 'old' && l === KEPT
+          ? Promise.reject(new ApiError(404, 'Tâche introuvable'))
+          : (pass as NonNullable<typeof pass>)(l, t, u)
+      )
+      await outbox.start('u1', ME)
+      await outbox.add({
+        kind: 'task',
+        listingId: L,
+        taskId: 'old',
+        done: true,
+        label: 'Appeler l’agence',
+      })
+      await flushAll()
+      expect(outbox.entries.value).toEqual([])
+      expect(fake.api.tasks.update).toHaveBeenLastCalledWith(KEPT, 'same', {
+        done: true,
+      })
+    })
+
+    it('n’écrase pas l’avis déjà donné sur la fiche gardée : il reste « à revoir »', async () => {
+      const { outbox, fake } = setup()
+      refuseOld(fake)
+      fake.api.opinions.upsertMine.mockImplementation(((l: string) =>
+        Promise.reject(
+          l === L ? merged() : new ApiError(409, 'Ton avis a changé')
+        )) as never)
+      await outbox.start('u1', ME)
+      await outbox.add(opinion(null), { holdMs: 0 })
+      await flushAll()
+      expect(outbox.entries.value).toMatchObject([
+        { state: 'blocked', conflict: true, op: { listingId: KEPT } },
+      ])
+    })
   })
 })

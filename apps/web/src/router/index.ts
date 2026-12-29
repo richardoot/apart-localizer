@@ -3,6 +3,7 @@ import type { LocationQuery, RouteRecordRaw } from 'vue-router'
 import { parseSharedListing } from '@apart/contracts'
 import { installLeaveGuard } from '@/composables/useLeaveGuard'
 import { FICHE_PAGE_QUERY, listingScroll } from '@/lib/navigation'
+import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth'
 import { useLeaveGuardStore } from '@/stores/leave-guard'
 
@@ -72,6 +73,14 @@ const routes: RouteRecordRaw[] = [
     name: 'settle',
     component: () => import('@/views/SettlePage.vue'),
     meta: { title: 'À trancher ensemble', requiresAuth: true, bare: true },
+  },
+  {
+    // Lot 36 : les doublons à confirmer, un bien à la fois ; `?avec=<id>` commence
+    // par celui d'une fiche, `?fiches=a,b,c` compare des annonces choisies.
+    path: '/annonces/doublons',
+    name: 'duplicates',
+    component: () => import('@/views/DuplicatesPage.vue'),
+    meta: { title: 'Doublons à confirmer', requiresAuth: true },
   },
   {
     path: '/annonces',
@@ -204,6 +213,25 @@ const router = createRouter({
   },
 })
 
+/** Au-delà, la fiche s'ouvre sans attendre ; elle corrige l'URL elle-même. */
+const DRAFT_LINK_WAIT_MS = 3000
+
+/**
+ * L'identifiant de l'annonce qu'un brouillon est devenu (celle qui l'a
+ * absorbé, parfois), pour que la fiche ne lise rien sous l'ancien.
+ */
+async function listingIdOfDraft(draftId: string): Promise<string> {
+  return Promise.race([
+    api.listings.get(draftId).then(
+      item => item.listing.id,
+      () => draftId
+    ),
+    new Promise<string>(resolve =>
+      setTimeout(() => resolve(draftId), DRAFT_LINK_WAIT_MS)
+    ),
+  ])
+}
+
 router.beforeEach(async to => {
   const auth = useAuthStore()
 
@@ -225,6 +253,22 @@ router.beforeEach(async to => {
   }
   if (to.meta.guestOnly && auth.isAuthenticated) {
     return { name: 'home' }
+  }
+  // Lot 34 : l'ancien lien d'un brouillon (`/annonces?brouillon=<id>`, ou
+  // `/annonces/nouvelle?brouillon=<id>`) mène à l'annonce qu'il est devenu.
+  const draftId = to.query.brouillon
+  if (
+    typeof draftId === 'string' &&
+    draftId !== '' &&
+    (to.name === 'listings' || to.name === 'listing-new')
+  ) {
+    const { brouillon: _brouillon, ...query } = to.query
+    return {
+      name: 'listing',
+      params: { id: await listingIdOfDraft(draftId) },
+      query,
+      replace: true,
+    }
   }
   return true
 })

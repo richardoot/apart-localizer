@@ -232,8 +232,9 @@ describe('MCP (e2e)', () => {
       // (exploration des portails par les critères), quatre au lot 17
       // (questions aux agences), un au lot 18 (une annonce, plusieurs
       // portails), trois au lot 27 (annonces ressemblantes, fusion des
-      // doublons, autres agences), sept au lot 31 (les brouillons).
-      expect(names).toHaveLength(49)
+      // doublons, autres agences), sept au lot 31 (les annonces à valider),
+      // deux au lot 38 (la liste de travail, « voici une adresse »).
+      expect(names).toHaveLength(51)
       const extract = list.body.result.tools.find(
         (t: { name: string }) => t.name === 'extract_listing'
       )
@@ -374,7 +375,7 @@ describe('MCP (e2e)', () => {
         listingId: '99999999-9999-4999-8999-999999999999',
       })
       expect(missing.isError).toBe(true)
-      expect(missing.content[0]?.text).toBe('Refusé : Annonce introuvable')
+      expect(missing.content[0]?.text).toContain('Refusé : Annonce introuvable')
     })
 
     it('get_assumptions et evaluate_listing', async () => {
@@ -502,8 +503,8 @@ describe('MCP (e2e)', () => {
       const byTrio = fenced(
         await callTool(richard, 'find_duplicates', {
           commune: 'Talence',
-          price: 205_000,
-          surface: 44,
+          price: 200_000,
+          surface: 45,
         })
       ) as {
         duplicates: Array<{
@@ -723,18 +724,21 @@ describe('MCP (e2e)', () => {
 
       const refused = await callTool(richard, 'set_listing_status', {
         listingId: id,
+        confirmedInChat: true,
         status: 'discarded',
       })
       expect(refused.isError).toBe(true)
       expect(refused.content[0]?.text).toContain('raison')
       const conflict = await callTool(richard, 'set_listing_status', {
         listingId: id,
+        confirmedInChat: true,
         status: 'to_visit',
         expectedStatus: 'visited',
       })
       expect(conflict.isError).toBe(true)
       const visited = await callTool(richard, 'set_listing_status', {
         listingId: id,
+        confirmedInChat: true,
         status: 'to_visit',
         expectedStatus: 'to_study',
       })

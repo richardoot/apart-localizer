@@ -7,6 +7,12 @@ const authState = {
 }
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => authState }))
 
+const getListing = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/api', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
+  return { ...actual, api: { listings: { get: getListing } } }
+})
+
 import router from './index'
 
 describe('router guard', () => {
@@ -47,6 +53,31 @@ describe('router guard', () => {
     await router.push('/annonces?view=map')
     expect(router.currentRoute.value.name).toBe('login')
     expect(router.currentRoute.value.query.redirect).toBe('/annonces?view=map')
+  })
+
+  it('lot 34 : l’ancien lien d’un brouillon ouvre l’annonce qu’il est devenu', async () => {
+    authState.isAuthenticated = true
+    const draft = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+    const kept = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+    getListing.mockResolvedValue({ listing: { id: draft } })
+    await router.push(`/annonces/nouvelle?brouillon=${draft}`)
+    expect(router.currentRoute.value.fullPath).toBe(`/annonces/${draft}`)
+    // Le lien de la liste aussi ; le reste de la requête est gardé.
+    await router.push('/')
+    await router.push(`/annonces?brouillon=${draft}&etape=a-valider`)
+    expect(router.currentRoute.value.fullPath).toBe(
+      `/annonces/${draft}?etape=a-valider`
+    )
+    // Absorbé : l'identifiant de l'annonce gardée, dès l'ouverture.
+    getListing.mockResolvedValue({ listing: { id: kept } })
+    await router.push('/')
+    await router.push(`/annonces?brouillon=${draft}`)
+    expect(router.currentRoute.value.fullPath).toBe(`/annonces/${kept}`)
+    // API muette : la fiche s'ouvre et dira l'erreur.
+    getListing.mockRejectedValue(new Error('hors ligne'))
+    await router.push('/')
+    await router.push(`/annonces?brouillon=${draft}`)
+    expect(router.currentRoute.value.fullPath).toBe(`/annonces/${draft}`)
   })
 
   it('protects the search criteria page and titles it', async () => {

@@ -8,9 +8,10 @@ import type {
   ListingLink,
   ListingSource,
   PriceEvent,
+  SourcePriceEvent,
 } from '@apart/contracts'
 import { LISTING_PORTAL_LABELS } from '@apart/contracts'
-import { activityActorName, orderLinks } from '@apart/domain'
+import { activityActorName, isHeldCheck, orderLinks } from '@apart/domain'
 import { formatDate, formatEuros } from './format'
 import type { Tone } from './ui'
 
@@ -86,6 +87,8 @@ export interface TimelineInput {
   journal: readonly ActivityEntry[]
   checks: readonly ListingCheck[]
   priceEvents: readonly PriceEvent[]
+  /** Lot 36 : l'historique de prix des fiches fusionnées, gardé par source. */
+  sourcePriceEvents?: readonly SourcePriceEvent[] | undefined
   fitHistory: readonly CriteriaFitHistoryItem[]
   /** Les noms des membres (auteur d'une vérification). */
   memberNames?: ReadonlyMap<string, { displayName: string }>
@@ -154,7 +157,11 @@ export function priceEventText(
 }
 
 /** Le texte d'une vérification : ses écarts, sinon son résumé. */
-export function checkText(check: Pick<ListingCheck, 'changes' | 'summary'>) {
+export function checkText(
+  check: Pick<ListingCheck, 'outcome' | 'changes' | 'summary'>
+) {
+  // Lot 35 : une lecture retenue se dit « à confirmer », pas comme un changement.
+  if (isHeldCheck(check)) return check.summary
   return check.changes.length
     ? check.changes.map(c => c.text).join(' · ')
     : check.summary
@@ -218,6 +225,17 @@ export function listingTimeline(input: TimelineInput): TimelineEntry[] {
       kind: 'price',
       text: priceEventText(event),
       who: PRICE_SOURCE_WHO[event.source],
+      source: 'price',
+      event,
+    })
+  }
+  for (const event of input.sourcePriceEvents ?? []) {
+    entries.push({
+      key: `source-price:${event.id}`,
+      at: event.occurredAt,
+      kind: 'price',
+      text: priceEventText(event),
+      who: `sur l’autre source, fiche fusionnée « ${event.mergedFrom} »`,
       source: 'price',
       event,
     })

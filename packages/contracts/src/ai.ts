@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ExternalUrlSchema } from './external-url.js'
 import {
   DpeClassSchema,
   FeesPayerSchema,
@@ -72,11 +73,7 @@ export const ExtractionRequestSchema = z
       .describe(
         "Texte de l'annonce collé tel quel (page du portail, mail d'agence)"
       ),
-    url: z
-      .string()
-      .url()
-      .max(2000)
-      .nullable()
+    url: ExternalUrlSchema.nullable()
       .default(null)
       .describe("URL de la page d'annonce, si connue"),
     images: z

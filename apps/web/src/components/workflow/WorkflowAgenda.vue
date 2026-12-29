@@ -24,6 +24,7 @@
 
   const TONES: Partial<Record<WorkflowAgendaKey, string>> = {
     counter_offers: 'bg-ai-soft text-ai',
+    duplicates: 'bg-warn-soft text-warn',
     to_sort: 'bg-accent-soft text-accent',
     to_confirm: 'bg-warn-soft text-warn',
     to_settle: 'bg-ai-soft text-ai',
@@ -32,7 +33,7 @@
     opinions_to_give: 'bg-surface-2 text-fg',
   }
 
-  /** Où mène un élément : le tri, la confirmation, ou « À trancher ensemble ». */
+  /** Où mène un élément : le tri, la confirmation, « À trancher ensemble » ou les doublons. */
   function target(
     item: WorkflowAgendaItem
   ): { name: string; query?: Record<string, string> } | null {
@@ -43,6 +44,7 @@
       return { name: 'triage', query: { mode: 'confirmer' } }
     }
     if (item.key === 'to_settle') return { name: 'settle' }
+    if (item.key === 'duplicates') return { name: 'duplicates' }
     return null
   }
 

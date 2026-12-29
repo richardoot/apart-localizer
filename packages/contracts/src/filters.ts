@@ -28,7 +28,7 @@ export const ListingSortSchema = z
     'disagreement',
   ])
   .describe(
-    'Clé de tri : score (meilleur verdict), rendement brut ou net, effort, prix au m², prix, surface, compatibilité location, avis moyen, date d’ajout, décote, dernière vérification sur le portail (à défaut, date d’ajout ; croissant = la plus ancienne d’abord), note commune des avis, plus gros désaccord (lot 20 ; en attente en fin de liste)'
+    'Clé de tri : score (meilleur verdict), rendement brut ou net, effort, prix au m², prix, surface, compatibilité location, avis moyen, date d’ajout, décote, dernière vérification sur le portail (à défaut, date d’ajout ; croissant = la plus ancienne d’abord), note commune des avis, plus gros désaccord (en attente en fin de liste)'
   )
 export type ListingSort = z.infer<typeof ListingSortSchema>
 
@@ -67,13 +67,13 @@ export const ListingFiltersSchema = z.object({
     .array(LocationPrecisionFilterSchema)
     .optional()
     .describe(
-      'Précisions du repère retenues (lot 12) : exact, street, district (au quartier), commune, none (sans repère)'
+      'Précisions du repère retenues : exact, street, district (au quartier), commune, none (sans repère)'
     ),
   fit: z
     .array(CriteriaFitLevelSchema)
     .optional()
     .describe(
-      'Adéquation aux critères actifs (lot 14) : in, to_confirm, margin, out. Absent = l’onglet « Dans les critères » : in, to_confirm et margin, plus les annonces hors critères gardées (offre en cours, visite prévue) ; donné = exactement ces niveaux (out = l’onglet « Hors critères »). Avec `criteriaId`, le niveau de ce critère'
+      'Adéquation aux critères actifs : in, to_confirm, margin, out. Absent = l’onglet « Dans les critères » : in, to_confirm et margin, plus les annonces hors critères gardées (offre en cours, visite prévue) ; donné = exactement ces niveaux (out = l’onglet « Hors critères »). Avec `criteriaId`, le niveau de ce critère'
     ),
   priceMin: positiveOrNull('Prix affiché minimal en euros'),
   priceMax: positiveOrNull('Prix affiché maximal en euros'),
@@ -103,22 +103,28 @@ export const ListingFiltersSchema = z.object({
     .max(365)
     .optional()
     .describe(
-      'Lot 15 : seulement les annonces à revérifier, actives et sans vérification depuis plus de N jours (à défaut de vérification, depuis leur ajout) ; 7 dans l’application'
+      'Seulement les annonces à revérifier, actives et sans vérification depuis plus de N jours (à défaut de vérification, depuis leur ajout) ; 7 dans l’application'
     ),
   sellerType: z
     .array(SellerTypeSchema)
     .optional()
     .describe(
-      'Lot 18 : vendeurs retenus (agency, mandatary, private, unknown = à relever) ; « agence ou mandataire » = agency et mandatary'
+      'Vendeurs retenus (agency, mandatary, private, unknown = à relever) ; « agence ou mandataire » = agency et mandatary'
     ),
   multiPortal: z
     .boolean()
     .optional()
     .describe(
-      'Lot 18 : seulement les annonces publiées sur plusieurs portails (deux liens ou plus)'
+      'Seulement les annonces publiées sur plusieurs portails (deux liens ou plus)'
+    ),
+  tracked: z
+    .boolean()
+    .optional()
+    .describe(
+      'Seulement les annonces gardées au moins une fois (ni à valider, ni écartées à cette étape)'
     ),
   opinions: OpinionsFilterSchema.optional().describe(
-    'Lot 20 : to_discuss = « À rediscuter » (un désaccord de 2 points ou plus) ; pending = « Avis en attente » (un avis manque ou est masqué pour le membre connecté)'
+    'To_discuss = « À rediscuter » (un désaccord de 2 points ou plus) ; pending = « Avis en attente » (un avis manque ou est masqué pour le membre connecté)'
   ),
   reference: z
     .string()
@@ -211,6 +217,7 @@ export const ListingListQuerySchema = z.object({
   staleDays: integer(1, 365),
   sellerType: csv(SellerTypeSchema),
   multiPortal: bool,
+  tracked: bool,
   reference: z.string().trim().min(1).max(60).optional(),
   opinions: OpinionsFilterSchema.optional(),
   lng: optionalNumber(z.coerce.number().min(-180).max(180)),
@@ -257,6 +264,7 @@ export function listingFiltersFromQuery(
     ...(query.multiPortal !== undefined
       ? { multiPortal: query.multiPortal }
       : {}),
+    ...(query.tracked !== undefined ? { tracked: query.tracked } : {}),
     ...(query.reference ? { reference: query.reference } : {}),
     ...(query.opinions ? { opinions: query.opinions } : {}),
     ...(near ? { near } : {}),
@@ -299,6 +307,7 @@ export function listingFiltersToQuery(
   num('staleDays', filters.staleDays)
   list('sellerType', filters.sellerType)
   if (filters.multiPortal) query.multiPortal = 'true'
+  if (filters.tracked) query.tracked = 'true'
   if (filters.reference) query.reference = filters.reference
   if (filters.opinions) query.opinions = filters.opinions
   if (filters.near) {

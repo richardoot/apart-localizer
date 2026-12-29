@@ -107,7 +107,7 @@ describe('MCP lot 17 : questions aux agences', () => {
       'record_request_sent',
       'record_agency_answer',
     ])
-    expect(MCP_TOOL_NAMES).toHaveLength(49)
+    expect(MCP_TOOL_NAMES).toHaveLength(51)
     expect(MCP_TOOL_NAMES.some(name => /delete|remove/.test(name))).toBe(false)
     expect(MCP_PROMPT_NAMES).toEqual([
       'analyze_listing',
@@ -215,7 +215,7 @@ describe('MCP lot 17 : questions aux agences', () => {
       followUpDueOn: null,
     })
     expect(plain).toContain("validé dans l'application")
-    expect(plain).toContain('donnez le fil (threadRef)')
+    expect(plain).toContain('donne le fil (threadRef)')
     expect(plain).not.toContain('Relance due')
     expect(
       describeSent({ ...request, approvedVia: null, sentAt: null })

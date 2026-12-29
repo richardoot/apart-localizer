@@ -23,7 +23,7 @@
    * « Le bien ». Les fiches très proches de celle-ci sont signalées (elles
    * sont peut-être le même bien) ; « Fusionner avec une autre fiche » ouvre
    * la recherche puis l'aperçu ; les doublons déjà fusionnés ici sont listés,
-   * chacun avec « Annuler la fusion ». Une fiche elle-même fusionnée dit où
+   * le dernier avec « Annuler la fusion ». Une fiche elle-même fusionnée dit où
    * elle est passée. La réussite va dans la zone de messages, avec
    * « Annuler ».
    */
@@ -52,6 +52,17 @@
   /** Lot 30 : une fusion s'annule pendant sept jours, puis le doublon est supprimé. */
   const undoable = (undoUntil: string): boolean =>
     Date.now() < Date.parse(undoUntil)
+
+  /**
+   * Lot 36 : les fusions d'une même fiche s'annulent de la dernière à la
+   * première ; seule la plus récente a son bouton.
+   */
+  const latest = computed(
+    () =>
+      [...props.item.absorbed].sort(
+        (a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt)
+      )[0] ?? null
+  )
 
   const dialog = ref<{ otherId: string | null } | null>(null)
   const undoing = ref<string | null>(null)
@@ -181,7 +192,14 @@
               }}{{ merge.channel === 'mcp' ? ' par Claude' : '' }}.
               {{ mergeUndoText(merge.undoUntil) }}</span
             >
-            <span v-if="undoable(merge.undoUntil)">
+            <span
+              v-if="undoable(merge.undoUntil) && merge.id !== latest?.id"
+              class="text-xs text-muted"
+              data-testid="undo-order"
+              >Pour l’annuler, annule d’abord la fusion de «
+              {{ latest?.absorbedTitle }} », plus récente.</span
+            >
+            <span v-else-if="undoable(merge.undoUntil)">
               <UiConfirm
                 label="Annuler la fusion"
                 question="Annuler cette fusion ?"

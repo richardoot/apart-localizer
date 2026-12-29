@@ -1,30 +1,32 @@
 import { Injectable, NotFoundException } from '@nestjs/common'
-import { ListingInputSchema, PointSchema } from '@apart/contracts'
+import { PointSchema } from '@apart/contracts'
 import type {
-  ListingInput,
   LocationPrecision,
   Point,
   SimilarListingsResult,
   SimilarProbeFields,
 } from '@apart/contracts'
-import { rankSimilarListings, similarSummaryText } from '@apart/domain'
+import {
+  probeFactsOf,
+  probeOfRow,
+  rankSimilarListings,
+  similarSummaryText,
+} from '@apart/domain'
 import type { SimilarProbe, SimilarRow } from '@apart/domain'
 import { GeoService } from '../geo/geo.service'
+import type { Prisma } from '../generated/prisma'
 import { PrismaService } from '../prisma/prisma.service'
-import { DUPLICATE_ROW_SELECT, duplicateRowOf } from './duplicates.service'
+import {
+  DUPLICATE_ROW_SELECT,
+  duplicateCandidatesWhere,
+  duplicateRowOf,
+  notDistinctFrom,
+} from './duplicates.service'
 import type { WorkspaceScope } from './duplicates.service'
+import { LegacyDraftsService } from './legacy-drafts.service'
 
-/** Ce que la recherche lit en plus des doublons : les caractéristiques comparées. */
-const SIMILAR_ROW_SELECT = {
-  ...DUPLICATE_ROW_SELECT,
-  rooms: true,
-  floor: true,
-  dpeClass: true,
-  constructionYear: true,
-  district: true,
-  updatedAt: true,
-  locationPrecision: true,
-} as const
+/** Ce que la recherche lit en plus des doublons. */
+const SIMILAR_ROW_SELECT = { ...DUPLICATE_ROW_SELECT, updatedAt: true } as const
 
 /**
  * Jusqu'où une distance compte dans la ressemblance : au-delà, deux annonces
@@ -46,12 +48,14 @@ export interface SimilarRequest {
   fields?: SimilarProbeFields | undefined
   q?: string | undefined
   limit?: number | undefined
+  /** Lot 34 : seulement ces annonces (l'une ou l'autre condition) ; absent = toutes. */
+  only?: Prisma.ListingWhereInput[] | undefined
 }
 
 /**
  * Lot 27 (ADR 0037) : « Déjà vue ». Les annonces de l'espace, écartées
  * comprises (une annonce déjà vue a souvent été écartée), classées par
- * ressemblance avec une annonce enregistrée, un brouillon « À valider » ou
+ * ressemblance avec une annonce enregistrée (à valider comprise) ou
  * des caractéristiques lues. Les doublons déjà fusionnés ne sont pas
  * proposés. Quelques centaines d'annonces au plus : la comparaison se fait en
  * mémoire, par `domain` (`rankSimilarListings`) ; seule la distance vient de
@@ -61,35 +65,49 @@ export interface SimilarRequest {
 export class SimilarListingsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly geo: GeoService
+    private readonly geo: GeoService,
+    private readonly legacy: LegacyDraftsService
   ) {}
 
   async find(
     member: WorkspaceScope,
     request: SimilarRequest
   ): Promise<SimilarListingsResult> {
+    // Lot 34 : un brouillon est l'annonce du même identifiant ; un lien
+    // rattaché ou un brouillon d'avant, l'annonce de sa trace.
+    if (request.draftId && !request.listingId) {
+      await this.legacy.ensure(member.workspaceId)
+      request = {
+        ...request,
+        listingId: await this.listingOfDraft(member, request.draftId),
+      }
+    }
     const { probe, point } = await this.probe(member, request)
     // Lot 30 : sans recherche, une fiche qu'un membre a dite distincte de
     // celle-ci n'est plus suggérée (elle se retrouve en la cherchant).
     const distinctOf =
       request.listingId && !request.q?.trim() ? request.listingId : null
-    const rows = await this.prisma.listing.findMany({
-      where: {
-        workspaceId: member.workspaceId,
-        mergedIntoId: null,
-        ...(distinctOf
-          ? {
-              duplicatePairsA: {
-                none: { verdict: 'distinct', listingBId: distinctOf },
-              },
-              duplicatePairsB: {
-                none: { verdict: 'distinct', listingAId: distinctOf },
-              },
-            }
-          : {}),
-      },
-      select: SIMILAR_ROW_SELECT,
-    })
+    const followed = {
+      workspaceId: member.workspaceId,
+      mergedIntoId: null,
+      ...(request.listingId ? { id: { not: request.listingId } } : {}),
+      ...(request.only ? { OR: request.only } : {}),
+    }
+    // Lot 35 : sans texte cherché, la base écarte d'abord ce qui ne peut pas
+    // ressembler ; `compared` reste le nombre d'annonces comparables.
+    const [rows, compared] = await Promise.all([
+      this.prisma.listing.findMany({
+        where: {
+          ...followed,
+          ...(distinctOf ? notDistinctFrom(distinctOf) : {}),
+          ...(request.q?.trim()
+            ? {}
+            : { AND: [duplicateCandidatesWhere(probeFactsOf(probe))] }),
+        },
+        select: SIMILAR_ROW_SELECT,
+      }),
+      this.prisma.listing.count({ where: followed }),
+    ])
     const precise = new Set(
       rows.filter(row => isPrecise(row.locationPrecision)).map(row => row.id)
     )
@@ -111,7 +129,6 @@ export class SimilarListingsService {
       floor: row.floor,
       dpeClass: row.dpeClass,
       constructionYear: row.constructionYear,
-      locationPrecision: row.locationPrecision,
       district: row.district,
       updatedAt: row.updatedAt.toISOString(),
     }))
@@ -121,7 +138,7 @@ export class SimilarListingsService {
     })
     return {
       items: ranked.items,
-      compared: ranked.compared,
+      compared,
       summary: similarSummaryText(ranked.items, request.q),
     }
   }
@@ -138,91 +155,39 @@ export class SimilarListingsService {
         select: { ...SIMILAR_ROW_SELECT, locationGeoJson: true },
       })
       if (!row) throw new NotFoundException('Annonce introuvable')
-      const base = duplicateRowOf(row)
       const point = PointSchema.safeParse(row.locationGeoJson)
+      const own = duplicateRowOf(row)
       return {
         probe: {
+          ...probeOfRow(own),
+          ...probeFactsOf(fields),
           listingId: row.id,
-          url: fields.url ?? base.url,
-          links: base.links,
-          address: fields.address ?? base.addressRaw ?? base.addressNormalized,
-          commune: fields.commune ?? base.commune,
-          district: fields.district ?? row.district,
-          price: fields.price ?? base.price,
-          surface: fields.surface ?? base.surface,
-          rooms: fields.rooms ?? row.rooms,
-          floor: fields.floor ?? row.floor,
-          dpeClass: fields.dpeClass ?? row.dpeClass,
-          constructionYear: fields.constructionYear ?? row.constructionYear,
-          sellerType: fields.sellerType ?? base.sellerType,
-          sellerName: fields.sellerName ?? base.sellerName,
-          reference: fields.reference ?? base.sellerReference,
-          otherSellers: base.otherSellers,
-          precision: row.locationPrecision,
+          links: own.links,
         },
         point:
           point.success && isPrecise(row.locationPrecision) ? point.data : null,
       }
     }
-    if (request.draftId) {
-      const draft = await this.prisma.listingDraft.findFirst({
-        where: { id: request.draftId, workspaceId: member.workspaceId },
-        select: { input: true, url: true },
-      })
-      if (!draft) throw new NotFoundException('Brouillon introuvable')
-      const parsed = ListingInputSchema.safeParse(draft.input)
-      if (!parsed.success) return { probe: { url: draft.url }, point: null }
-      return draftProbe(parsed.data, draft.url)
-    }
-    return {
-      probe: {
-        url: fields.url,
-        address: fields.address,
-        commune: fields.commune,
-        district: fields.district,
-        price: fields.price,
-        surface: fields.surface,
-        rooms: fields.rooms,
-        floor: fields.floor,
-        dpeClass: fields.dpeClass,
-        constructionYear: fields.constructionYear,
-        sellerType: fields.sellerType,
-        sellerName: fields.sellerName,
-        reference: fields.reference,
-      },
-      point: null,
-    }
+    return { probe: fields, point: null }
   }
-}
 
-/**
- * La sonde d'un brouillon : sa fiche pré-remplie et son lien ; le repère ne
- * compte qu'à l'adresse. Lot 31 : partagée par la comparaison d'un brouillon
- * aux annonces suivies et aux autres brouillons.
- */
-export function draftProbe(
-  input: ListingInput,
-  url: string | null
-): { probe: SimilarProbe; point: Point | null } {
-  const location = input.location
-  return {
-    probe: {
-      url: url ?? input.url,
-      address: location.addressRaw,
-      commune: location.commune,
-      district: location.district,
-      price: input.price > 0 ? input.price : null,
-      surface: input.surface,
-      rooms: input.rooms,
-      floor: input.floor,
-      dpeClass: input.dpeClass,
-      constructionYear: input.constructionYear,
-      sellerType: input.sellerType,
-      sellerName: input.sellerName,
-      reference: input.sellerReference,
-      precision: location.precision,
-    },
-    point:
-      location.point && isPrecise(location.precision) ? location.point : null,
+  private async listingOfDraft(
+    member: WorkspaceScope,
+    id: string
+  ): Promise<string> {
+    const where = { id, workspaceId: member.workspaceId }
+    const own = await this.prisma.listing.findFirst({
+      where,
+      select: { id: true },
+    })
+    if (own) return own.id
+    const trace = await this.prisma.listingDraft.findFirst({
+      where,
+      select: { listingId: true },
+    })
+    if (!trace?.listingId) {
+      throw new NotFoundException('Annonce à valider introuvable')
+    }
+    return trace.listingId
   }
 }

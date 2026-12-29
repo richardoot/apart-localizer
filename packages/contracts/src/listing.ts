@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ExternalUrlSchema } from './external-url.js'
 import {
   DpeClassSchema,
   FeesPayerSchema,
@@ -208,14 +209,10 @@ export const ListingIdentityInputSchema = z.object({
     200,
     "Précision sur la source (nom de l'agence, texte libre)"
   ),
-  url: z
-    .string()
-    .url()
-    .max(2000)
-    .nullable()
+  url: ExternalUrlSchema.nullable()
     .default(null)
     .describe(
-      "Lien principal de l'annonce (lot 18 : les autres portails sont dans ses liens, `links`) ; une URL déjà rattachée à une autre annonce de l'espace est refusée"
+      "Lien principal de l'annonce (les autres portails sont dans ses liens, `links`) ; une URL déjà rattachée à une autre annonce de l'espace est refusée"
     ),
   externalId: nullableText(
     120,
@@ -346,6 +343,8 @@ export type ListingView = z.infer<typeof ListingViewSchema>
 export const ListingSchema = ListingInputSchema.omit({
   sourceText: true,
 }).extend({
+  // Lue telle quelle : une adresse d'avant la règle http(s) n'empêche pas de lire la fiche.
+  url: z.string().nullable().describe("Lien principal de l'annonce"),
   id: z.string().uuid(),
   workspaceId: z.string().uuid(),
   location: ListingLocationSchema,

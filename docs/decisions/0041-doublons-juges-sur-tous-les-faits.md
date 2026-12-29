@@ -1,6 +1,6 @@
 # 0041. Doublons jugés sur tous les faits : contradictions, score modulé, blocage à la création
 
-Statut : acceptée, 12 novembre 2026 ; complétée le même jour (point 7, lieux éloignés). Précise
+Statut : acceptée, 12 novembre 2026 ; notes et contradictions remplacées par 0053 ; complétée le même jour (point 7, lieux éloignés). Précise
 0028 (une annonce, plusieurs portails) et 0037 (fusion des doublons).
 
 ## Contexte

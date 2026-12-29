@@ -9,6 +9,7 @@ import type { ListingMergeCounts } from '@apart/contracts'
 import {
   MERGE_ACTIONS,
   MERGE_FILL_FIELDS,
+  assessDuplicate,
   describeActivity,
   describeMergeActivity,
   distanceText,
@@ -33,7 +34,7 @@ import {
   notificationsForActivity,
   observationMatchesSeller,
   otherSellerText,
-  probeDuplicateReasons,
+  probeFactsOf,
   rankSimilarListings,
   referenceReason,
   sameSeller,
@@ -43,7 +44,6 @@ import {
   sellerObservationAmong,
   sellersCountText,
   similarSummaryText,
-  similarityFeatures,
   similarityLevel,
   similarityOf,
   similarityPercent,
@@ -400,45 +400,31 @@ describe('Lot 27 : plusieurs agences pour un même bien', () => {
 })
 
 describe('Lot 27 : annonces ressemblantes', () => {
-  it('note chaque caractéristique comparable et la dit en clair', () => {
-    const features = similarityFeatures(
+  it('dit chaque fait comparé, ce qui concorde et ce qui diffère', () => {
+    const found = similarityOf(
       probe({ constructionYear: 1978 }),
       row({ floor: 3, dpeClass: 'D' }),
       40
     )
-    const byKind = new Map(features.map(f => [f.kind, f]))
-    expect(byKind.get('commune')).toMatchObject({
-      similarity: 1,
-      text: 'Même commune (Bordeaux)',
-    })
-    expect(byKind.get('district')?.text).toBe('Même quartier (Caudéran)')
-    expect(byKind.get('distance')).toMatchObject({
-      similarity: 1,
-      text: 'Au même endroit (à 40 m)',
-    })
-    expect(byKind.get('surface')?.text).toBe('Même surface (68 m²)')
-    expect(n(byKind.get('price')?.text ?? '')).toBe(
-      '5 000 € de moins (214 000 €)'
-    )
-    expect(byKind.get('price')?.similarity).toBeGreaterThan(0.85)
-    expect(byKind.get('rooms')?.text).toBe('Même nombre de pièces (3)')
-    expect(byKind.get('floor')).toMatchObject({
-      similarity: 0,
-      text: 'Au 3e étage, pas au 2e étage',
-    })
-    expect(byKind.get('dpe')).toMatchObject({
-      similarity: 0.4,
-      text: 'DPE D contre C',
-    })
-    expect(byKind.get('year')).toMatchObject({
-      similarity: 0.5,
-      text: 'Construit en 1975, pas en 1978',
-    })
-    expect(byKind.has('same_agency')).toBe(false)
+    const text = (kind: string) =>
+      n(
+        [...found.matches, ...found.differences].find(f => f.kind === kind)
+          ?.text ?? ''
+      )
+    expect(text('commune')).toBe('Même commune (Bordeaux)')
+    expect(text('district')).toBe('Même quartier (Caudéran)')
+    expect(text('distance')).toBe('Au même endroit (à 40 m)')
+    expect(text('surface')).toBe('Même surface (68 m²)')
+    expect(text('price')).toBe('214 000 € contre 219 000 €')
+    expect(text('rooms')).toBe('Même nombre de pièces (3)')
+    expect(found.differences.map(d => d.kind)).toEqual(['floor', 'dpe', 'year'])
+    expect(text('floor')).toBe('Au 3e étage, pas au 2e étage')
+    expect(text('dpe')).toBe('DPE D contre C')
+    expect(text('year')).toBe('Construit en 1975, pas en 1978')
   })
 
   it('dit aussi ce qui s’éloigne', () => {
-    const features = similarityFeatures(
+    const found = similarityOf(
       probe({
         commune: 'Talence',
         district: 'Forum',
@@ -454,31 +440,19 @@ describe('Lot 27 : annonces ressemblantes', () => {
       2300
     )
     const text = (kind: string) =>
-      n(features.find(f => f.kind === kind)?.text ?? '')
+      n(found.differences.find(f => f.kind === kind)?.text ?? '')
     expect(text('commune')).toBe('Autre commune : Bordeaux')
     expect(text('district')).toBe('Autre quartier : Caudéran')
     expect(text('distance')).toBe('À 2,3 km')
     expect(text('surface')).toBe('68 m² contre 40,5 m²')
-    expect(text('price')).toBe('64 000 € de plus (214 000 €)')
+    expect(text('price')).toBe('214 000 € contre 150 000 €')
     expect(text('rooms')).toBe('3 pièces contre 1')
     expect(text('floor')).toBe('Au 1er étage, pas au rez-de-chaussée')
     expect(text('dpe')).toBe('DPE C contre G')
     expect(text('year')).toBe('Construit en 1975, pas en 1900')
-    expect(features.find(f => f.kind === 'same_agency')?.text).toBe(
-      `Même agence (« ${AGENCY_A} »)`
-    )
-    expect(
-      features
-        .filter(f => f.kind !== 'same_agency')
-        .every(f => f.similarity < 0.5)
-    ).toBe(true)
-    // Une pièce d'écart rapproche encore un peu ; rien de comparable : rien.
-    expect(
-      similarityFeatures({ rooms: 2 }, row(), undefined).find(
-        f => f.kind === 'rooms'
-      )
-    ).toMatchObject({ similarity: 0.3, text: '3 pièces contre 2' })
-    expect(similarityFeatures({}, row(), undefined)).toEqual([])
+    expect(found.matches).toEqual([
+      { kind: 'same_agency', text: `Même agence (« ${AGENCY_A} »)` },
+    ])
     expect(distanceText(4)).toBe('10 m')
     expect(distanceText(640)).toBe('640 m')
   })
@@ -486,7 +460,7 @@ describe('Lot 27 : annonces ressemblantes', () => {
   it('le même bien sur un autre portail arrive « très proche », un autre bien « peu ressemblant »', () => {
     const same = similarityOf(probe(), row())
     expect(same.level).toBe('very_close')
-    expect(same.score).toBeGreaterThan(0.9)
+    expect(same.score).toBe(0.72)
     expect(same.differences).toEqual([])
     const other = similarityOf(
       probe(),
@@ -501,14 +475,14 @@ describe('Lot 27 : annonces ressemblantes', () => {
 
   it('peu de faits communs rabattent la note', () => {
     const thin = similarityOf({ commune: 'Bordeaux' }, row())
-    expect(thin.score).toBeLessThan(0.6)
-    expect(thin.level).toBe('close')
-    expect(similarityOf({}, row()).score).toBe(0)
+    expect(thin.score).toBeLessThan(0.2)
+    expect(thin.level).toBe('far')
+    expect(similarityOf({}, row({ commune: null })).score).toBe(0)
   })
 
   it('un motif de doublon fixe la note : certain, ou probable', () => {
     const certain = similarityOf(
-      probe({ sellerName: AGENCY_A, reference: 'ex 2041', price: 300_000 }),
+      probe({ sellerName: AGENCY_A, reference: 'ex 2041' }),
       row()
     )
     expect(certain).toMatchObject({ score: 1, level: 'certain' })
@@ -526,12 +500,15 @@ describe('Lot 27 : annonces ressemblantes', () => {
     )
     expect(otherAgency.score).toBe(0.85)
     expect(otherAgency.matches[0]?.kind).toBe('same_reference_other_agency')
-    // Le motif « commune, surface et prix » dit déjà ces trois faits.
     const trio = similarityOf(
       { commune: 'Bordeaux', price: 214_000, surface: 68 },
       row()
     )
-    expect(trio.matches.map(m => m.kind)).toEqual(['commune'])
+    expect(trio.matches.map(m => m.kind)).toEqual([
+      'price',
+      'surface',
+      'commune',
+    ])
     const nearby = similarityOf({ surface: 68 }, row(), 20)
     expect(nearby.matches[0]).toMatchObject({ kind: 'distance' })
     expect(similarityLevel(0.6, false)).toBe('close')
@@ -541,37 +518,31 @@ describe('Lot 27 : annonces ressemblantes', () => {
 
   it('compare tous les liens et toutes les agences de l’annonce regardée', () => {
     const tracked = row({ sellerName: AGENCY_B, sellerReference: 'CB-77' })
-    const reasons = probeDuplicateReasons(
-      {
-        sellerType: 'unknown',
-        sellerName: AGENCY_A,
-        reference: 'EX-2041',
-        otherSellers: [
-          {
-            sellerType: 'agency',
-            sellerName: AGENCY_B,
-            sellerReference: 'CB-77',
-          },
-        ],
-        url: 'https://exemple.invalid/a',
-        links: ['https://leboncoin.fr/ad/ventes_immobilieres/0000000101'],
-      },
-      tracked,
-      undefined
-    )
+    const reasonsOf = (compared: SimilarProbe) =>
+      assessDuplicate(probeFactsOf(compared), tracked, undefined).reasons
+    const reasons = reasonsOf({
+      sellerType: 'unknown',
+      sellerName: AGENCY_A,
+      reference: 'EX-2041',
+      otherSellers: [
+        {
+          sellerType: 'agency',
+          sellerName: AGENCY_B,
+          sellerReference: 'CB-77',
+        },
+      ],
+      url: 'https://exemple.invalid/a',
+      links: ['https://leboncoin.fr/ad/ventes_immobilieres/0000000101'],
+    })
     expect(reasons.map(r => r.kind)).toEqual(['same_url', 'same_reference'])
     // « Même référence, autre agence » s'efface devant la même agence.
-    const both = probeDuplicateReasons(
-      {
-        sellerName: AGENCY_A,
-        reference: 'CB-77',
-        otherSellers: [{ sellerName: AGENCY_B, sellerReference: 'CB-77' }],
-      },
-      tracked,
-      undefined
-    )
+    const both = reasonsOf({
+      sellerName: AGENCY_A,
+      reference: 'CB-77',
+      otherSellers: [{ sellerName: AGENCY_B, sellerReference: 'CB-77' }],
+    })
     expect(both.map(r => r.kind)).toEqual(['same_reference'])
-    expect(probeDuplicateReasons({}, tracked, undefined)).toEqual([])
+    expect(reasonsOf({})).toEqual([])
   })
 
   it('cherche un texte dans le titre, le lieu, l’agence, la référence, le prix', () => {
@@ -616,13 +587,13 @@ describe('Lot 27 : annonces ressemblantes', () => {
         price: 120_000,
         rooms: 1,
       }),
-      row({ id: 'close', title: 'Proche', price: 230_000, floor: 4 }),
+      row({ id: 'close', title: 'Proche', price: 222_000, floor: 3 }),
       row({ id: 'same', title: 'La même', status: 'discarded' }),
       row({
         id: 'certain',
         title: 'Certaine',
-        commune: 'Mérignac',
-        surface: 20,
+        // Lot 35 : une baisse de prix, rien qui se contredise.
+        price: 190_000,
         sellerName: AGENCY_B,
         sellerReference: 'CB-77',
       }),
@@ -637,14 +608,14 @@ describe('Lot 27 : annonces ressemblantes', () => {
       rows
     )
     expect(ranked.compared).toBe(5)
-    // « Loin » passe sous le plancher ; « Vague » reste, en dernier.
+    // « Loin » et « Vague » passent sous le plancher ; « Proche » (un étage
+    // d'écart) reste, en dernier.
     expect(ranked.items.map(i => i.listingId)).toEqual([
       'certain',
       'same',
       'close',
-      'weak',
     ])
-    expect(ranked.items[3]?.level).toBe('far')
+    expect(ranked.items[2]?.level).toBe('far')
     expect(ranked.items[0]).toMatchObject({ level: 'certain', score: 1 })
     expect(ranked.items[1]).toMatchObject({
       level: 'very_close',
@@ -701,6 +672,7 @@ describe('Lot 27 : fusionner deux fiches', () => {
     id: 'keep',
     title: 'T3 Caudéran',
     status: 'to_study',
+    neverKept: false,
     createdAt: '2026-11-01T10:00:00.000Z',
     mergedIntoId: null,
     locationPrecision: 'district',
@@ -785,6 +757,9 @@ describe('Lot 27 : fusionner deux fiches', () => {
       fills: [],
       differences: [],
       values: {},
+      taken: [],
+      replaced: {},
+      photos: { added: 0, dropped: 0 },
     })
   })
 
@@ -1002,31 +977,41 @@ describe('Lot 27 : fusionner deux fiches', () => {
     expect(mergedBannerText('A')).toContain('Doublon fusionné dans « A »')
     expect(
       mergeLeftBehindLines({
-        opinionsKept: 0,
+        opinionsCopied: 0,
+        opinionsDropped: 0,
+        contactLeft: false,
         tasksKept: 0,
         sellersDropped: 0,
-        hasAddress: false,
+        photosDropped: 0,
       })
     ).toHaveLength(1)
     const left = mergeLeftBehindLines({
-      opinionsKept: 1,
+      opinionsCopied: 1,
+      opinionsDropped: 1,
+      contactLeft: true,
       tasksKept: 2,
       sellersDropped: 1,
-      hasAddress: true,
+      photosDropped: 2,
     })
-    expect(left).toHaveLength(5)
-    expect(left[1]).toContain('1 avis n’est pas repris')
-    expect(left[2]).toContain('2 tâches ne sont pas reprises')
-    expect(left[3]).toContain('1 agence n’est pas reprise')
+    expect(left).toHaveLength(7)
+    expect(left[1]).toContain('1 avis est recopié')
+    expect(left[2]).toContain('1 avis n’est pas repris')
+    expect(left[3]).toContain('Le contact de l’annonceur n’est pas repris')
+    expect(left[4]).toContain('2 tâches ne sont pas reprises')
+    expect(left[5]).toContain('1 agence n’est pas reprise')
+    expect(left[6]).toContain('2 photos ne sont pas reprises')
     expect(
       mergeLeftBehindLines({
-        opinionsKept: 2,
+        opinionsCopied: 2,
+        opinionsDropped: 2,
+        contactLeft: false,
         tasksKept: 1,
         sellersDropped: 2,
-        hasAddress: false,
+        photosDropped: 0,
       })
     ).toEqual(
       expect.arrayContaining([
+        expect.stringContaining('2 avis sont recopiés'),
         expect.stringContaining('2 avis ne sont pas repris'),
         expect.stringContaining('1 tâche n’est pas reprise'),
         expect.stringContaining('2 agences ne sont pas reprises'),
@@ -1041,7 +1026,7 @@ describe('Lot 27 : journal, notifications, « ce qui a changé »', () => {
     describeMergeActivity(action, before, after, noChanges)?.summary
 
   it('raconte une fusion des deux côtés, son annulation et les agences', () => {
-    expect(MERGE_ACTIONS).toHaveLength(7)
+    expect(MERGE_ACTIONS).toHaveLength(8)
     expect(
       summaryOf('listing.merged', null, {
         absorbedTitle: 'B',
@@ -1078,6 +1063,9 @@ describe('Lot 27 : journal, notifications, « ce qui a changé »', () => {
     expect(summaryOf('listing.seller_removed', null, null)).toBe(
       'a retiré une agence de la fiche : agence'
     )
+    expect(
+      summaryOf('listing.duplicate_reopened', null, { otherTitle: 'B' })
+    ).toBe('a annulé sa réponse sur la ressemblance avec « B »')
     expect(summaryOf('listing.updated', null, null)).toBeUndefined()
   })
 

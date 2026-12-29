@@ -18,6 +18,7 @@ import {
 import type { PhotoStorage } from './photo-storage'
 import { VISITS_CONFIG } from './visits.service'
 import type { VisitsConfig } from './visits.service'
+import { assertListingOpen } from '../listings/merged-guard'
 
 /**
  * Lot 25 (ADR 0035) : la photo de couverture d'une annonce. La règle (la
@@ -128,6 +129,7 @@ export class ListingCoversService {
     listingId: string,
     photoId: string | null
   ): Promise<ListingCover | null> {
+    await assertListingOpen(this.prisma, member, listingId)
     const listing = await this.prisma.listing.findFirst({
       where: { id: listingId, workspaceId: member.workspaceId },
       select: { id: true, coverPhotoId: true, updatedAt: true },

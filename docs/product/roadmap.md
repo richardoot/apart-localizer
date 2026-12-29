@@ -1616,3 +1616,64 @@ ni variable.
 - **Comparer** : colonne fixe, « Seulement les différences », « Retirer ».
 - **Critères, Hypothèses, navigation** : actions rares derrière « Plus », barre d'enregistrement
   seulement quand elle sert, « Claude » dans l'en-tête ; accessibilité relue avec axe.
+
+## Lot 34 : une annonce à valider est une vraie annonce
+
+Statut : livré le 29 décembre 2026 (code, tests, documentation ; ADR 0052). Deux migrations
+additives, aucune variable.
+
+- **Pourquoi** : une annonce trouvée par Claude ou reçue par e-mail se lisait dans une vue à part,
+  sans repère, quartier ni onglets, et la garder en recréait une autre.
+- **Ce qui change** : elle est enregistrée au statut « À valider », avec les mêmes cartes, tableau,
+  carte, filtres, tri, comparaison et fiche que les autres ; seules les actions diffèrent (Garder,
+  Écarter, C'est la même). La garder change son statut, rien n'est recréé.
+- **Sans peser sur le suivi** : ni tâche, ni compteur, ni notification par annonce, ni export tant
+  qu'elle n'est pas gardée.
+- **Brouillons existants** : convertis à la première ouverture, propositions et liens compris.
+
+Limites : la description complète et le DPE officiel d'une annonce à valider attendent sa première
+ouverture ; revenir à la version d'avant demande une remise en état (ADR 0052).
+
+## Lot 36 : doublons à confirmer, sources multiples
+
+Statut : livré le 29 décembre 2026 (code, tests, documentation ; ADR 0054). Une migration additive
+(`price_events.link_id`, `price_events.merged_from`).
+
+- **Un seul endroit** : « Doublons à confirmer » (`/annonces/doublons`), un bien à la fois, depuis « Ce
+  qui t'attend », « Plus », le menu du compte, l'étape À valider et la fiche.
+- **Un geste** : « Fusionner » (deux à dix fiches) ou « Deux biens différents », puis le bien suivant ;
+  « Annuler » tout de suite, ou pendant sept jours.
+- **Depuis la liste** : cocher des annonces, puis « Fusionner ».
+- **Sources** : « 3 sources » sur les lignes, les cartes, le tableau et la fiche, chacune avec son prix,
+  son agence, sa référence et son état.
+- **Ce qui n'est pas repris est dit avant** (contact d'une autre agence, au-delà des plafonds) ; les
+  avis, travaux et notes en double sont recopiés. Une fiche fusionnée ne s'écrit plus.
+
+## Lot 35 : doublons mieux reconnus
+
+Statut : livré le 29 décembre 2026 (code, tests, documentation ; ADR 0053). Aucune migration, route
+ni variable. À lancer une fois : `pnpm refresh:duplicates -- --dry-run`, puis sans `--dry-run`.
+
+- **Un seul jugement** qui pèse tous les faits connus des deux côtés : texte, photos du portail (par
+  leur lien), diagnostic, charges, honoraires, ancien prix ; un petit écart ne cache plus un doublon,
+  un prix rond et une surface identiques n'en font plus un.
+- **Après coup** : la question « même bien ? » se pose aussi quand une fiche est corrigée ou complétée.
+- **Mesuré** : un corpus synthétique verrouille précision et rappel.
+
+Limites : deux fiches presque vides restent impossibles à départager ; deux lots jumeaux d'un même
+programme peuvent poser une question.
+
+## Lot 37 : trier sans quitter l'application
+
+Statut : livré le 29 décembre 2026 (code, tests, documentation ; ADR 0055). Aucune migration ni
+variable ; une route (`POST /listings/:id/complete`).
+
+- **Pourquoi** : juger une annonce demandait des allers-retours entre le portail et l'application.
+- **La carte du tri** montre les photos en grand (balayage, plein écran), la description entière,
+  toutes les données du bien, « non indiqué » compris, la carte et le quartier, l'adéquation, un
+  bouton par portail et, s'il y a un doute, l'autre annonce côte à côte.
+- **Compléter sur place** : la donnée lue sur le portail se saisit dans le tri, les calculs suivent.
+- **Enchaîner** : dans les critères d'abord, la suivante est prête d'avance, tout se fait au clavier,
+  et un tri interrompu se reprend.
+
+Limite : une annonce dont les photos n'ont pas été relevées n'en montre pas.

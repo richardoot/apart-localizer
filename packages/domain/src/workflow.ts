@@ -33,9 +33,9 @@ import { TASK_OVERDUE_DAYS } from './summary.js'
 
 export { stageOfStatus }
 
-/** Les statuts d'une étape d'annonces ; aucun pour « À valider ». */
+/** Les statuts d'une étape. */
 export function statusesOfStage(stage: WorkflowStage): ListingStatus[] {
-  return stage === 'a-valider' ? [] : [...STAGE_STATUSES[stage]]
+  return [...STAGE_STATUSES[stage]]
 }
 
 /** Vrai si la valeur est un identifiant d'étape. */
@@ -46,7 +46,7 @@ export function isWorkflowStage(value: unknown): value is WorkflowStage {
   )
 }
 
-/** L'état affiché sur la ligne d'une annonce ou d'un brouillon. */
+/** L'état affiché sur la ligne d'une annonce. */
 export type StageRowKind =
   | 'to_sort'
   | 'waiting'
@@ -91,6 +91,7 @@ export interface StageRowListing {
 export function listingRowKind(listing: StageRowListing): StageRowKind {
   if (listing.decision) return decisionRowKind(listing.decision)
   switch (listing.status) {
+    case 'to_validate':
     case 'to_study':
       return 'to_sort'
     case 'to_visit':
@@ -313,7 +314,7 @@ export function isWithinRadius(
   return distance <= near.radiusMeters
 }
 
-/** Une annonce suivie telle que les compteurs la lisent. */
+/** Une annonce (suivie, à valider ou archivée) telle que les compteurs la lisent. */
 export interface WorkflowListingFact {
   id: string
   status: ListingStatus
@@ -323,13 +324,6 @@ export interface WorkflowListingFact {
   viewerRated: boolean
   /** La dernière offre, s'il y en a une. */
   lastOffer: OfferResponse | null
-  decision: DecisionProposal | null
-}
-
-/** Un brouillon en attente tel que les compteurs le lisent. */
-export interface WorkflowDraftFact {
-  id: string
-  fit: { level: CriteriaFitLevel; kept: CriteriaFitKept | null } | null
   decision: DecisionProposal | null
 }
 
@@ -358,11 +352,8 @@ export interface WorkflowOverviewInput {
   decideTogether: boolean
   activeMembers: readonly DecisionMemberRef[]
   listings: readonly WorkflowListingFact[]
-  drafts: readonly WorkflowDraftFact[]
   /** Les propositions ouvertes ou à trancher, lues par ce membre. */
   proposals: readonly DecisionProposal[]
-  /** Les brouillons écartés : ils comptent dans les archives. */
-  dismissedDrafts?: number
   /** Lot 23 : « maintenant » (visites à venir, tâches en retard). */
   now?: Date
   /** Lot 23 : les visites planifiées (pas encore faites). */
@@ -371,6 +362,8 @@ export interface WorkflowOverviewInput {
   tasks?: readonly WorkflowTaskFact[]
   /** Lot 23 : les messages à valider et les relances dues. */
   agency?: readonly WorkflowAgencyFact[]
+  /** Lot 36 : les groupes de fiches en double à confirmer. */
+  duplicateGroups?: number
   /** Lot 23 : au-delà, une tâche ouverte est en retard (14 jours par défaut). */
   overdueDays?: number
 }
@@ -431,6 +424,8 @@ function onlyListing(ids: readonly (string | null)[]): string | null {
 
 /** Ce que « Ce qui t'attend » compte, ligne par ligne. */
 interface AgendaInput {
+  /** Lot 36 : les biens qui ont peut-être plusieurs fiches. */
+  duplicateGroups: number
   toSort: { 'a-valider': number; 'a-etudier': number }
   toConfirm: readonly DecisionProposal[]
   toSettle: readonly DecisionProposal[]
@@ -497,6 +492,20 @@ function agendaOf(input: AgendaInput): WorkflowAgendaItem[] {
         stage: 'offres',
         detail: 'le vendeur attend une réponse',
         listingId: onlyListing(input.counterOffers),
+      })
+    )
+  }
+  if (input.duplicateGroups > 0) {
+    items.push(
+      item({
+        key: 'duplicates',
+        count: input.duplicateGroups,
+        label: plural(
+          input.duplicateGroups,
+          'bien en double à confirmer',
+          'biens en double à confirmer'
+        ),
+        stage: null,
       })
     )
   }
@@ -642,6 +651,8 @@ function agendaOf(input: AgendaInput): WorkflowAgendaItem[] {
  */
 export function agendaActionLabel(key: WorkflowAgendaItem['key']): string {
   switch (key) {
+    case 'duplicates':
+      return 'Comparer'
     case 'to_sort':
       return 'Trier'
     case 'to_confirm':
@@ -732,16 +743,6 @@ export function workflowOverview(
   >
   let offersPending = 0
   const counterOffers: string[] = []
-  for (const draft of input.drafts) {
-    const bucket = counts['a-valider']
-    if (isFoldedOut(draft.fit, draft.decision)) {
-      bucket.out += 1
-      continue
-    }
-    bucket.total += 1
-    if (!draft.decision) bucket.toSort += 1
-  }
-  counts.archives.total += input.dismissedDrafts ?? 0
   const visitsToPlan: string[] = []
   const opinionsToGive: string[] = []
   for (const listing of input.listings) {
@@ -752,7 +753,12 @@ export function workflowOverview(
       continue
     }
     bucket.total += 1
-    if (listing.status === 'to_study' && !listing.decision) bucket.toSort += 1
+    if (
+      (listing.status === 'to_validate' || listing.status === 'to_study') &&
+      !listing.decision
+    ) {
+      bucket.toSort += 1
+    }
     if (listing.status === 'to_visit' && listing.plannedVisits === 0) {
       bucket.noDate += 1
       visitsToPlan.push(listing.id)
@@ -808,6 +814,7 @@ export function workflowOverview(
     others: [...others],
     stages,
     agenda: agendaOf({
+      duplicateGroups: input.duplicateGroups ?? 0,
       toSort: {
         'a-valider': counts['a-valider'].toSort,
         'a-etudier': counts['a-etudier'].toSort,

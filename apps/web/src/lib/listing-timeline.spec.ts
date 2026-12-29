@@ -275,6 +275,7 @@ describe('Historique (lot 19) : une seule chronologie', () => {
     )
     expect(
       checkText({
+        outcome: 'changed',
         summary: 'Mise à jour',
         changes: [
           {

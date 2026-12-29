@@ -31,6 +31,6 @@ export const PortalPhotosSchema = z
   .array(PortalPhotoUrlSchema)
   .max(PORTAL_PHOTOS_MAX)
   .describe(
-    `Lot 32 : les liens des photos de l’annonce sur le portail, dans l’ordre de la page (${PORTAL_PHOTOS_MAX} au plus, la première sert d’aperçu) ; jamais une photo inventée, ni le logo de l’agence, ni une carte, ni une photo d’une autre annonce`
+    `Les liens des photos de l’annonce sur le portail, dans l’ordre de la page (${PORTAL_PHOTOS_MAX} au plus, la première sert d’aperçu) ; jamais une photo inventée, ni le logo de l’agence, ni une carte, ni une photo d’une autre annonce`
   )
 export type PortalPhotos = z.infer<typeof PortalPhotosSchema>

@@ -21,6 +21,18 @@ function text(record: unknown, key: string): string | null {
 const quoted = (value: string | null): string =>
   value ? `« ${value} »` : 'une autre fiche'
 
+/** Lot 36 : les valeurs de la fiche absorbée qui n'ont pas été retenues. */
+function notRetained(after: unknown): ActivityChange[] {
+  const list =
+    isRecord(after) && Array.isArray(after.notRetained) ? after.notRetained : []
+  return list.filter(isRecord).map(line => ({
+    field: text(line, 'field') ?? '',
+    label: `${text(line, 'label') ?? ''} (autre fiche)`,
+    before: text(line, 'other'),
+    after: text(line, 'kept'),
+  }))
+}
+
 /** Les actions du journal propres aux fusions et aux agences. */
 export const MERGE_ACTIONS = [
   'listing.merged',
@@ -30,6 +42,7 @@ export const MERGE_ACTIONS = [
   'listing.seller_added',
   'listing.seller_removed',
   'listing.duplicate_denied',
+  'listing.duplicate_reopened',
 ] as const
 
 /**
@@ -51,7 +64,10 @@ export function describeMergeActivity(
       const tail = !rest ? '' : rest.startsWith(':') ? ` ${rest}` : ` ${rest}`
       return {
         summary: `a fusionné dans cette fiche son doublon ${quoted(text(after, 'absorbedTitle'))}${tail}`,
-        changes: changes(facts(before), facts(after)),
+        changes: [
+          ...changes(facts(before), facts(after)),
+          ...notRetained(after),
+        ],
       }
     }
     case 'listing.absorbed':
@@ -77,6 +93,11 @@ export function describeMergeActivity(
     case 'listing.duplicate_denied':
       return {
         summary: `a confirmé que ce n’est pas le même bien que ${quoted(text(after, 'otherTitle'))}`,
+        changes: [],
+      }
+    case 'listing.duplicate_reopened':
+      return {
+        summary: `a annulé sa réponse sur la ressemblance avec ${quoted(text(after, 'otherTitle'))}`,
         changes: [],
       }
     case 'listing.seller_removed':

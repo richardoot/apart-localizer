@@ -150,7 +150,7 @@ describe('critères : colonnes vers contrat', () => {
         status: 'to_study',
         location: { commune: 'Talence' },
       },
-      evaluation: { metrics: { verdict: 'target' } },
+      evaluation: { metrics: { verdict: 'target', price: 1, rent: 1 } },
     } as never)
     // Lot 14 : le statut ne fait pas partie de l'adéquation.
     expect(candidate).toEqual({

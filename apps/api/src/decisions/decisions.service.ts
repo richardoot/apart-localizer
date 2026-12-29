@@ -7,6 +7,7 @@ import {
 import {
   DecisionResultSchema,
   LISTING_STATUS_LABELS,
+  ListingFiltersSchema,
   WorkflowOverviewSchema,
 } from '@apart/contracts'
 import type {
@@ -21,18 +22,15 @@ import type {
   DecisionResult,
   DecisionSessionResult,
   DecisionSettle,
+  DecisionTarget,
   EvaluatedListing,
-  ListingDraft,
-  ListingDraftAcceptResult,
-  ListingDraftBatchAccept,
-  ListingDraftBatchAcceptResult,
-  ListingDraftDecision,
+  KeepInCriteriaRequest,
+  KeepInCriteriaResult,
   ListingStatus,
   ListingStatusChange,
   WorkflowOverview,
 } from '@apart/contracts'
 import {
-  CREATED_LISTING_NO_UNDO,
   TO_SETTLE_MESSAGE,
   agreementRequired,
   appliedMessage,
@@ -40,9 +38,11 @@ import {
   choiceOfStatusChange,
   counterChoice,
   decideNowRefusal,
+  decisionChoiceRefusal,
   decisionSides,
   isDecisionStale,
   isOpenDecision,
+  isToValidate,
   joinFrench,
   mcpBlockedMessage,
   mcpProposedMessage,
@@ -52,22 +52,27 @@ import {
   respondRefusal,
   settleRefusal,
   staleMessage,
+  statusChangeRefusal,
   statusOfChoice,
   stepAfterResponse,
   waitingAfterAgreeMessage,
   waitingNames,
   withdrawRefusal,
   workflowOverview,
+  duplicateGroupsOf,
 } from '@apart/domain'
-import type { DecisionJournal, DecisionTargetState } from '@apart/domain'
+import type { DecisionJournal } from '@apart/domain'
 import { randomUUID } from 'node:crypto'
 import { ActivityService } from '../activity/activity.service'
 import { AgencyRequestsService } from '../agency-requests/agency-requests.service'
-import { DraftsService } from '../inbound/drafts.service'
+import { FoundListingsService } from '../listings/found-listings.service'
+import { LegacyDraftsService } from '../listings/legacy-drafts.service'
 import {
   listingInclude,
+  notComparedYet,
   toListingCriteriaFit,
 } from '../listings/listing.mapper'
+import { pendingPairsWhere } from '../listings/duplicate-groups.service'
 import { ListingsService } from '../listings/listings.service'
 import { loadOpinionContext } from '../opinions/opinion-context'
 import { PrismaService } from '../prisma/prisma.service'
@@ -78,11 +83,14 @@ import {
   OPEN_STATES,
   decisionInclude,
   decisionViewOf,
-  draftTitleOf,
   loadDecisionContext,
   toDecisionRecord,
 } from './decision-context'
 import type { DecisionContext, DecisionRow } from './decision-context'
+import { assertListingOpen } from '../listings/merged-guard'
+
+/** « Annuler » après avoir gardé une annonce, hors décision à plusieurs. */
+const UNDO_KEEP_MS = 60 * 60 * 1000
 
 /** Ce que retourne le changement de statut d'une annonce (REST, MCP). */
 export interface StatusChangeOutcome {
@@ -103,13 +111,12 @@ interface ApplyOptions {
 
 /**
  * Lot 21 (ADR 0031) : les décisions à plusieurs. Trier, c'est proposer :
- * garder ou écarter un brouillon, passer une annonce À visiter, écarter une
- * annonce attendent l'accord de tous les membres actifs si l'espace en a au
+ * garder ou écarter une annonce à valider, passer une annonce À visiter,
+ * l'écarter attendent l'accord de tous les membres actifs si l'espace en a au
  * moins deux et si « Décider à plusieurs » est activé ; le reste, et tout
  * dans un espace à un membre, s'applique tout de suite. Les règles sont dans
  * `domain` (`decisions.ts`) ; ici, les transactions, le journal, l'appel des
- * services existants (`ListingsService.setStatus`, `DraftsService.accept`) et
- * le regroupement par session de tri.
+ * services existants (`ListingsService.setStatus`) et le regroupement par session de tri.
  */
 @Injectable()
 export class DecisionsService {
@@ -117,65 +124,71 @@ export class DecisionsService {
     private readonly prisma: PrismaService,
     private readonly activity: ActivityService,
     private readonly listings: ListingsService,
-    private readonly drafts: DraftsService,
+    private readonly legacy: LegacyDraftsService,
+    private readonly found: FoundListingsService,
     private readonly agency: AgencyRequestsService
   ) {}
 
-  context(workspaceId: string): Promise<DecisionContext> {
+  /** Lot 34 : les propositions d'avant le lot visent l'annonce, une fois converties. */
+  async context(workspaceId: string): Promise<DecisionContext> {
+    await this.legacy.ensure(workspaceId)
     return loadDecisionContext(this.prisma, workspaceId)
   }
 
   /** Les compteurs de la barre, « Ce qui t'attend » et les propositions en cours. */
   async overview(member: Member): Promise<WorkflowOverview> {
-    const [ctx, opinions, listingRows, drafts, open, dismissedDrafts, agency] =
-      await Promise.all([
-        this.context(member.workspaceId),
-        loadOpinionContext(this.prisma, member.workspaceId),
-        this.prisma.listing.findMany({
-          // Lot 27 : un doublon fusionné ne compte dans aucune étape.
-          where: { workspaceId: member.workspaceId, mergedIntoId: null },
-          select: {
-            id: true,
-            status: true,
-            criteriaFitChangedAt: true,
-            criteriaFitOrigin: true,
-            criteriaMatches: listingInclude.criteriaMatches,
-            visits: { select: { status: true, visitedAt: true } },
-            // Lot 23 : les tâches en retard de « Ce qui t'attend ».
-            tasks: { select: { done: true, createdAt: true } },
-            opinions: {
-              where: { memberId: member.id },
-              include: { scores: true },
-            },
-            offers: {
-              orderBy: { madeAt: 'desc' },
-              take: 1,
-              select: { response: true },
-            },
+    const { finished } = await this.legacy.ensure(member.workspaceId)
+    const ctx = await loadDecisionContext(this.prisma, member.workspaceId)
+    const [opinions, listingRows, open, agency, pairs] = await Promise.all([
+      loadOpinionContext(this.prisma, member.workspaceId),
+      this.prisma.listing.findMany({
+        // Lot 27 : un doublon fusionné ne compte dans aucune étape.
+        where: { workspaceId: member.workspaceId, mergedIntoId: null },
+        select: {
+          id: true,
+          status: true,
+          neverKept: true,
+          criteriaFitLevel: true,
+          criteriaFitChangedAt: true,
+          criteriaFitOrigin: true,
+          criteriaMatches: listingInclude.criteriaMatches,
+          visits: { select: { status: true, visitedAt: true } },
+          // Lot 23 : les tâches en retard de « Ce qui t'attend ».
+          tasks: { select: { done: true, createdAt: true } },
+          opinions: {
+            where: { memberId: member.id },
+            include: { scores: true },
           },
-        }),
-        // ADR 0048 : l'adéquation et la proposition, sans la fiche entière.
-        this.drafts.pendingSummaries(member),
-        this.prisma.decisionProposal.findMany({
-          where: {
-            workspaceId: member.workspaceId,
-            state: { in: [...OPEN_STATES] },
+          offers: {
+            orderBy: { madeAt: 'desc' },
+            take: 1,
+            select: { response: true },
           },
-          include: decisionInclude,
-          orderBy: { createdAt: 'asc' },
-        }),
-        this.prisma.listingDraft.count({
-          where: { workspaceId: member.workspaceId, status: 'dismissed' },
-        }),
-        // Lot 23 : les messages à valider et les relances dues de l'accueil.
-        this.agency.pending(member),
-      ])
+        },
+      }),
+      this.prisma.decisionProposal.findMany({
+        where: {
+          workspaceId: member.workspaceId,
+          state: { in: [...OPEN_STATES] },
+        },
+        include: decisionInclude,
+        orderBy: { createdAt: 'asc' },
+      }),
+      // Lot 23 : les messages à valider et les relances dues de l'accueil.
+      this.agency.pending(member),
+      // Lot 36 : les biens qui ont peut-être plusieurs fiches.
+      this.prisma.duplicatePair.findMany({
+        where: pendingPairsWhere(member.workspaceId),
+        select: { listingAId: true, listingBId: true },
+      }),
+    ])
     const views = open.map(row => decisionViewOf(row, member, ctx))
+    const followed = listingRows.filter(row => row.status !== 'to_validate')
     const byListing = new Map(
       views.filter(v => v.listingId).map(v => [v.listingId, v])
     )
-    return WorkflowOverviewSchema.parse(
-      workflowOverview({
+    return WorkflowOverviewSchema.parse({
+      ...workflowOverview({
         viewerId: member.id,
         decideTogether: ctx.decideTogether,
         activeMembers: ctx.active,
@@ -204,15 +217,12 @@ export class DecisionsService {
             decision: byListing.get(row.id) ?? null,
           }
         }),
-        drafts: drafts.map(draft => ({
-          id: draft.id,
-          fit: draft.fit,
-          decision: draft.decision,
-        })),
         proposals: views,
-        dismissedDrafts,
         now: new Date(),
-        plannedVisits: listingRows.flatMap(row =>
+        duplicateGroups: duplicateGroupsOf(
+          pairs.map(pair => ({ ...pair, askedAt: '' }))
+        ).length,
+        plannedVisits: followed.flatMap(row =>
           row.visits
             .filter(v => v.status === 'planned')
             .map(v => ({
@@ -220,7 +230,8 @@ export class DecisionsService {
               visitedAt: v.visitedAt.toISOString(),
             }))
         ),
-        tasks: listingRows.flatMap(row =>
+        // Lot 34 : le suivi d'une annonce commence quand on la garde.
+        tasks: followed.flatMap(row =>
           row.tasks.map(t => ({
             listingId: row.id,
             done: t.done,
@@ -237,8 +248,11 @@ export class DecisionsService {
             kind: 'follow_up_due' as const,
           })),
         ],
-      })
-    )
+      }),
+      ...(finished && !listingRows.some(notComparedYet)
+        ? {}
+        : { catchingUp: true }),
+    })
   }
 
   /** Les propositions à confirmer par ce membre, ou à trancher, avec ce qu'elles visent. */
@@ -261,15 +275,15 @@ export class DecisionsService {
         kind === 'settle' ? v.viewer.canSettle : v.viewer.canRespond
       )
     return Promise.all(
-      views.map(async proposal => ({
-        proposal,
-        listing: proposal.listingId
-          ? await this.listings.get(member, proposal.listingId)
-          : null,
-        draft: proposal.draftId
-          ? await this.drafts.get(member, proposal.draftId)
-          : null,
-      }))
+      views.flatMap(proposal =>
+        proposal.listingId
+          ? [
+              this.listings
+                .get(member, proposal.listingId)
+                .then(listing => ({ proposal, listing })),
+            ]
+          : []
+      )
     )
   }
 
@@ -299,118 +313,74 @@ export class DecisionsService {
     const ctx = await this.context(member.workspaceId)
     const reason = input.reason?.trim() || null
     const session = input.sessionId ?? null
-    if (input.target.kind === 'listing') {
-      const row = await this.listingOf(member, input.target.id)
-      if (input.expectedStatus && input.expectedStatus !== row.status) {
-        throw this.expectedStatusConflict(input.expectedStatus, row.status)
-      }
-      const next = statusOfChoice(input.choice, row.status)
-      if (next === row.status) {
-        throw new ConflictException(
-          `L’annonce est déjà « ${LISTING_STATUS_LABELS[row.status]} ».`
-        )
-      }
-      if (agreementRequired(ctx.settings)) {
-        const created = await this.propose(member, {
-          target: { listingId: row.id },
-          title: row.title,
-          choice: input.choice,
-          reason,
-          fromStatus: row.status,
-          sessionId: session,
-          channel,
-          ctx,
-        })
-        return this.result('proposed', {
-          message: proposedMessage(waitingNames(created)),
-          proposal: created,
-          listingId: row.id,
-          undoable: true,
-        })
-      }
-      const item = await this.listings.setStatus(
-        member,
-        row.id,
-        { status: next, reason },
-        channel
-      )
-      return this.result('applied', {
-        message: appliedMessage('listing', input.choice, item.listing.status),
-        listingId: row.id,
-        undoable: true,
-      })
+    const row = await this.targetOf(member, input.target)
+    await assertListingOpen(this.prisma, member, row.id)
+    if (input.expectedStatus && input.expectedStatus !== row.status) {
+      throw this.expectedStatusConflict(input.expectedStatus, row.status)
     }
-    const draft = await this.drafts.get(member, input.target.id)
-    if (agreementRequired(ctx.settings)) {
-      const created = await this.proposeDraft(
-        member,
-        draft,
-        input.choice,
-        reason,
-        session,
-        channel,
-        ctx
+    const refusal = decisionChoiceRefusal(row.status, input.choice)
+    if (refusal) throw new BadRequestException(refusal)
+    const next = statusOfChoice(input.choice, row.status)
+    if (next === row.status) {
+      throw new ConflictException(
+        `L’annonce est déjà « ${LISTING_STATUS_LABELS[row.status]} ».`
       )
+    }
+    if (agreementRequired(ctx.settings)) {
+      const created = await this.propose(member, {
+        listingId: row.id,
+        title: row.title,
+        choice: input.choice,
+        reason,
+        fromStatus: row.status,
+        sessionId: session,
+        channel,
+        ctx,
+      })
       return this.result('proposed', {
         message: proposedMessage(waitingNames(created)),
         proposal: created,
-        draftId: draft.id,
+        listingId: row.id,
+        fromStatus: row.status,
         undoable: true,
       })
     }
-    if (input.choice === 'keep') {
-      const accepted = await this.drafts.accept(member, draft.id, { channel })
-      return this.result('applied', {
-        message: appliedMessage('draft', 'keep', null),
-        listingId: accepted.listingId,
-        draftId: draft.id,
-        createdListing: true,
-        undoable: false,
-      })
-    }
-    await this.drafts.decide(
+    const item = await this.listings.setStatus(
       member,
-      draft.id,
-      { status: 'dismissed', ...(reason ? { reason } : {}) },
-      { channel }
+      row.id,
+      { status: next, reason },
+      channel
     )
     return this.result('applied', {
-      message: appliedMessage('draft', 'discard', null),
-      draftId: draft.id,
+      message: appliedMessage(input.choice, row.status, item.listing.status),
+      listingId: row.id,
+      fromStatus: row.status,
       undoable: true,
     })
   }
 
-  /** Une proposition sur un brouillon en attente (aucune autre ne doit être en cours). */
-  private async proposeDraft(
+  /**
+   * L'annonce que vise une décision. Lot 34 : une cible « brouillon » (ancien
+   * lien, connecteur) est l'annonce du même identifiant, ou celle qu'il est
+   * devenu.
+   */
+  private async targetOf(
     member: Member,
-    draft: ListingDraft,
-    choice: DecisionChoice,
-    reason: string | null,
-    sessionId: string | null,
-    channel: ActivityChannel,
-    ctx: DecisionContext
-  ): Promise<DecisionProposal> {
-    if (draft.status !== 'pending') {
-      throw new ConflictException('Ce brouillon n’est plus à valider.')
-    }
-    return this.propose(member, {
-      target: { draftId: draft.id },
-      title: draft.listing.title,
-      choice,
-      reason,
-      fromStatus: null,
-      sessionId,
-      channel,
-      ctx,
+    target: DecisionTarget
+  ): Promise<{ id: string; title: string; status: ListingStatus }> {
+    if (target.kind === 'listing') return this.listingOf(member, target.id)
+    const trace = await this.prisma.listingDraft.findFirst({
+      where: { id: target.id, workspaceId: member.workspaceId },
+      select: { listingId: true },
     })
+    return this.listingOf(member, trace?.listingId ?? target.id)
   }
 
   /** Écrit une proposition et son journal ; hors session, les autres sont prévenus. */
   private async propose(
     member: Member,
     input: {
-      target: { listingId: string } | { draftId: string }
+      listingId: string
       title: string
       choice: DecisionChoice
       reason: string | null
@@ -420,14 +390,13 @@ export class DecisionsService {
       ctx: DecisionContext
     }
   ): Promise<DecisionProposal> {
-    const kind = 'listingId' in input.target ? 'listing' : 'draft'
-    const label = choiceLabel(kind, input.choice)
+    const label = choiceLabel(input.choice, input.fromStatus)
     try {
       const row = await this.prisma.$transaction(async tx => {
         const created = await tx.decisionProposal.create({
           data: {
             workspaceId: member.workspaceId,
-            ...input.target,
+            listingId: input.listingId,
             authorId: member.id,
             choice: input.choice,
             reason: input.reason,
@@ -441,14 +410,13 @@ export class DecisionsService {
         await this.activity.record(
           {
             workspaceId: member.workspaceId,
-            listingId:
-              'listingId' in input.target ? input.target.listingId : null,
+            listingId: input.listingId,
             actorMemberId: member.id,
             channel: input.channel,
             action: 'decision.proposed',
             after: {
               proposalId: created.id,
-              target: kind,
+              target: 'listing',
               title: input.title,
               choice: input.choice,
               choiceLabel: label,
@@ -491,6 +459,35 @@ export class DecisionsService {
     }
     const ctx = await this.context(member.workspaceId)
     const choice = choiceOfStatusChange(row.status, change.status)
+    // Lot 34 : garder une annonce s'annule juste après, tant que personne
+    // d'autre n'avait à être d'accord ; à plusieurs, la proposition s'annule.
+    if (
+      row.status === 'to_study' &&
+      change.status === 'to_validate' &&
+      channel === 'web' &&
+      !agreementRequired(ctx.settings) &&
+      (await this.justKept(member, listingId))
+    ) {
+      const item = await this.listings.setStatus(
+        member,
+        listingId,
+        change,
+        channel,
+        { undoKeep: true }
+      )
+      return {
+        item,
+        proposal: null,
+        outcome: 'applied',
+        message: `Statut : ${LISTING_STATUS_LABELS[item.listing.status]}.`,
+      }
+    }
+    const refusal = statusChangeRefusal({
+      current: row.status,
+      next: change.status,
+      neverKept: row.neverKept,
+    })
+    if (refusal) throw new ConflictException(refusal)
     if (choice && agreementRequired(ctx.settings)) {
       const open = await this.prisma.decisionProposal.findFirst({
         where: { listingId, state: { in: [...OPEN_STATES] } },
@@ -499,7 +496,7 @@ export class DecisionsService {
       if (open)
         return this.onExistingProposal(member, open, choice, ctx, channel)
       const proposal = await this.propose(member, {
-        target: { listingId },
+        listingId,
         title: row.title,
         choice,
         reason: change.reason?.trim() || null,
@@ -515,7 +512,6 @@ export class DecisionsService {
         message:
           channel === 'mcp'
             ? mcpProposedMessage({
-                target: 'listing',
                 fromStatus: row.status,
                 names: waitingNames(proposal),
               })
@@ -534,6 +530,20 @@ export class DecisionsService {
       outcome: 'applied',
       message: `Statut : ${LISTING_STATUS_LABELS[item.listing.status]}.`,
     }
+  }
+
+  /** Vrai si ce membre vient de garder l'annonce (« Annuler » de l'écran). */
+  private async justKept(member: Member, listingId: string): Promise<boolean> {
+    const trace = await this.prisma.listingDraft.findFirst({
+      where: {
+        id: listingId,
+        workspaceId: member.workspaceId,
+        decidedById: member.id,
+        decidedAt: { gte: new Date(Date.now() - UNDO_KEEP_MS) },
+      },
+      select: { id: true },
+    })
+    return trace !== null
   }
 
   /**
@@ -557,7 +567,6 @@ export class DecisionsService {
         message:
           channel === 'mcp'
             ? mcpProposedMessage({
-                target: 'listing',
                 fromStatus: open.fromStatus,
                 names: waitingNames(view),
               })
@@ -581,114 +590,71 @@ export class DecisionsService {
   }
 
   // -------------------------------------------------------------------------
-  // Les routes historiques des brouillons (lot 16), à la même règle
+  // Garder d'un coup celles « dans les critères » (lot 16)
   // -------------------------------------------------------------------------
 
-  /** « Ajouter à la liste » : une proposition à plusieurs, l'annonce sinon. */
-  async keepDraft(
-    member: Member,
-    id: string
-  ): Promise<ListingDraftAcceptResult> {
-    const ctx = await this.context(member.workspaceId)
-    const draft = await this.drafts.get(member, id)
-    if (agreementRequired(ctx.settings)) {
-      const proposal = await this.proposeDraft(
-        member,
-        draft,
-        'keep',
-        null,
-        null,
-        'web',
-        ctx
-      )
-      return {
-        draft: { ...draft, decision: proposal },
-        listingId: null,
-        title: draft.listing.title,
-      }
-    }
-    return this.drafts.accept(member, id)
-  }
-
-  /** `PATCH /listing-drafts/:id` : écarter passe par la même règle ; l'ajout par formulaire aussi. */
-  async decideDraft(
-    member: Member,
-    id: string,
-    decision: ListingDraftDecision
-  ): Promise<ListingDraft> {
-    if (decision.status === 'pending') {
-      return this.drafts.decide(member, id, decision)
-    }
-    const ctx = await this.context(member.workspaceId)
-    if (!agreementRequired(ctx.settings)) {
-      return this.drafts.decide(member, id, decision)
-    }
-    if (decision.status === 'accepted') {
-      throw new ConflictException(
-        'Dans un espace à plusieurs, on garde un brouillon depuis « À valider » : les autres membres confirment, puis l’annonce est créée.'
-      )
-    }
-    const reason = decision.reason?.trim() || null
-    if (!reason) {
-      throw new BadRequestException('Écarter demande une raison')
-    }
-    const draft = await this.drafts.get(member, id)
-    const proposal = await this.proposeDraft(
-      member,
-      draft,
-      'discard',
-      reason,
-      null,
-      'web',
-      ctx
-    )
-    return { ...draft, decision: proposal }
-  }
-
   /**
-   * « Ajouter celles « dans les critères » » : à plusieurs, une seule session
-   * de propositions, donc une seule notification.
+   * « Garder celles « dans les critères » » : les annonces à valider dont
+   * l'adéquation est « dans les critères », sans question de doublon à
+   * trancher ni proposition en cours. À plusieurs, une seule session de
+   * propositions, donc une seule notification.
    */
   async keepInCriteria(
     member: Member,
-    request: ListingDraftBatchAccept
-  ): Promise<ListingDraftBatchAcceptResult> {
+    request: KeepInCriteriaRequest
+  ): Promise<KeepInCriteriaResult> {
     const ctx = await this.context(member.workspaceId)
-    if (!agreementRequired(ctx.settings)) {
-      const result = await this.drafts.acceptInCriteria(member, request)
-      return { ...result, proposed: 0 }
-    }
+    const together = agreementRequired(ctx.settings)
     const sessionId = randomUUID()
-    const drafts = await this.drafts.list(
+    // Une annonce enregistrée sans avoir été comparée l'est d'abord ; si le
+    // calcul échoue, son niveau reste inconnu, jamais « dans les critères ».
+    await this.found.resume(member.workspaceId, { force: true })
+    const items = await this.listings.listAll(
       member,
-      'pending',
-      request.explorationId
+      ListingFiltersSchema.parse({
+        status: ['to_validate'],
+        fit: ['in', 'to_confirm', 'margin', 'out'],
+      })
     )
-    const accepted: ListingDraftBatchAcceptResult['accepted'] = []
+    const kept: KeepInCriteriaResult['kept'] = []
     let skipped = 0
-    for (const draft of drafts) {
-      const undecided = draft.duplicates.length > 0 && !draft.distinct
-      if (draft.fit?.level !== 'in' || undecided || draft.decision) {
+    for (const item of items) {
+      const { id, title } = item.listing
+      if (
+        request.explorationId &&
+        item.discovery?.explorationId !== request.explorationId
+      ) {
+        continue
+      }
+      if (
+        item.criteriaFit.level !== 'in' ||
+        item.duplicateQuestions.length > 0 ||
+        item.decision
+      ) {
         skipped += 1
         continue
       }
-      await this.proposeDraft(
-        member,
-        draft,
-        'keep',
-        null,
-        sessionId,
-        'web',
-        ctx
-      )
-      accepted.push({
-        draftId: draft.id,
-        listingId: null,
-        title: draft.listing.title,
-      })
+      if (together) {
+        await this.propose(member, {
+          listingId: id,
+          title,
+          choice: 'keep',
+          reason: null,
+          fromStatus: 'to_validate',
+          sessionId,
+          channel: 'web',
+          ctx,
+        })
+      } else {
+        await this.listings.setStatus(member, id, {
+          status: 'to_study',
+          reason: null,
+        })
+      }
+      kept.push({ listingId: id, title })
     }
-    if (accepted.length > 0) await this.finishSession(member, sessionId)
-    return { accepted, skipped, proposed: accepted.length }
+    if (together && kept.length > 0) await this.finishSession(member, sessionId)
+    return { kept, skipped, proposed: together ? kept.length : 0 }
   }
 
   // -------------------------------------------------------------------------
@@ -756,7 +722,7 @@ export class DecisionsService {
       action: 'decision.answered',
       after: {
         proposalId: id,
-        choiceLabel: choiceLabel(this.targetKind(fresh), fresh.choice),
+        choiceLabel: choiceLabel(fresh.choice, fresh.fromStatus),
         session: session !== null,
       },
     })
@@ -765,7 +731,7 @@ export class DecisionsService {
       message: waitingAfterAgreeMessage(waitingNames(view)),
       proposal: view,
       listingId: fresh.listingId,
-      draftId: fresh.draftId,
+      fromStatus: fresh.fromStatus,
       undoable: true,
     })
   }
@@ -778,9 +744,7 @@ export class DecisionsService {
     session: string | null,
     ctx: DecisionContext
   ): Promise<DecisionResult> {
-    const kind = this.targetKind(row)
-    const counter =
-      input.choice ?? counterChoice(kind, row.choice, row.fromStatus)
+    const counter = input.choice ?? counterChoice(row.choice, row.fromStatus)
     if (counter === row.choice) {
       throw new BadRequestException(
         'Dire non demande un autre choix que celui de la proposition'
@@ -814,8 +778,8 @@ export class DecisionsService {
           after: {
             proposalId: row.id,
             choice: counter,
-            choiceLabel: choiceLabel(kind, counter),
-            proposedLabel: choiceLabel(kind, row.choice),
+            choiceLabel: choiceLabel(counter, row.fromStatus),
+            proposedLabel: choiceLabel(row.choice, row.fromStatus),
             authorName: row.authorId
               ? (ctx.names.get(row.authorId) ?? null)
               : null,
@@ -830,7 +794,7 @@ export class DecisionsService {
       message: TO_SETTLE_MESSAGE,
       proposal: decisionViewOf(await this.row(member, row.id), member, ctx),
       listingId: row.listingId,
-      draftId: row.draftId,
+      fromStatus: row.fromStatus,
       undoable: true,
     })
   }
@@ -894,7 +858,7 @@ export class DecisionsService {
           action: 'decision.withdrawn',
           after: {
             proposalId: id,
-            choiceLabel: choiceLabel(this.targetKind(row), row.choice),
+            choiceLabel: choiceLabel(row.choice, row.fromStatus),
             // Sans notification de la session, personne n'a rien à apprendre.
             notified: row.notifiedAt !== null,
             title: this.titleOf(row),
@@ -907,14 +871,14 @@ export class DecisionsService {
       message: 'Proposition retirée.',
       proposal: decisionViewOf(await this.row(member, id), member, ctx),
       listingId: row.listingId,
-      draftId: row.draftId,
+      fromStatus: row.fromStatus,
     })
   }
 
   /**
    * « Annuler » la dernière décision d'une session : retire la proposition,
-   * la réponse, ou remet l'annonce à son statut de départ. Jamais quand un
-   * brouillon est devenu une annonce : pas de suppression.
+   * la réponse, ou remet l'annonce à son statut de départ (lot 34 : une
+   * annonce gardée redevient à valider).
    */
   async undo(member: Member, id: string): Promise<DecisionResult> {
     const ctx = await this.context(member.workspaceId)
@@ -927,8 +891,9 @@ export class DecisionsService {
     if (row.state !== 'applied' || row.closedById !== member.id) {
       throw new ConflictException('Cette décision ne peut plus être annulée.')
     }
-    if (row.draftId && row.appliedChoice === 'keep') {
-      throw new ConflictException(CREATED_LISTING_NO_UNDO)
+    // Un brouillon gardé avant le lot 34 a créé une autre annonce.
+    if (!row.listingId) {
+      throw new ConflictException('Cette décision ne peut plus être annulée.')
     }
     return this.undoApplied(member, row, ctx)
   }
@@ -961,7 +926,7 @@ export class DecisionsService {
           action: 'decision.response_undone',
           after: {
             proposalId: row.id,
-            choiceLabel: choiceLabel(this.targetKind(row), row.choice),
+            choiceLabel: choiceLabel(row.choice, row.fromStatus),
           },
         },
         tx
@@ -971,7 +936,7 @@ export class DecisionsService {
       message: 'Réponse annulée.',
       proposal: decisionViewOf(await this.row(member, row.id), member, ctx),
       listingId: row.listingId,
-      draftId: row.draftId,
+      fromStatus: row.fromStatus,
     })
   }
 
@@ -986,27 +951,21 @@ export class DecisionsService {
       channel: 'web',
       session: true,
     })
-    if (row.listingId) {
-      const from = row.fromStatus as ListingStatus
-      const stillThere =
-        row.listing?.status ===
-        statusOfChoice(row.appliedChoice ?? row.choice, from)
-      if (!stillThere) {
-        throw new ConflictException(
-          'L’annonce a changé d’étape depuis : cette décision ne peut plus être annulée.'
-        )
-      }
-      if (row.appliedChoice !== 'keep') {
-        await this.listings.setStatus(
-          member,
-          row.listingId,
-          { status: from, reason: null },
-          'web',
-          { decision: journal }
-        )
-      }
-    } else if (row.draftId) {
-      await this.drafts.decide(member, row.draftId, { status: 'pending' })
+    const from = row.fromStatus as ListingStatus
+    const applied = statusOfChoice(row.appliedChoice ?? row.choice, from)
+    if (row.listing?.status !== applied) {
+      throw new ConflictException(
+        'L’annonce a changé d’étape depuis : cette décision ne peut plus être annulée.'
+      )
+    }
+    if (applied !== from) {
+      await this.listings.setStatus(
+        member,
+        row.listing.id,
+        { status: from, reason: null },
+        'web',
+        { decision: journal, undoKeep: from === 'to_validate' }
+      )
     }
     const previousState = row.resolution === 'settled' ? 'to_settle' : 'open'
     await this.prisma.$transaction(async tx => {
@@ -1030,7 +989,7 @@ export class DecisionsService {
       message: 'Décision annulée.',
       proposal: decisionViewOf(await this.row(member, row.id), member, ctx),
       listingId: row.listingId,
-      draftId: row.draftId,
+      fromStatus: row.fromStatus,
     })
   }
 
@@ -1233,16 +1192,12 @@ export class DecisionsService {
     ctx: DecisionContext,
     options: ApplyOptions
   ): Promise<DecisionResult> {
-    const kind = this.targetKind(row)
-    const target: DecisionTargetState =
-      kind === 'listing'
-        ? { kind, status: row.listing?.status as ListingStatus }
-        : {
-            kind,
-            status: row.draft?.status as 'pending',
-          }
-    if (isDecisionStale(row.fromStatus, target)) {
-      return this.closeStale(member, row, target, ctx)
+    const status = row.listing?.status
+    if (!status) {
+      throw new ConflictException('Cette proposition n’est plus en cours.')
+    }
+    if (isDecisionStale(row.fromStatus, status)) {
+      return this.closeStale(member, row, status, ctx)
     }
     const previous = { state: row.state }
     const claim = await this.prisma.decisionProposal.updateMany({
@@ -1261,17 +1216,14 @@ export class DecisionsService {
     const journal = this.journal(row, ctx, member, options)
     const reason = reasonOfChoice(toDecisionRecord(row), options.choice)
     try {
-      if (kind === 'listing') {
-        return await this.applyToListing(
-          member,
-          row,
-          ctx,
-          options,
-          journal,
-          reason
-        )
-      }
-      return await this.applyToDraft(member, row, ctx, options, journal, reason)
+      return await this.applyToListing(
+        member,
+        row,
+        ctx,
+        options,
+        journal,
+        reason
+      )
     } catch (error) {
       // Le service a refusé : la proposition redevient ce qu'elle était.
       await this.prisma.decisionProposal.update({
@@ -1324,45 +1276,9 @@ export class DecisionsService {
       )
     }
     return this.result('applied', {
-      message: appliedMessage('listing', options.choice, status),
+      message: appliedMessage(options.choice, from, status),
       proposal: decisionViewOf(await this.row(member, row.id), member, ctx),
       listingId,
-      undoable: true,
-    })
-  }
-
-  private async applyToDraft(
-    member: Member,
-    row: DecisionRow,
-    ctx: DecisionContext,
-    options: ApplyOptions,
-    journal: DecisionJournal,
-    reason: string | null
-  ): Promise<DecisionResult> {
-    const draftId = row.draftId as string
-    if (options.choice === 'keep') {
-      const accepted = await this.drafts.accept(member, draftId, {
-        decision: journal,
-      })
-      return this.result('applied', {
-        message: appliedMessage('draft', 'keep', null),
-        proposal: decisionViewOf(await this.row(member, row.id), member, ctx),
-        listingId: accepted.listingId,
-        draftId,
-        createdListing: true,
-        undoable: false,
-      })
-    }
-    await this.drafts.decide(
-      member,
-      draftId,
-      { status: 'dismissed', ...(reason ? { reason } : {}) },
-      { decision: journal }
-    )
-    return this.result('applied', {
-      message: appliedMessage('draft', 'discard', null),
-      proposal: decisionViewOf(await this.row(member, row.id), member, ctx),
-      draftId,
       undoable: true,
     })
   }
@@ -1370,10 +1286,10 @@ export class DecisionsService {
   private async closeStale(
     member: Member,
     row: DecisionRow,
-    target: DecisionTargetState,
+    status: ListingStatus,
     ctx: DecisionContext
   ): Promise<DecisionResult> {
-    const message = staleMessage(row.fromStatus, target)
+    const message = staleMessage(row.fromStatus, status)
     await this.prisma.$transaction(async tx => {
       await tx.decisionProposal.updateMany({
         where: { id: row.id, state: { in: [...OPEN_STATES] } },
@@ -1388,7 +1304,7 @@ export class DecisionsService {
           action: 'decision.stale',
           after: {
             proposalId: row.id,
-            choiceLabel: choiceLabel(this.targetKind(row), row.choice),
+            choiceLabel: choiceLabel(row.choice, row.fromStatus),
             why: message,
           },
         },
@@ -1399,7 +1315,7 @@ export class DecisionsService {
       message,
       proposal: decisionViewOf(await this.row(member, row.id), member, ctx),
       listingId: row.listingId,
-      draftId: row.draftId,
+      fromStatus: row.fromStatus,
     })
   }
 
@@ -1411,7 +1327,6 @@ export class DecisionsService {
     options: ApplyOptions
   ): DecisionJournal {
     const view = decisionViewOf(row, member, ctx)
-    const kind = this.targetKind(row)
     return {
       proposalId: row.id,
       resolution: options.resolution,
@@ -1426,7 +1341,7 @@ export class DecisionsService {
               label: side.choiceLabel,
             }))
           : undefined,
-      choiceLabel: choiceLabel(kind, options.choice),
+      choiceLabel: choiceLabel(options.choice, row.fromStatus),
       session: options.session,
     }
   }
@@ -1439,8 +1354,7 @@ export class DecisionsService {
       message: string
       proposal?: DecisionProposal | null
       listingId?: string | null
-      draftId?: string | null
-      createdListing?: boolean
+      fromStatus?: ListingStatus | null
       undoable?: boolean
     }
   ): DecisionResult {
@@ -1449,21 +1363,17 @@ export class DecisionsService {
       message: fields.message,
       proposal: fields.proposal ?? null,
       listingId: fields.listingId ?? null,
-      draftId: fields.draftId ?? null,
-      createdListing: fields.createdListing ?? false,
+      // Lot 34 : une annonce à valider est aussi son « brouillon ».
+      draftId:
+        fields.fromStatus !== undefined && isToValidate(fields.fromStatus)
+          ? (fields.listingId ?? null)
+          : null,
       undoable: fields.undoable ?? false,
     })
   }
 
-  private targetKind(row: Pick<DecisionRow, 'listingId'>): 'listing' | 'draft' {
-    return row.listingId ? 'listing' : 'draft'
-  }
-
   private titleOf(row: DecisionRow): string {
-    return (
-      row.listing?.title ??
-      (row.draft ? draftTitleOf(row.draft.input) : 'Annonce')
-    )
+    return row.listing?.title ?? 'Annonce'
   }
 
   private expectedStatusConflict(
@@ -1478,10 +1388,15 @@ export class DecisionsService {
   private async listingOf(
     member: Member,
     id: string
-  ): Promise<{ id: string; title: string; status: ListingStatus }> {
+  ): Promise<{
+    id: string
+    title: string
+    status: ListingStatus
+    neverKept: boolean
+  }> {
     const row = await this.prisma.listing.findFirst({
       where: { id, workspaceId: member.workspaceId },
-      select: { id: true, title: true, status: true },
+      select: { id: true, title: true, status: true, neverKept: true },
     })
     if (!row) throw new NotFoundException('Annonce introuvable')
     return row

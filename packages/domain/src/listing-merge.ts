@@ -2,10 +2,13 @@ import {
   LISTING_FIELD_LABELS,
   LISTING_LINKS_MAX,
   LISTING_SELLERS_MAX,
+  LOCATION_PRECISION_LABELS,
   MERGED_LISTING_RETENTION_DAYS,
+  PORTAL_PHOTOS_MAX,
 } from '@apart/contracts'
 import type {
   FieldProvenanceMap,
+  ListingLocation,
   ListingMergeCounts,
   ListingMergeField,
   ListingStatus,
@@ -13,6 +16,8 @@ import type {
 } from '@apart/contracts'
 import { formatActivityValue } from './activity.js'
 import { formatEuros } from './format.js'
+import { MERGE_CONTACT_LEFT_TEXT } from './listing-merge-details.js'
+import { photoIdentity } from './listing-text.js'
 import { TARGET_RENT_KEY, targetRentIsEstimated } from './rent-observatory.js'
 import {
   isEmptySeller,
@@ -37,7 +42,7 @@ import type { NormalizedSeller, SellerFacts } from './seller.js'
 /**
  * Les champs du bien qu'une fusion complète quand la fiche gardée ne les
  * connaît pas. Ni le prix (il suit les liens, lot 18), ni l'adresse et le
- * repère (ils se corrigent sur la fiche, avec le géocodage), ni le statut.
+ * repère (ils ont leur règle, `mergeLocationPlan`), ni le statut.
  */
 export const MERGE_FILL_FIELDS = [
   'description',
@@ -75,10 +80,30 @@ export const MERGE_FILL_FIELDS = [
   'syndic',
   'propertyTax',
   'furnitureValue',
-  // Lot 32 : les photos du portail de la fiche absorbée, si la gardée n'en a pas.
+  // Lot 36 : les photos des deux fiches se réunissent, sans doublon.
   'portalPhotos',
 ] as const
 export type MergeFillField = (typeof MERGE_FILL_FIELDS)[number]
+
+/**
+ * Les champs qui se lisent ensemble : un DPE, des honoraires ou un étage ne
+ * se composent pas de deux fiches.
+ */
+const FIELDS_TOGETHER: readonly (readonly MergeFillField[])[] = [
+  ['dpeClass', 'dpeConsumption', 'gesClass', 'dpeDate', 'dpeNumber'],
+  ['feesAmount', 'feesPercent', 'feesPayer'],
+  ['floor', 'floorLabel'],
+  ['constructionYear', 'constructionPeriod'],
+]
+
+/** Les champs lus avec celui-ci, lui compris. */
+export function fieldsReadTogether(field: string): readonly string[] {
+  return (
+    FIELDS_TOGETHER.find(group =>
+      (group as readonly string[]).includes(field)
+    ) ?? [field]
+  )
+}
 
 /** Les valeurs de ces champs pour une fiche (clé absente ou null = vide). */
 export type MergeFieldValues = Partial<Record<MergeFillField, unknown>>
@@ -88,6 +113,8 @@ export interface MergeListingFacts {
   id: string
   title: string
   status: ListingStatus
+  /** Lot 34 : trouvée, jamais gardée par un membre (à valider, ou écartée à cette étape). */
+  neverKept: boolean
   createdAt: string
   /** La fiche qui a déjà absorbé celle-ci ; null sinon. */
   mergedIntoId: string | null
@@ -98,7 +125,20 @@ export interface MergeListingFacts {
     offers: number
     opinions: number
     tasks: number
+    agencyRequests?: number
   }
+  /** Lot 36 : le nombre de caractéristiques renseignées. */
+  filledFields?: number
+}
+
+/** Une valeur absente d'une fiche. */
+export function isEmptyMergeValue(value: unknown): boolean {
+  return isEmpty(value)
+}
+
+/** Combien de caractéristiques du bien une fiche renseigne (complétude). */
+export function mergeFilledFields(values: MergeFieldValues): number {
+  return MERGE_FILL_FIELDS.filter(field => !isEmpty(values[field])).length
 }
 
 function isEmpty(value: unknown): boolean {
@@ -114,10 +154,15 @@ function label(field: string): string {
   return LISTING_FIELD_LABELS[field] ?? field
 }
 
+type MergeSideFacts = Pick<
+  MergeListingFacts,
+  'id' | 'title' | 'neverKept' | 'mergedIntoId' | 'counts'
+>
+
 /** Pourquoi ces deux fiches ne peuvent pas être fusionnées ; null si elles le peuvent. */
 export function mergeRefusal(
-  keep: Pick<MergeListingFacts, 'id' | 'title' | 'mergedIntoId' | 'counts'>,
-  absorb: Pick<MergeListingFacts, 'id' | 'title' | 'mergedIntoId' | 'counts'>
+  keep: MergeSideFacts,
+  absorb: MergeSideFacts
 ): string | null {
   if (keep.id === absorb.id) {
     return 'Une fiche ne se fusionne pas avec elle-même.'
@@ -128,6 +173,11 @@ export function mergeRefusal(
   if (absorb.mergedIntoId) {
     return `« ${absorb.title} » a déjà été fusionnée dans une autre fiche.`
   }
+  // Lot 34 : le suivi (visites, offres, décisions) reste sur une fiche suivie.
+  // Une jamais gardée ne compte nulle part, écartée comprise.
+  if (keep.neverKept && !absorb.neverKept) {
+    return `« ${absorb.title} » est déjà suivie et « ${keep.title} » n’a jamais été gardée : garde plutôt la fiche suivie.`
+  }
   const links = keep.counts.links + absorb.counts.links
   if (links > LISTING_LINKS_MAX) {
     return `Les deux fiches ont ${links} liens à elles deux : une annonce en a au plus ${LISTING_LINKS_MAX}. Retire des liens avant de fusionner.`
@@ -136,25 +186,107 @@ export function mergeRefusal(
 }
 
 /**
+ * Lot 36 : les photos des deux fiches, celles de la fiche gardée d'abord,
+ * sans la même photo deux fois, `PORTAL_PHOTOS_MAX` au plus. Null si l'autre
+ * fiche n'en apporte aucune ; `dropped` compte celles qui dépassent.
+ */
+export function mergedPortalPhotos(
+  keep: readonly string[],
+  absorb: readonly string[]
+): { photos: string[]; added: number; dropped: number } | null {
+  const identityOf = (url: string): string => photoIdentity(url) ?? url
+  const seen = new Set(keep.map(identityOf))
+  const fresh: string[] = []
+  for (const url of absorb) {
+    const identity = identityOf(url)
+    if (seen.has(identity)) continue
+    seen.add(identity)
+    fresh.push(url)
+  }
+  if (fresh.length === 0) return null
+  const room = Math.max(0, PORTAL_PHOTOS_MAX - keep.length)
+  const added = fresh.slice(0, room)
+  return {
+    photos: [...keep, ...added],
+    added: added.length,
+    dropped: fresh.length - added.length,
+  }
+}
+
+const photosOf = (value: unknown): string[] =>
+  Array.isArray(value)
+    ? value.filter((url): url is string => typeof url === 'string')
+    : []
+
+/** Rien de connu dans le groupe, ou au moins une valeur commune et aucune contraire. */
+function groupAgrees(
+  group: readonly MergeFillField[],
+  keep: MergeFieldValues,
+  absorb: MergeFieldValues
+): boolean {
+  const known = group.filter(field => !isEmpty(keep[field]))
+  if (known.length === 0) return true
+  const shared = known.filter(field => !isEmpty(absorb[field]))
+  return (
+    shared.length > 0 &&
+    shared.every(
+      field => JSON.stringify(keep[field]) === JSON.stringify(absorb[field])
+    )
+  )
+}
+
+/** Une valeur de la fiche gardée remplacée, avec ce qu'elle était. */
+export interface MergeReplacement {
+  before: unknown
+  after: unknown
+}
+
+/**
  * Champ par champ : ceux que la fiche gardée ne connaît pas et que l'autre
  * complète (`fills`), ceux qui diffèrent (`differences` : la fiche gardée
- * l'emporte, l'autre valeur reste lisible sur la fiche absorbée).
+ * l'emporte), et, lot 36, ceux dont le membre a retenu l'autre valeur
+ * (`chosen` → `taken`, l'ancienne valeur gardée dans `replaced` pour
+ * l'annulation). Les photos du portail se réunissent. Les champs qui se
+ * lisent ensemble viennent d'une seule fiche : un vide ne se complète que si
+ * le reste du groupe est vide ou dit la même chose, et le groupe choisi sur
+ * l'autre fiche est repris entier, ses vides compris.
  */
 export function mergeFieldPlan(
   keep: MergeFieldValues,
-  absorb: MergeFieldValues
+  absorb: MergeFieldValues,
+  chosen: ReadonlySet<string> = new Set()
 ): {
   fills: ListingMergeField[]
   differences: ListingMergeField[]
   values: MergeFieldValues
+  taken: ListingMergeField[]
+  replaced: Partial<Record<MergeFillField, MergeReplacement>>
+  photos: { added: number; dropped: number }
 } {
   const fills: ListingMergeField[] = []
   const differences: ListingMergeField[] = []
+  const taken: ListingMergeField[] = []
   const values: MergeFieldValues = {}
+  const replaced: Partial<Record<MergeFillField, MergeReplacement>> = {}
+  let photos = { added: 0, dropped: 0 }
   for (const field of MERGE_FILL_FIELDS) {
     const kept = keep[field]
     const other = absorb[field]
-    if (isEmpty(other)) continue
+    const group = fieldsReadTogether(field) as readonly MergeFillField[]
+    const wholeGroup =
+      group.length > 1 && group.some(f => chosen.has(f) && !isEmpty(absorb[f]))
+    if (isEmpty(other)) {
+      if (wholeGroup && !isEmpty(kept)) {
+        taken.push({
+          field,
+          label: label(field),
+          kept: formatActivityValue(field, kept),
+          other: null,
+        })
+        replaced[field] = { before: kept, after: null }
+      }
+      continue
+    }
     const line = {
       field,
       label: label(field),
@@ -162,17 +294,122 @@ export function mergeFieldPlan(
       other: formatActivityValue(field, other),
     }
     if (isEmpty(kept)) {
-      fills.push(line)
-      values[field] = other
+      if (wholeGroup || groupAgrees(group, keep, absorb)) {
+        fills.push(line)
+        values[field] = other
+      } else {
+        differences.push(line)
+      }
+    } else if (field === 'portalPhotos') {
+      const merged = mergedPortalPhotos(photosOf(kept), photosOf(other))
+      if (!merged) continue
+      photos = { added: merged.added, dropped: merged.dropped }
+      if (merged.added) replaced[field] = { before: kept, after: merged.photos }
     } else if (
       JSON.stringify(kept) !== JSON.stringify(other) &&
-      line.kept !== line.other
+      (line.kept !== line.other || typeof kept === 'string')
     ) {
-      differences.push(line)
+      if (wholeGroup || chosen.has(field)) {
+        taken.push(line)
+        replaced[field] = { before: kept, after: other }
+      } else if (line.kept !== line.other) {
+        differences.push(line)
+      }
     }
   }
-  return { fills, differences, values }
+  return { fills, differences, values, taken, replaced, photos }
 }
+
+/** Le lieu d'une fiche, tel que la fusion le compare. */
+export type MergeLocation = Pick<
+  ListingLocation,
+  | 'addressRaw'
+  | 'addressNormalized'
+  | 'banId'
+  | 'commune'
+  | 'inseeCode'
+  | 'district'
+  | 'point'
+  | 'precision'
+  | 'placement'
+>
+
+/** Les colonnes de lieu en texte, à côté du repère. */
+export const MERGE_LOCATION_TEXTS = [
+  'addressRaw',
+  'addressNormalized',
+  'banId',
+  'commune',
+  'inseeCode',
+  'district',
+] as const
+export type MergeLocationText = (typeof MERGE_LOCATION_TEXTS)[number]
+
+const locationRank = (location: MergeLocation): number =>
+  location.point && location.precision
+    ? PRECISION_RANK[location.precision]
+    : location.point
+      ? 0
+      : -1
+
+const byHand = (location: MergeLocation): boolean =>
+  location.point !== null && location.placement?.method === 'manual'
+
+function placeText(location: MergeLocation): string {
+  const where =
+    location.addressRaw ??
+    [location.district, location.commune].filter(Boolean).join(', ')
+  const precision = location.precision
+    ? LOCATION_PRECISION_LABELS[location.precision].toLowerCase()
+    : null
+  if (!where) return precision ?? 'repère sans adresse'
+  return precision ? `${where} (${precision})` : where
+}
+
+/**
+ * Lot 36 : le lieu après la fusion. L'adresse et le repère de la fiche
+ * absorbée sont repris si la gardée n'a pas de repère ou en a un moins précis
+ * (rue contre quartier) ; un repère posé à la main reste, et celui de
+ * l'absorbée posé à la main l'emporte à précision égale. `chosen` impose le
+ * lieu de l'absorbée (vrai) ou de la gardée (faux). Sans reprise, seuls les
+ * textes vides (adresse, quartier, commune) se complètent.
+ */
+export function mergeLocationPlan(
+  keep: MergeLocation,
+  absorb: MergeLocation,
+  chosen?: boolean
+): {
+  take: boolean
+  texts: Partial<Record<MergeLocationText, string>>
+  text: string | null
+} {
+  const own = locationRank(keep)
+  const other = locationRank(absorb)
+  const better =
+    !byHand(keep) && (other > own || (other === own && byHand(absorb)))
+  const take = other >= 0 && (chosen ?? better)
+  const texts: Partial<Record<MergeLocationText, string>> = {}
+  for (const field of MERGE_LOCATION_TEXTS) {
+    const value = absorb[field]
+    if (!value) continue
+    if (take ? value !== keep[field] : !keep[field] && fillsAlone(field)) {
+      texts[field] = value
+    }
+  }
+  return {
+    take,
+    texts,
+    text: take
+      ? own < 0
+        ? `L’adresse et le repère viennent de l’autre fiche : ${placeText(absorb)}.`
+        : `L’adresse et le repère viennent de l’autre fiche, ${other > own ? 'mieux placée' : 'choisie'} : ${placeText(absorb)}, au lieu de ${placeText(keep)}.`
+      : null,
+  }
+}
+
+/** Sans le repère, les sorties du géocodeur ne se complètent pas à moitié. */
+const fillsAlone = (field: MergeLocationText): boolean =>
+  field === 'addressRaw' || field === 'district' || field === 'commune'
 
 /** Ce qu'une fusion lit du loyer visé d'une fiche (ADR 0046). */
 export interface MergeRentSide {
@@ -288,14 +525,23 @@ export function mergedNotesHeading(absorbedTitle: string): string {
 /**
  * Les notes après la fusion : celles de la fiche absorbée recopiées à la
  * suite, sous leur en-tête. Null si elle n'en a pas ; `appended` est le bloc
- * ajouté, gardé pour l'annulation.
+ * ajouté, gardé pour l'annulation. Lot 36 : la raison d'écart de la fiche
+ * absorbée y est recopiée aussi.
  */
 export function mergedNotes(
   keepNotes: string | null,
   absorbNotes: string | null,
-  absorbedTitle: string
+  absorbedTitle: string,
+  discardReason: string | null = null
 ): { notes: string; appended: string } | null {
-  const other = absorbNotes?.trim()
+  const other = [
+    absorbNotes?.trim(),
+    discardReason?.trim()
+      ? `Écartée avant la fusion : ${discardReason.trim()}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join('\n')
   if (!other) return null
   const block = `${mergedNotesHeading(absorbedTitle)}\n${other}`
   const own = keepNotes?.trim()
@@ -342,16 +588,18 @@ export function tasksToMove<T extends { id: string; label: string }>(
 
 /** L'avancement d'une fiche : plus elle est loin dans le parcours, plus elle vaut d'être gardée. */
 const STATUS_PROGRESS: Record<ListingStatus, number> = {
-  offer_accepted: 6,
-  offer_made: 5,
-  visited: 4,
-  to_visit: 3,
-  to_study: 2,
+  offer_accepted: 7,
+  offer_made: 6,
+  visited: 5,
+  to_visit: 4,
+  to_study: 3,
+  to_validate: 2,
   offer_refused: 1,
   sold_or_withdrawn: 0,
   discarded: 0,
 }
 
+/** La précision d'un repère, de la commune à l'adresse. */
 const PRECISION_RANK: Record<LocationPrecision, number> = {
   exact: 3,
   street: 2,
@@ -359,43 +607,105 @@ const PRECISION_RANK: Record<LocationPrecision, number> = {
   commune: 0,
 }
 
+/** Le travail des membres sur une fiche. */
+const workOf = (facts: MergeListingFacts): number =>
+  facts.counts.visits +
+  facts.counts.offers +
+  facts.counts.opinions +
+  (facts.counts.agencyRequests ?? 0)
+
+/** Les critères du choix, du plus fort au plus faible, avec la raison dite. */
+const KEEP_CRITERIA: readonly {
+  value: (facts: MergeListingFacts) => number
+  reason: string
+}[] = [
+  // Lot 34 : jamais une fiche jamais gardée à la place d'une fiche suivie.
+  {
+    value: facts => (facts.neverKept ? 0 : 1),
+    reason: 'c’est la fiche déjà suivie',
+  },
+  {
+    value: facts => STATUS_PROGRESS[facts.status],
+    reason: 'c’est la plus avancée dans le parcours',
+  },
+  {
+    value: workOf,
+    reason: 'c’est elle qui porte le plus de suivi (visites, offres, avis)',
+  },
+  {
+    value: facts => facts.filledFields ?? 0,
+    reason: 'c’est la plus complète',
+  },
+  {
+    value: facts =>
+      facts.locationPrecision ? PRECISION_RANK[facts.locationPrecision] : -1,
+    reason: 'c’est la mieux placée sur la carte',
+  },
+  {
+    value: facts => -Date.parse(facts.createdAt),
+    reason: 'c’est la plus ancienne',
+  },
+]
+
 /**
- * Laquelle garder ? La plus avancée dans le parcours, puis celle qui a le
- * plus de suivi (visites, offres, avis), puis la mieux placée sur la carte,
- * puis la plus ancienne.
+ * Laquelle garder ? Une fiche déjà suivie, puis la plus avancée dans le parcours, puis celle qui a le
+ * plus de suivi (visites, offres, avis, questions), puis la plus complète
+ * (lot 36), puis la mieux placée sur la carte, puis la plus ancienne.
  */
 export function suggestKeep(
   a: MergeListingFacts,
   b: MergeListingFacts
 ): { id: string; reason: string } {
-  const pick = (
-    winner: MergeListingFacts,
-    reason: string
-  ): { id: string; reason: string } => ({ id: winner.id, reason })
-  const progress = STATUS_PROGRESS[a.status] - STATUS_PROGRESS[b.status]
-  if (progress !== 0) {
-    return pick(progress > 0 ? a : b, 'c’est la plus avancée dans le parcours')
+  for (const { value, reason } of KEEP_CRITERIA) {
+    const gap = value(a) - value(b)
+    if (gap !== 0) return { id: gap > 0 ? a.id : b.id, reason }
   }
-  const history = (facts: MergeListingFacts): number =>
-    facts.counts.visits + facts.counts.offers + facts.counts.opinions
-  if (history(a) !== history(b)) {
-    return pick(
-      history(a) > history(b) ? a : b,
-      'c’est elle qui porte le plus de suivi (visites, offres, avis)'
-    )
-  }
-  const precision = (facts: MergeListingFacts): number =>
-    facts.locationPrecision ? PRECISION_RANK[facts.locationPrecision] : -1
-  if (precision(a) !== precision(b)) {
-    return pick(
-      precision(a) > precision(b) ? a : b,
-      'c’est la mieux placée sur la carte'
-    )
-  }
-  return pick(
-    Date.parse(a.createdAt) <= Date.parse(b.createdAt) ? a : b,
-    'c’est la plus ancienne'
+  return { id: a.id, reason: 'c’est la plus ancienne' }
+}
+
+/**
+ * Lot 36 : laquelle garder parmi trois fiches ou plus ? La même règle, parmi
+ * celles qui peuvent absorber toutes les autres (`mergeRefusal`) ; la raison
+ * est ce qui la distingue de la suivante.
+ */
+export function suggestKeepAmong(sides: readonly MergeListingFacts[]): {
+  id: string
+  reason: string
+} {
+  const able = sides.filter(side => mergeGroupRefusal(side, sides) === null)
+  const candidates = able.length ? able : sides
+  const ranked = [...candidates].sort(
+    (a, b) =>
+      KEEP_CRITERIA.map(({ value }) => value(b) - value(a)).find(
+        gap => gap !== 0
+      ) ?? 0
   )
+  const [first, second] = ranked
+  if (!first) return { id: '', reason: '' }
+  if (second) return { id: first.id, reason: suggestKeep(first, second).reason }
+  return {
+    id: first.id,
+    reason:
+      sides.length > 1 ? 'c’est la seule qui peut absorber les autres' : '',
+  }
+}
+
+/** Lot 36 : pourquoi cette fiche ne peut pas absorber toutes les autres ; null si elle le peut. */
+export function mergeGroupRefusal(
+  keep: MergeSideFacts,
+  sides: readonly MergeSideFacts[]
+): string | null {
+  let links = keep.counts.links
+  for (const absorb of sides) {
+    if (absorb.id === keep.id) continue
+    const refusal = mergeRefusal(
+      { ...keep, counts: { ...keep.counts, links } },
+      absorb
+    )
+    if (refusal) return refusal
+    links += absorb.counts.links
+  }
+  return null
 }
 
 const plural = (count: number, one: string, many: string): string =>
@@ -434,6 +744,24 @@ export function mergeMoveLines(counts: ListingMergeCounts): string[] {
       plural(counts.fields, 'champ vide complété', 'champs vides complétés')
     )
   }
+  if (counts.photos) {
+    lines.push(plural(counts.photos, 'photo du portail', 'photos du portail'))
+  }
+  if (counts.prices) {
+    lines.push(
+      `${plural(counts.prices, 'changement de prix', 'changements de prix')}, avec ${counts.prices > 1 ? 'leur' : 'sa'} source`
+    )
+  }
+  if (counts.studies) {
+    lines.push(
+      plural(
+        counts.studies,
+        'scénario ou loyer comparable',
+        'scénarios et loyers comparables'
+      )
+    )
+  }
+  if (counts.location) lines.push('son adresse et son repère')
   if (counts.notes) lines.push('ses notes, recopiées à la suite des tiennes')
   return lines
 }
@@ -456,6 +784,8 @@ export function mergeSummaryText(
     counts.fields
       ? plural(counts.fields, 'champ complété', 'champs complétés')
       : null,
+    counts.photos ? plural(counts.photos, 'photo', 'photos') : null,
+    counts.location ? 'adresse et repère repris' : null,
     counts.notes ? 'notes recopiées' : null,
   ].filter(Boolean)
   const head = `Fusionnée avec « ${absorbedTitle} »`
@@ -481,19 +811,29 @@ export function mergedBannerText(keptTitle: string): string {
 
 /** Ce qui reste sur la fiche absorbée, dit avant de fusionner. */
 export function mergeLeftBehindLines(input: {
-  opinionsKept: number
+  /** Les avis recopiés dans celui que leur auteur a sur la fiche gardée. */
+  opinionsCopied: number
+  /** Ceux qui n'y tiennent pas. */
+  opinionsDropped: number
+  contactLeft: boolean
   tasksKept: number
   sellersDropped: number
-  hasAddress: boolean
+  photosDropped: number
 }): string[] {
   const lines = [
-    `La fiche fusionnée est supprimée ${MERGED_LISTING_RETENTION_DAYS} jours après la fusion, avec son historique des prix et son journal ; d’ici là, la fusion s’annule.`,
+    `La fiche fusionnée est supprimée ${MERGED_LISTING_RETENTION_DAYS} jours après la fusion, avec son journal ; d’ici là, la fusion s’annule.`,
   ]
-  if (input.opinionsKept) {
+  if (input.opinionsCopied) {
     lines.push(
-      `${plural(input.opinionsKept, 'avis n’est pas repris', 'avis ne sont pas repris')} : son auteur en a déjà un sur la fiche gardée.`
+      `${plural(input.opinionsCopied, 'avis est recopié', 'avis sont recopiés')} dans celui que son auteur a déjà sur la fiche gardée.`
     )
   }
+  if (input.opinionsDropped) {
+    lines.push(
+      `${plural(input.opinionsDropped, 'avis n’est pas repris', 'avis ne sont pas repris')} : le texte de son auteur sur la fiche gardée est déjà au plus long.`
+    )
+  }
+  if (input.contactLeft) lines.push(MERGE_CONTACT_LEFT_TEXT)
   if (input.tasksKept) {
     lines.push(
       `${plural(input.tasksKept, 'tâche n’est pas reprise', 'tâches ne sont pas reprises')} : la fiche gardée a déjà la même.`
@@ -504,15 +844,20 @@ export function mergeLeftBehindLines(input: {
       `${plural(input.sellersDropped, 'agence n’est pas reprise', 'agences ne sont pas reprises')} : une annonce a au plus ${LISTING_SELLERS_MAX} autres agences.`
     )
   }
-  if (input.hasAddress) {
+  if (input.photosDropped) {
     lines.push(
-      'L’adresse et le repère de la fiche gardée ne changent pas : corrige-les ensuite si l’autre était mieux placée.'
+      `${plural(input.photosDropped, 'photo n’est pas reprise', 'photos ne sont pas reprises')} : une annonce en a au plus ${PORTAL_PHOTOS_MAX}.`
     )
   }
   return lines
 }
 
 const DAY_MS = 86_400_000
+
+/** Une fusion de la même fiche gardée, plus récente et pas annulée. */
+export function mergeUndoOrderRefusal(newerAbsorbedTitle: string): string {
+  return `Annule d’abord la fusion de « ${newerAbsorbedTitle} », plus récente : les fusions d’une même fiche s’annulent de la dernière à la première.`
+}
 
 /**
  * Lot 30 (ADR 0043) : la date jusqu'à laquelle une fusion s'annule ; ensuite

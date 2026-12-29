@@ -6,6 +6,7 @@ import {
   ObservedSellerTypeSchema,
   SellerTypeSchema,
 } from './enums.js'
+import { DUPLICATE_SCORES, DuplicateFactsShape } from './duplicates.js'
 
 /**
  * Lot 27 (ADR 0037) : fusionner deux fiches du même bien, enregistrer chaque
@@ -25,17 +26,16 @@ export const SIMILAR_LISTINGS_DEFAULT = 8
 export const SIMILAR_LISTINGS_MAX = 20
 
 /**
- * Seuils de la ressemblance, de 0 à 1 : « très proche » à partir de 0,75,
- * « proche » à partir de 0,5 ; en dessous de 0,35 une annonce n'est plus
- * proposée sans texte cherché. Surface comparée jusqu'à 15 % d'écart, prix
- * jusqu'à 20 %, distance jusqu'à 1 km (voir `domain`).
+ * Seuils de la ressemblance, de 0 à 1 (lot 35, ADR 0053 : la même note que
+ * les doublons, `DUPLICATE_SCORES`) : « très proche » à partir de 0,7 (la
+ * question est posée), « proche » à partir de 0,3 (plus large que le doublon
+ * probable, à 0,5) ; en dessous de 0,1 une annonce n'est plus proposée sans texte cherché. La
+ * distance se lit jusqu'à 1 km (voir `domain`).
  */
 export const SIMILARITY_THRESHOLDS = {
-  veryClose: 0.75,
-  close: 0.5,
-  floor: 0.35,
-  surfaceSpan: 0.15,
-  priceSpan: 0.2,
+  veryClose: DUPLICATE_SCORES.blocking,
+  close: 0.3,
+  floor: 0.1,
   distanceSpanMeters: 1000,
 } as const
 
@@ -143,9 +143,17 @@ export const SimilarReasonKindSchema = z
     'floor',
     'dpe',
     'year',
+    'reference_cited',
+    'description',
+    'photos',
+    'dpe_measure',
+    'floors_total',
+    'lots',
+    'charges',
+    'property_tax',
   ])
   .describe(
-    'Ce qui est comparé : lien, référence, adresse, agence, commune, quartier, distance, surface, prix, pièces, étage, DPE, année de construction'
+    'Ce qui est comparé : lien, référence, adresse, agence, commune, quartier, distance, surface, prix, pièces, étage, DPE, année de construction ; lot 35 : référence citée, description, photos du portail, diagnostic DPE, étages de l’immeuble, lots, charges, taxe foncière'
   )
 export type SimilarReasonKind = z.infer<typeof SimilarReasonKindSchema>
 
@@ -153,7 +161,7 @@ export const SimilarReasonSchema = z.object({
   kind: SimilarReasonKindSchema,
   text: z
     .string()
-    .max(200)
+    .max(300)
     .describe('En clair : « 45 m² contre 46 m² », « Même commune »'),
 })
 export type SimilarReason = z.infer<typeof SimilarReasonSchema>
@@ -202,6 +210,8 @@ export type SimilarListing = z.infer<typeof SimilarListingSchema>
 const probeText = (max: number, what: string) =>
   z.string().trim().min(1).max(max).optional().describe(what)
 
+const { district: _district, ...similarFacts } = DuplicateFactsShape
+
 /** Les caractéristiques libres qu'on peut comparer sans annonce enregistrée. */
 export const SimilarProbeFieldsSchema = z.object({
   url: probeText(2000, 'Lien de l’annonce'),
@@ -217,6 +227,7 @@ export const SimilarProbeFieldsSchema = z.object({
   sellerType: ObservedSellerTypeSchema.optional(),
   sellerName: probeText(120, 'Agence ou réseau lus'),
   reference: probeText(60, 'Référence de l’annonce lue'),
+  ...similarFacts,
 })
 export type SimilarProbeFields = z.infer<typeof SimilarProbeFieldsSchema>
 
@@ -283,6 +294,12 @@ export const ListingMergeInputSchema = z.object({
     .datetime()
     .optional()
     .describe('Garde-fou : `updatedAt` de la fiche absorbée lu avant'),
+  takePrice: z
+    .boolean()
+    .optional()
+    .describe(
+      'Lot 36 : vrai prend le prix de la fiche absorbée, faux garde celui de la fiche gardée ; absent, la règle (un prix saisi par un membre reste)'
+    ),
 })
 export type ListingMergeInput = z.infer<typeof ListingMergeInputSchema>
 
@@ -297,6 +314,26 @@ export const ListingMergeCountsSchema = z.object({
   agencyRequests: z.number().int().min(0),
   fields: z.number().int().min(0).describe('Champs vides complétés'),
   notes: z.boolean().describe('Notes recopiées à la suite'),
+  // Lot 36 : absents d'une fusion enregistrée avant.
+  photos: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe('Photos du portail ajoutées à celles de la fiche gardée'),
+  prices: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe('Changements de prix gardés avec leur source'),
+  studies: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe('Scénarios et loyers comparables'),
+  location: z.boolean().optional().describe('Adresse et repère repris'),
 })
 export type ListingMergeCounts = z.infer<typeof ListingMergeCountsSchema>
 
@@ -406,9 +443,25 @@ export const ListingMergePreviewSchema = z.object({
     .describe(
       'Champs remplis des deux côtés avec des valeurs différentes : la fiche gardée l’emporte'
     ),
+  price: z
+    .object({
+      kept: z.number().describe('Le prix de la fiche gardée, en euros'),
+      other: z.number().describe('Le prix de l’autre fiche, en euros'),
+      takeOther: z.boolean().describe('Vrai si la fusion change le prix'),
+      text: z.string().describe('Le prix après la fusion, en une phrase'),
+    })
+    .nullable()
+    .describe('Lot 36 : null si les deux fiches ont le même prix'),
   sellers: z
     .array(z.string())
     .describe('Les agences de la fiche après la fusion, une ligne chacune'),
+  location: z
+    .string()
+    .nullable()
+    .default(null)
+    .describe(
+      'Lot 36 : l’adresse et le repère repris de l’autre fiche ; null si ceux de la fiche gardée restent'
+    ),
   leftBehind: z
     .array(z.string())
     .describe('Ce qui reste sur la fiche absorbée (non repris)'),

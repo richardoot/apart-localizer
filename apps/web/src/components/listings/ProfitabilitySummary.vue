@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import { knownMetrics, rentKnown } from '@apart/domain'
   import { computed } from 'vue'
   import type { ListingMetrics } from '@apart/contracts'
   import type {
@@ -77,6 +78,8 @@
       ? `effort ≤ ${formatEurosPerMonth(check.threshold)}`
       : `seuil ≥ ${formatRate(check.threshold)}`
   }
+  /** Sans prix ou sans loyer : ni rendement, ni effort, ni verdict. */
+  const known = computed(() => knownMetrics(props.metrics))
 </script>
 
 <template>
@@ -85,19 +88,19 @@
       <p class="flex flex-wrap items-baseline gap-x-2 tabular-nums">
         <span class="text-muted">Loyer retenu (phase 2)</span>
         <strong data-testid="retained-rent">{{
-          formatEurosPerMonth(metrics.rent)
+          formatEurosPerMonth(known.rent)
         }}</strong>
       </p>
       <p
-        v-if="metrics.rentCap !== null"
+        v-if="known.rentCap !== null"
         class="text-xs text-muted"
         data-testid="rent-cap"
       >
-        Loyer visé {{ formatEurosPerMonth(metrics.targetRent) }}, plafond
-        d’encadrement {{ formatEurosPerMonth(metrics.rentCap) }} : le plus bas
-        des deux est retenu.
+        Loyer visé {{ formatEurosPerMonth(known.targetRent) }}, plafond
+        d’encadrement {{ formatEurosPerMonth(known.rentCap) }} : le plus bas des
+        deux est retenu.
       </p>
-      <p v-if="metrics.targetRent === 0" class="text-xs text-muted">
+      <p v-if="!rentKnown(known)" class="text-xs text-muted">
         Loyer visé non renseigné : renseigne la phase 2 pour juger la
         rentabilité.
       </p>
@@ -128,8 +131,9 @@
           <span
             v-if="
               check.indicator === 'net_yield' &&
-              (metrics.propertyTaxEstimated ||
-                metrics.nonRecoverableChargesEstimated)
+              Number.isFinite(check.value) &&
+              (known.propertyTaxEstimated ||
+                known.nonRecoverableChargesEstimated)
             "
             >≈ </span
           >{{ valueOf(check) }}
@@ -159,7 +163,8 @@
             }}<template v-if="check.status === 'near'"> (de peu)</template>
           </template>
         </dd>
-        <dd class="m-0 text-xs text-muted">
+        <!-- Sur un fond teinté, l'encre grise passe sous 4,5:1. -->
+        <dd class="m-0 text-xs text-fg">
           {{ INDICATORS[check.indicator].formula }}
         </dd>
       </div>
@@ -196,17 +201,15 @@
     >
       <!-- Lot 25 : le verdict est le jugement « Rentabilité ». -->
       <span class="text-muted">Rentabilité :</span>
-      <VerdictPill :verdict="metrics.verdict" />
+      <VerdictPill :verdict="known.verdict" />
       <DefinitionButton term="verdict" />
-      <span v-if="metrics.failures.length" class="text-muted">
+      <span v-if="known.failures.length" class="text-muted">
         en échec :
-        {{ metrics.failures.map(f => VERDICT_FAILURE_LABELS[f]).join(', ') }}.
+        {{ known.failures.map(f => VERDICT_FAILURE_LABELS[f]).join(', ') }}.
       </span>
-      <span v-else-if="metrics.nearMisses.length" class="text-muted">
+      <span v-else-if="known.nearMisses.length" class="text-muted">
         de peu :
-        {{
-          metrics.nearMisses.map(n => VERDICT_NEAR_MISS_LABELS[n]).join(', ')
-        }}.
+        {{ known.nearMisses.map(n => VERDICT_NEAR_MISS_LABELS[n]).join(', ') }}.
       </span>
     </p>
   </div>

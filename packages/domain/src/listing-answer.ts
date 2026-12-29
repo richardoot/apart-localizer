@@ -17,6 +17,8 @@ import type {
   RentalVerdict,
   Verdict,
 } from '@apart/contracts'
+import { VERDICT_UNKNOWN_LABEL, knownVerdict } from './known-figures.js'
+import type { FiguresBasis } from './known-figures.js'
 import { parisDay } from './agency-requests.js'
 import { fitReasonsText } from './criteria-fit.js'
 import { waitingLabel } from './decisions.js'
@@ -63,7 +65,7 @@ export interface Judgement {
 }
 
 export interface JudgementsInput {
-  /** Le verdict ; null s'il reste à confirmer (brouillon sans loyer visé, lot 16). */
+  /** Le verdict ; null s'il reste à confirmer (annonce sans loyer visé). */
   verdict: Verdict | null
   /** L'adéquation ; null ou aucun critère actif : pas de jugement « Recherche ». */
   fit: { level: CriteriaFitLevel; activeCriteria: number } | null
@@ -123,7 +125,7 @@ export function listingJudgements(input: JudgementsInput): Judgement[] {
         }
       : {
           ...base('profitability'),
-          value: 'À confirmer',
+          value: VERDICT_UNKNOWN_LABEL,
           code: 'unknown',
           sense: 'unknown',
         },
@@ -151,47 +153,31 @@ export function listingJudgements(input: JudgementsInput): Judgement[] {
   })
 }
 
-/** Ce que les jugements lisent d'une annonce suivie. */
+/** Ce que les jugements lisent d'une annonce. */
 export interface JudgedListing {
   evaluation: {
-    metrics: { verdict: Verdict }
+    metrics: FiguresBasis & { verdict: Verdict | null }
     rental: { verdict: RentalVerdict } | null
   }
   criteriaFit: { level: CriteriaFitLevel; activeCriteria: number } | null
 }
 
-/** Les jugements d'une annonce suivie (liste, cartes, tableau, fiche, tri, accueil). */
+/**
+ * Les jugements d'une annonce (liste, cartes, tableau, fiche, tri, accueil).
+ * Sans prix ou sans loyer, la rentabilité reste « à confirmer », quel que
+ * soit le statut (`knownVerdict`).
+ */
 export function judgementsOfListing(item: JudgedListing): Judgement[] {
   return listingJudgements({
-    verdict: item.evaluation.metrics.verdict,
+    verdict: knownVerdict(item.evaluation.metrics),
     fit: item.criteriaFit,
     rental: item.evaluation.rental?.verdict ?? null,
   })
 }
 
-/** Ce que les jugements lisent d'un brouillon à valider. */
-export interface JudgedDraft {
-  evaluation: JudgedListing['evaluation'] | null
-  fit: { level: CriteriaFitLevel; activeCriteria: number } | null
-  listing: { rentalPlan: { targetRent: number | null } | null }
-}
-
-/**
- * Les jugements d'un brouillon : sans loyer visé, la rentabilité reste « à
- * confirmer » (lot 16), quel que soit le verdict calculé.
- */
-export function judgementsOfDraft(draft: JudgedDraft): Judgement[] {
-  const hasRent = (draft.listing.rentalPlan?.targetRent ?? 0) > 0
-  return listingJudgements({
-    verdict: hasRent ? (draft.evaluation?.metrics.verdict ?? null) : null,
-    fit: draft.fit,
-    rental: draft.evaluation?.rental?.verdict ?? null,
-  })
-}
-
 /**
  * Lot 26 : ce qu'une ligne de liste montre des jugements. Un jugement « à
- * confirmer » n'est pas un jugement : la ligne l'omet (un brouillon sans
+ * confirmer » n'est pas un jugement : la ligne l'omet (une annonce sans
  * loyer visé ne montre plus trois pastilles de bruit) et la fiche le dit en
  * entier. L'ordre des autres ne change pas.
  */
@@ -232,7 +218,8 @@ export interface ListingAnswerInput {
    * des loyers) ; la raison de rentabilité le dit.
    */
   rentEstimated?: boolean
-  verdict: Verdict
+  /** Lu seulement avec un prix et un loyer. */
+  verdict: Verdict | null
   failures: readonly VerdictFailure[]
   nearMisses: readonly VerdictNearMiss[]
   /** Lot 26 : la classe DPE lue, pour nommer un DPE qui échoue (« DPE F »). */
@@ -393,7 +380,10 @@ export function listingAnswer(input: ListingAnswerInput): ListingAnswer {
   const search = searchReason(input.fit)
   if (missing.length) {
     const reasons = [
-      `Sans ${missing.join(' et ')}, la rentabilité et le prix cible ne se calculent pas.`,
+      // Le prix cible vient du loyer : il se calcule même sans prix affiché.
+      input.hasRent
+        ? 'Sans le prix, la rentabilité ne se calcule pas.'
+        : `Sans ${missing.join(' et ')}, la rentabilité et le prix cible ne se calculent pas.`,
       ...(search ? [search] : []),
     ]
     return {
@@ -468,6 +458,10 @@ export interface FicheAction {
 }
 
 export interface FicheActionInput extends StageRowListing {
+  /** Jamais gardée : repêchée, elle revient À valider (lot 34). */
+  neverKept?: boolean
+  /** Fusionnée dans une autre fiche : plus aucune étape. */
+  merged?: boolean
   /** Maintenant : une prochaine visite le même jour (heure de Paris) ouvre le mode visite. */
   now: Date
 }
@@ -487,12 +481,15 @@ export function ficheNextAction(input: FicheActionInput): FicheAction {
     label: string,
     hint: string | null = null
   ): FicheAction => ({ kind: k, label, hint })
+  if (input.merged) return action('none', '')
   switch (kind) {
     case 'to_sort':
       return action(
         'triage',
         'Trier cette annonce',
-        'À visiter, à garder ou à écarter'
+        input.status === 'to_validate'
+          ? 'À garder ou à écarter'
+          : 'À visiter, à garder ou à écarter'
       )
     case 'to_confirm':
       return action(
@@ -553,7 +550,11 @@ export function ficheNextAction(input: FicheActionInput): FicheAction {
       return action('todo', 'Voir ce qu’il reste à faire', 'Offre acceptée')
     case 'archived_discarded':
     case 'archived_refused':
-      return action('rescue', 'Repêcher', 'Elle revient À étudier')
+      return action(
+        'rescue',
+        'Repêcher',
+        input.neverKept ? 'Elle revient À valider' : 'Elle revient À étudier'
+      )
     default:
       return action('none', '', null)
   }

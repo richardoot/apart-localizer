@@ -272,6 +272,52 @@ describe('onglet « Historique » (lot 19)', () => {
     })
   })
 
+  it('une page qui contredit la fiche attend le choix du membre (lot 35)', async () => {
+    const summary =
+      'À confirmer, la page dit autre chose que la fiche : Prix 640 000 € → 150 000 €'
+    const held = check({
+      summary,
+      changes: [
+        {
+          field: 'price',
+          label: 'Prix',
+          before: 640_000,
+          after: 150_000,
+          disposition: 'proposed',
+          text: 'Prix 640 000 € → 150 000 €',
+        },
+      ],
+    })
+    apiMock.listings.checks.mockResolvedValue([held])
+    apiMock.listings.applyCheck.mockResolvedValue({
+      check: check({ outcome: 'changed' }),
+      listing: { ...item(), criteriaChanges: [] },
+      suggestion: null,
+      linked: null,
+    })
+    const wrapper = mountTab()
+    await flushPromises()
+    expect(rows(wrapper)[0]?.text()).toContain('À confirmer')
+    expect(rows(wrapper)[0]?.text()).not.toContain('Inchangée')
+    expect(wrapper.get('[data-testid="check-held"]').text()).toContain(summary)
+
+    await wrapper.get('[data-testid="check-held-apply"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.listings.applyCheck).toHaveBeenLastCalledWith(LISTING, {
+      observed: { online: true, price: 150_000 },
+      expectedUpdatedAt: '2026-11-05T08:00:00.000Z',
+    })
+    await wrapper.get('[data-testid="check-held-keep"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.listings.applyCheck).toHaveBeenLastCalledWith(
+      LISTING,
+      expect.objectContaining({
+        observed: { online: true },
+        outcome: 'unchanged',
+      })
+    )
+  })
+
   it('fusionne journal, vérifications, prix et adéquation, du plus récent au plus ancien', async () => {
     const wrapper = mountTab()
     await flushPromises()

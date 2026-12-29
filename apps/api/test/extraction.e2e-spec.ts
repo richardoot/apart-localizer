@@ -619,14 +619,22 @@ describe('Extraction IA, géocodage, doublons (e2e)', () => {
       const byTrio = await request(ctx.server)
         .post('/listings/duplicates')
         .set(ctx.auth(richard))
-        .send({ commune: 'talence', price: 195_000, surface: 51 })
+        .send({ commune: 'talence', price: 200_000, surface: 50 })
         .expect(200)
       expect(byTrio.body[0]?.reasons[0].kind).toBe('same_commune_price_surface')
+
+      // Lot 35 : deux chiffres voisins et rien d'autre ne font pas un doublon.
+      const near = await request(ctx.server)
+        .post('/listings/duplicates')
+        .set(ctx.auth(richard))
+        .send({ commune: 'Talence', price: 195_000, surface: 51 })
+        .expect(200)
+      expect(near.body).toEqual([])
 
       const none = await request(ctx.server)
         .post('/listings/duplicates')
         .set(ctx.auth(richard))
-        .send({ commune: 'Pessac', price: 195_000, surface: 51 })
+        .send({ commune: 'Pessac', price: 200_000, surface: 50 })
         .expect(200)
       expect(none.body).toEqual([])
 

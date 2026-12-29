@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import { safeHref } from '@/lib/safe-href'
   import { computed } from 'vue'
   import {
     LISTING_PORTAL_LABELS,
@@ -53,7 +54,7 @@
     <template v-for="chip in chips" :key="chip.id">
       <a
         v-if="linked"
-        :href="chip.url"
+        :href="safeHref(chip.url)"
         target="_blank"
         rel="noopener noreferrer"
         class="rounded-md border px-1.5 py-px text-xs font-medium hover:underline"

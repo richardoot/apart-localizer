@@ -124,7 +124,7 @@ describe('MCP lot 27 : fusion des doublons, autres agences, annonces ressemblant
       'merge_listings',
       'add_listing_seller',
     ])
-    expect(MCP_TOOL_NAMES).toHaveLength(49)
+    expect(MCP_TOOL_NAMES).toHaveLength(51)
     expect(
       MCP_TOOL_NAMES.some(name => /delete|remove|undo|unmerge/.test(name))
     ).toBe(false)
@@ -198,7 +198,7 @@ describe('MCP lot 27 : fusion des doublons, autres agences, annonces ressemblant
     expect(text).toContain(
       '1 annonce ressemblante, dont 1 très proche (12 comparées).'
     )
-    expect(text).toContain('montrez les deux fiches au membre')
+    expect(text).toContain('montre les deux fiches au membre')
     const empty = describeSimilarResult({
       items: [],
       compared: 1,
@@ -212,7 +212,9 @@ describe('MCP lot 27 : fusion des doublons, autres agences, annonces ressemblant
       merge: merge(),
       listing: item({ sellers: [seller()] }),
       summary: 'Fusionnée avec « [Exemple] Doublon » : 1 lien',
+      priceText: 'Prix gardé : 214 000 €.',
     })
+    expect(text).toContain('Prix gardé : 214 000 €.')
     expect(text).toContain('Fusionnée avec « [Exemple] Doublon » : 1 lien.')
     expect(text).toContain('gardée mais cachée des listes')
     expect(text).toContain('s’annule dans l’application')

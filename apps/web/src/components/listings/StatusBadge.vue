@@ -7,6 +7,7 @@
   defineProps<{ status: ListingStatus }>()
   /** Lot 22 : le statut en pastille commune ; écartée ou vendue, barrée. */
   const TONES: Record<ListingStatus, Tone> = {
+    to_validate: 'warn',
     to_study: 'neutral',
     to_visit: 'accent',
     visited: 'accent',

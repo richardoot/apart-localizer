@@ -38,6 +38,9 @@ describe('agendaTarget', () => {
       name: 'triage',
       query: { mode: 'confirmer' },
     })
+    expect(agendaTarget(item({ key: 'duplicates' }))).toEqual({
+      name: 'duplicates',
+    })
     expect(agendaTarget(item({ key: 'to_settle' }))).toEqual({
       name: 'settle',
     })

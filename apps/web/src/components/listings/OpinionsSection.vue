@@ -463,8 +463,9 @@
       </template>
     </section>
 
-    <aside
+    <div
       v-if="!editing && summary.masked && !summary.viewerRated"
+      role="note"
       class="grid gap-1.5 rounded-2xl border border-line bg-surface px-4 py-3.5 text-sm leading-normal text-fg sm:px-5"
       data-testid="blind-why"
     >
@@ -478,6 +479,6 @@
         >Ailleurs (liste, comparaison, Claude), la note commune ne se calcule
         qu’avec les avis visibles par celui qui regarde.</span
       >
-    </aside>
+    </div>
   </div>
 </template>

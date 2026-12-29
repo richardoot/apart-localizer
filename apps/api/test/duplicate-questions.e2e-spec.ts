@@ -29,9 +29,10 @@ const TRACKED = {
 /** Le même bien, lu par Claude sur un autre portail. */
 const SEEN_AGAIN = {
   title: '[Exemple] Appartement 3 pièces 61 m²',
-  price: 204_000,
+  price: 205_000,
   surface: 61,
   rooms: 3,
+  floor: 1,
   url: 'https://www.leboncoin.fr/ad/ventes_immobilieres/3100000002',
   location: { commune: 'Mérignac' },
 }

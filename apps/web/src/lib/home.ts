@@ -51,6 +51,8 @@ export function agendaTarget(item: WorkflowAgendaItem): RouteLocationRaw {
       return { name: 'triage', query: { mode: 'confirmer' } }
     case 'to_settle':
       return { name: 'settle' }
+    case 'duplicates':
+      return { name: 'duplicates' }
     case 'overdue_tasks':
       return { name: 'tasks', query: { retard: '1' } }
     case 'visit_today':
@@ -74,6 +76,7 @@ export function agendaTarget(item: WorkflowAgendaItem): RouteLocationRaw {
 
 /** La teinte d'une ligne : ce qui attend une décision ressort. */
 export const AGENDA_TONES: Record<WorkflowAgendaKey, string> = {
+  duplicates: 'bg-warn-soft text-warn',
   to_sort: 'bg-accent-soft text-accent',
   to_confirm: 'bg-warn-soft text-warn',
   to_settle: 'bg-ai-soft text-ai',

@@ -4,6 +4,7 @@
   import type { ListingCover as Cover } from '@apart/contracts'
   import { pendingJudgementsText, rowJudgements } from '@apart/domain'
   import JudgementPills from '@/components/listings/JudgementPills.vue'
+  import ListingSources from '@/components/listings/ListingSources.vue'
   import ListingCover from '@/components/listings/ListingCover.vue'
   import { useMediaQuery } from '@/composables/useMediaQuery'
   import type { StageRowView } from '@/lib/workflow'
@@ -13,8 +14,7 @@
 
   /**
    * Lot 21 (ADR 0031) : les lignes d'une étape : le titre, les chiffres
-   * propres à l'étape, la pastille d'état, le bouton d'action. Un brouillon
-   * (qui n'a pas de fiche) se déplie sur place (`#expanded`).
+   * propres à l'étape, la pastille d'état, le bouton d'action.
    * Lot 25 : sous le titre, les trois jugements étiquetés (formes courtes au
    * téléphone) ; devant, la photo de couverture quand l'annonce en a une.
    * Lot 26 : un jugement « à confirmer » n'est pas montré dans une ligne
@@ -25,8 +25,6 @@
   const props = withDefaults(
     defineProps<{
       rows: readonly StageRowView[]
-      /** Les lignes dépliées (brouillons). */
-      expanded?: readonly string[]
       /** Lot 25 : les couvertures par annonce (une lecture pour toute la liste). */
       covers?: ReadonlyMap<string, Cover> | null
       /**
@@ -40,7 +38,6 @@
       selectionFull?: boolean
     }>(),
     {
-      expanded: () => [],
       covers: null,
       linkOf: null,
       selected: null,
@@ -54,17 +51,14 @@
   }>()
 
   const linkTo = (row: StageRowView): RouteLocationRaw | undefined =>
-    row.kind === 'listing' ? (props.linkOf?.(row) ?? undefined) : undefined
-  const selectable = (row: StageRowView): boolean =>
-    props.selected !== null && row.kind === 'listing'
+    props.linkOf?.(row) ?? undefined
   const isSelected = (row: StageRowView): boolean =>
     props.selected?.includes(row.id) ?? false
 
-  const isExpanded = (id: string): boolean => props.expanded.includes(id)
   const empty = computed(() => props.rows.length === 0)
   const phone = useMediaQuery('(max-width: 639px)')
   const coverOf = (row: StageRowView): Cover | null =>
-    row.kind === 'listing' ? (props.covers?.get(row.id) ?? null) : null
+    props.covers?.get(row.id) ?? null
 </script>
 
 <template>
@@ -88,7 +82,7 @@
           <div class="flex min-w-0 items-start gap-3 sm:flex-[3_1_280px]">
             <!-- Lot 26 : cocher pour comparer, depuis la liste. -->
             <UiCheckbox
-              v-if="selectable(row)"
+              v-if="selected !== null"
               class="-my-3 -mr-1.5 flex-none"
               :model-value="isSelected(row)"
               :disabled="selectionFull && !isSelected(row)"
@@ -113,9 +107,6 @@
                 v-else
                 variant="link"
                 class="-my-2.5 w-fit justify-start text-left font-semibold no-underline hover:underline sm:my-0"
-                :aria-expanded="
-                  row.kind === 'draft' ? isExpanded(row.id) : undefined
-                "
                 data-testid="row-title"
                 @click="emit('open', row)"
               >
@@ -124,6 +115,12 @@
               <span class="text-xs text-muted" data-testid="row-meta">{{
                 row.meta
               }}</span>
+              <!-- Lot 36 : combien de sources, et chacune en un clic. -->
+              <ListingSources
+                v-if="row.sources?.links.length"
+                :sources="row.sources"
+                with-add
+              />
               <!-- Lot 26 : les jugements à confirmer sont omis (domain) ; au téléphone, symbole et forme courte, une ligne. -->
               <JudgementPills
                 :judgements="rowJudgements(row.judgements)"
@@ -171,12 +168,6 @@
               {{ row.action.label }}
             </UiButton>
           </div>
-        </div>
-        <div
-          v-if="isExpanded(row.id)"
-          class="border-t border-line bg-bg p-3 sm:p-4"
-        >
-          <slot name="expanded" :row="row" />
         </div>
       </li>
     </ul>

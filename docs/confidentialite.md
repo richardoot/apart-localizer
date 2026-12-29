@@ -25,7 +25,7 @@ elles sont protégées.
   (`listings.cover_photo_id`) et entre au journal (« a choisi la photo de couverture », sans
   identifiant de photo ni lien) ; ni le MCP ni l'export ne portent la couverture ou son URL.
   Supprimer la photo choisie rend la première.
-- **Photos du portail (lot 32, ADR 0047)** : une fiche ou un brouillon peut garder les **liens**
+- **Photos du portail (lot 32, ADR 0047)** : une fiche peut garder les **liens**
   des photos de l'annonce sur le portail (`listings.portal_photos`, trente au plus), relevés par
   Claude dans le navigateur de l'utilisateur ou saisis par un membre. Le serveur ne télécharge
   jamais ces images : c'est le navigateur du membre qui les affiche depuis le portail, sans
@@ -65,7 +65,7 @@ Supabase>` ; la file d'un membre n'est jamais rejouée sous le compte d'un autre
   inactif sans configuration.
 - **Alertes e-mail entrantes** : le webhook n'accepte qu'un appel signé (HMAC, secret du
   serveur) ; l'e-mail n'est pas conservé : seuls son sujet, son expéditeur et les extraits des
-  annonces repérées vivent dans les brouillons. Le connecteur MCP lit les brouillons (lot 31) sans
+  annonces repérées vivent dans la trace de découverte des annonces (lot 34). Le connecteur MCP lit cette trace sans
   jamais rendre l'adresse de l'expéditeur.
 - **IA** : seul le texte de l'annonce (ou de l'alerte) part au modèle, jamais de donnée de
   membre (docs/ia.md).
@@ -86,9 +86,12 @@ Supabase>` ; la file d'un membre n'est jamais rejouée sous le compte d'un autre
   les téléphones et adresses e-mail sont masqués à l'écriture (`sanitizeEvidence`). Les
   **coordonnées des annonceurs** (agent, vendeur) ne sont ni demandées à Claude ni stockées : le
   prompt lui demande de ne pas les relever, et ce qui passerait dans un extrait est masqué ; la
-  description d'un brouillon (2 000 caractères au plus) est masquée de même. Une annonce hors
-  critères n'existe que comme cette ligne. Explorations, lignes et brouillons sont lisibles par les
+  description d'une annonce trouvée (2 000 caractères au plus) est masquée de même. Une annonce hors
+  critères n'existe que comme cette ligne. Explorations, lignes et annonces trouvées sont lisibles par les
   membres de l'espace, au journal et dans l'export JSON ; ils partent avec l'espace (cascade).
+- **Tri interrompu (lot 37, ADR 0055)** : les choix d'un tri en cours (identifiants et titres des
+  annonces, raison d'écart) restent dans le `localStorage` du navigateur, sept jours au plus, pour le
+  reprendre ; quitter ou terminer le tri les efface.
 - **Fonds de carte (lot 10, ADR 0020)** : le fond choisi est retenu dans le `localStorage` du
   navigateur, sous la clé `apart-localizer-base-map:<identifiant de la personne>` (l'UUID
   Supabase, déjà présent dans la session stockée par le même navigateur) ; la valeur n'est que
@@ -132,7 +135,9 @@ Supabase>` ; la file d'un membre n'est jamais rejouée sous le compte d'un autre
   membre ou complété par Claude (lu sur la page de l'annonce), modifiable et effaçable dans
   l'onglet « À faire » de la fiche (`DELETE /listings/:id/contact` ; « Échanges » jusqu'au lot 18), jamais vidé ni supprimé par
   le MCP. Le journal d'activité n'en garde que les noms des champs changés (« a mis à jour le
-  contact de l'annonceur (e-mail, téléphone) »), jamais les valeurs : effacé, il l'est vraiment.
+  contact de l'annonceur (e-mail, téléphone) »), jamais les valeurs : effacé, il l'est vraiment,
+  y compris sur les fiches fusionnées dans celle-ci (lot 36). Une fusion ne complète un contact que pour
+  la même agence, et sa trace garde les noms des champs, jamais les valeurs.
   Une **demande** garde le nom affiché du destinataire (« Agence [Exemple] »), l'objet et le texte
   du message, le canal, les dates (validation, envoi, réponse), la référence du fil (identifiant
   de fil Gmail ou lien de la conversation sur le portail) et, par réponse, un **extrait court**

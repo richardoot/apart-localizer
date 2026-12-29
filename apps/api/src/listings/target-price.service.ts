@@ -19,6 +19,7 @@ import type {
 import {
   compareRankings,
   financialsFromListing,
+  knownMetrics,
   mergeAssumptions,
   negotiationBrief,
   rankValues,
@@ -180,15 +181,18 @@ export class TargetPriceService {
     )
     const items = listingIds.map(id => byId.get(id) as EvaluatedListing)
     const { ranks, best } = compareRankings(
-      items.map(item => ({
-        id: item.listing.id,
-        score: item.evaluation.metrics.score,
-        grossYield: item.evaluation.metrics.grossYield,
-        netYield: item.evaluation.metrics.netYield,
-        effort: item.evaluation.metrics.effort,
-        pricePerM2: item.evaluation.metrics.pricePerM2,
-        discount: item.evaluation.targetPrice.discount,
-      }))
+      items.map(item => {
+        const metrics = knownMetrics(item.evaluation.metrics)
+        return {
+          id: item.listing.id,
+          score: metrics.score,
+          grossYield: metrics.grossYield,
+          netYield: metrics.netYield,
+          effort: metrics.effort,
+          pricePerM2: metrics.pricePerM2,
+          discount: item.evaluation.targetPrice.discount,
+        }
+      })
     )
     return CompareResultSchema.parse({
       items: items.map(item => ({
@@ -220,7 +224,11 @@ export class TargetPriceService {
           publishedAt: true,
           createdAt: true,
           republishedFromId: true,
-          priceEvents: { orderBy: { occurredAt: 'asc' } },
+          // Lot 36 : l'historique de la fiche, sans celui des fiches fusionnées.
+          priceEvents: {
+            where: { mergedFrom: null },
+            orderBy: { occurredAt: 'asc' },
+          },
         },
       })
       if (!row) break

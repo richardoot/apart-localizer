@@ -29,6 +29,7 @@ import {
   visitRefs,
 } from './opinion-context'
 import type { OpinionRow, OpinionWorkspaceContext } from './opinion-context'
+import { assertListingOpen } from '../listings/merged-guard'
 
 /** Une écriture de mon avis : ce qui est donné change, le reste est gardé. */
 export interface OpinionWrite {
@@ -80,6 +81,7 @@ export class OpinionsService {
     input: OpinionWrite,
     channel: ActivityChannel = 'web'
   ): Promise<Opinion> {
+    await assertListingOpen(this.prisma, member, listingId)
     await this.ensureListing(member, listingId)
     const ctx = await this.context(member.workspaceId)
     this.checkKeys(input.scores ?? {}, ctx)
@@ -334,6 +336,7 @@ export class OpinionsService {
     listingId: string,
     channel: ActivityChannel = 'web'
   ): Promise<OpinionReveal> {
+    await assertListingOpen(this.prisma, member, listingId)
     await this.ensureListing(member, listingId)
     const ctx = await this.context(member.workspaceId)
     const opinions = await this.prisma.opinion.findMany({

@@ -50,6 +50,8 @@ enum ListingSource {
 }
 
 enum ListingStatus {
+  /// Lot 34 : trouvée par Claude ou reçue par e-mail, à garder ou à écarter.
+  to_validate
   to_study
   to_visit
   visited
@@ -657,6 +659,9 @@ model Listing {
   status        ListingStatus @default(to_study)
   discardReason String?       @map("discard_reason")
   discardedAt   DateTime?     @map("discarded_at") @db.Timestamptz(6)
+  /// Lot 34 (ADR 0052) : personne ne l'a encore gardée (à valider, ou écartée
+  /// sans avoir été suivie) ; faux dès qu'un membre la garde.
+  neverKept     Boolean       @default(false) @map("never_kept")
 
   // Surcharge partielle des hypothèses par annonce : n'est plus lue ni écrite
   // depuis le lot 19 (ADR 0029, toutes les annonces se calculent avec les
@@ -1020,10 +1025,17 @@ model PriceEvent {
   oldPrice   Decimal?    @map("old_price") @db.Decimal(12, 2)
   newPrice   Decimal     @map("new_price") @db.Decimal(12, 2)
   source     FieldSource @default(user)
+  /// Lot 36 : le lien concerné, pour un changement venu d'une fiche fusionnée.
+  linkId     String?     @map("link_id")
+  /// Lot 36 : le titre de la fiche fusionnée dont vient ce changement ; null
+  /// = l'historique de la fiche elle-même.
+  mergedFrom String?     @map("merged_from")
 
-  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  listing Listing      @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  link    ListingLink? @relation(fields: [linkId], references: [id], onDelete: SetNull)
 
   @@index([listingId, occurredAt])
+  @@index([linkId])
   @@map("price_events")
   @@schema("app")
 }
@@ -1300,6 +1312,7 @@ model ListingDraft {
   @@index([workspaceId, status, createdAt])
   @@index([workspaceId, url])
   @@index([mergedIntoDraftId])
+  @@index([listingId])
   @@map("listing_drafts")
   @@schema("app")
 }
@@ -1893,6 +1906,7 @@ model ListingLink {
   addedBy        Member?        @relation("ListingLinkAuthor", fields: [addedById], references: [id], onDelete: SetNull)
   checks         ListingCheck[]
   attachedDrafts ListingDraft[]
+  priceEvents    PriceEvent[]
 
   @@unique([workspaceId, normalizedUrl])
   @@index([listingId, createdAt])

@@ -53,6 +53,8 @@
   // et toute l'adéquation (lot 14) : les annonces hors critères aussi.
   const listings = useListingList({
     status: [...ListingStatusSchema.options],
+    // Lot 34 : ce qu'on n'a pas gardé n'entre pas dans la synthèse.
+    tracked: true,
     fit: [...CriteriaFitLevelSchema.options],
     sort: 'score',
     limit: 200,

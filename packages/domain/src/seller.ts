@@ -164,6 +164,50 @@ export function sameAgency(
   return small.every(word => set.has(word)) && large.length - small.length <= 2
 }
 
+/**
+ * Les noms qui ne désignent pas une agence : un réseau (chaque agence, chaque
+ * conseiller a ses références) ou un promoteur (tout un programme sous la
+ * même). Clés de `agencyKey`.
+ */
+const NETWORK_KEYS = new Set([
+  'foret',
+  'laforet',
+  '21 century',
+  '21 century21',
+  'century21',
+  'orpi',
+  'guy hoquet',
+  'era',
+  'era france',
+  'safti',
+  'iad',
+  'france iad',
+  'optimhome',
+  'capifrance',
+  'megagence',
+  'habitat square',
+  'foncia',
+  'citya',
+  'plaza stephane',
+  'nestenn',
+  'human',
+  'lamy',
+  'propriete privee',
+  'nexity',
+  'bouygues',
+  'broad kaufman',
+  'cogedim',
+  'icade',
+  'vinci',
+  'eiffage',
+  'pichet',
+])
+
+/** Vrai pour un réseau ou un promoteur nommé seul (« Laforêt »), faux pour son agence (« Laforêt Bègles »). */
+export function isNetworkName(name: string | null | undefined): boolean {
+  return NETWORK_KEYS.has(agencyKey(name) ?? '')
+}
+
 /** Un nom d'agence tel qu'on le garde : espaces resserrés ; null s'il est vide. */
 export function cleanSellerName(
   value: string | null | undefined

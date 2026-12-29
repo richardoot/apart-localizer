@@ -1,7 +1,7 @@
 <script setup lang="ts">
   import { computed } from 'vue'
   import type { Assumptions } from '@apart/contracts'
-  import { occupancyReport } from '@apart/domain'
+  import { occupancyReport, priceKnown } from '@apart/domain'
   import type { StudyInput } from '@apart/domain'
   import DefinitionButton from '@/components/ui/DefinitionButton.vue'
   import { formatDate, formatEuros, formatEurosPerMonth } from '@/lib/format'
@@ -19,6 +19,8 @@
     listingId: string
   }>()
 
+  /** Sans prix, un coût d'occupation ne voudrait rien dire (ADR 0055). */
+  const known = computed(() => priceKnown(props.input.financials))
   const report = computed(() =>
     occupancyReport(props.input, props.assumptions, {
       at: new Date(),
@@ -36,7 +38,10 @@
 </script>
 
 <template>
-  <div class="grid gap-3 text-sm" data-testid="occupancy">
+  <p v-if="!known" class="text-sm text-muted" data-testid="occupancy-unknown">
+    Prix à renseigner : sans lui, le coût d’occupation ne se calcule pas.
+  </p>
+  <div v-else class="grid gap-3 text-sm" data-testid="occupancy">
     <div class="grid gap-0.5">
       <p class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <strong

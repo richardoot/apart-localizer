@@ -69,14 +69,22 @@ describe('duplicateReasons', () => {
     ).toEqual([])
   })
 
-  it('même commune, surface à ±3 % et prix à ±5 %', () => {
+  it('même commune, surface et prix : la même valeur compte, la proximité seule non', () => {
     const match = duplicateReasons(
-      { commune: 'talence', price: 195_000, surface: 46 },
+      { commune: 'talence', price: 189_000, surface: 45.4 },
       row(),
       undefined
     )
     expect(match.map(r => r.kind)).toEqual(['same_commune_price_surface'])
     expect(match[0]?.detail).toContain('Talence')
+    // ADR 0053 : dans une ville, beaucoup de T2 font 46 m² pour 195 000 €.
+    expect(
+      duplicateReasons(
+        { commune: 'talence', price: 195_000, surface: 46 },
+        row(),
+        undefined
+      )
+    ).toEqual([])
     expect(
       duplicateReasons(
         { commune: 'Talence', price: 195_000, surface: 48 },
@@ -174,8 +182,8 @@ describe('matchDuplicates', () => {
       'same_address',
       'same_commune_price_surface',
     ])
-    // ADR 0041 : 0,8 moins l'écart de surface (1,1 %) et de prix (1,6 %).
-    expect(candidates[1]?.score).toBe(0.73)
+    // ADR 0053 : l'arrondi de la surface, un prix à 1,6 % et le voisinage.
+    expect(candidates[1]?.score).toBe(0.77)
     expect(candidates[1]?.reasons.map(r => r.kind)).toEqual([
       'same_commune_price_surface',
       'nearby_similar',

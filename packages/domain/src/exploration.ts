@@ -31,7 +31,6 @@ import type {
   ExplorationPortalRun,
   ExplorationSummary,
   ListingCriteriaFit,
-  ListingDraftStatus,
   ListingInput,
   ListingObserved,
   Perimeter,
@@ -56,6 +55,7 @@ import {
   formatCheckDay,
   normalizeCheckDate,
   sanitizeEvidence,
+  isHeldCheck,
 } from './listing-checks.js'
 
 /**
@@ -554,7 +554,7 @@ export function candidateTitle(candidate: ExplorationCandidate): string {
   return `Annonce ${EXPLORATION_PORTAL_LABELS[candidate.portal]}${where ? `, ${where}` : ''}`
 }
 
-/** L'extrait gardé (compte rendu, brouillon) : court, téléphones et e-mails masqués. */
+/** L'extrait gardé (compte rendu, annonce à valider) : court, téléphones et e-mails masqués. */
 export function candidateExcerpt(
   candidate: Pick<ExplorationCandidate, 'excerpt'>,
   max = EXPLORATION_LINE_EXCERPT_MAX
@@ -605,7 +605,7 @@ export function candidateEvidence(candidate: ExplorationCandidate): string {
 }
 
 /**
- * La fiche pré-remplie d'un brouillon né d'une exploration : ce que Claude a
+ * La fiche d'une annonce trouvée par une exploration : ce que Claude a
  * lu, en provenance « annonce » (lu sur la page), la description étant
  * l'extrait masqué ; un prix absent vaut 0, à compléter. La localisation
  * (repère, quartier, commune) est placée ensuite par l'API.
@@ -753,24 +753,11 @@ export function dedupeCandidates<T extends Pick<ExplorationCandidate, 'url'>>(
 // Le tri
 // ---------------------------------------------------------------------------
 
-/** Une annonce suivie au même lien (directement, ou par un brouillon déjà tranché). */
-export interface SameUrlListing {
-  kind: 'listing'
-  listing: ExplorationListingRef & {
-    discardReason: string | null
-    discardedAt: string | null
-  }
-}
-
-/** Un brouillon au même lien, pas encore devenu une annonce. */
-export interface SameUrlDraft {
-  kind: 'draft'
-  draftId: string
-  status: Extract<ListingDraftStatus, 'pending' | 'dismissed'>
-  title: string
-  reason: string | null
-  decidedAt: string | null
-  decidedBy: string | null
+/** L'annonce de l'espace au même lien : suivie, à valider (lot 34) ou écartée. */
+export type SameUrlListing = ExplorationListingRef & {
+  discardReason: string | null
+  discardedAt: string | null
+  discardedBy?: string | null
 }
 
 /** Ce que l'API a réuni pour une annonce lue. */
@@ -778,12 +765,12 @@ export interface TriageFacts {
   index: number
   candidate: ExplorationCandidate
   normalizedUrl: string | null
-  sameUrl: SameUrlListing | SameUrlDraft | null
+  sameUrl: SameUrlListing | null
   /** Pour une annonce suivie au même lien : sa vérification (lot 15) à blanc. */
   check: ExplorationCheck | null
   /** Doublons probables parmi les annonces suivies non écartées (autre lien). */
   duplicates: readonly DuplicateCandidate[]
-  /** Annonces écartées et brouillons écartés qui ressemblent (doublon probable). */
+  /** Annonces écartées qui ressemblent (doublon probable). */
   lookalikes: readonly ExplorationDismissal[]
   /** Adéquation aux critères actifs (lot 14). */
   fit: ListingCriteriaFit
@@ -821,6 +808,9 @@ export function knownLineText(
   if (check.problem || check.outcome === null) {
     return `Même lien : vérification non enregistrée (${check.problem ?? 'entrée incohérente'})`
   }
+  if (isHeldCheck({ outcome: check.outcome, changes: check.changes })) {
+    return `Même lien. ${check.summary}`
+  }
   const changed = check.changes.some(c => c.disposition === 'applied')
   if (!changed) return 'Même lien, rien de changé'
   const summary = check.summary.charAt(0).toLowerCase() + check.summary.slice(1)
@@ -850,6 +840,7 @@ export interface TriageDecision {
   outcome: ExplorationOutcome
   why: string
   listing: ExplorationListingRef | null
+  /** L'annonce à valider concernée (lot 34 : son identifiant est celui du brouillon d'avant). */
   draftId: string | null
   alreadyPending: boolean
   duplicates: DuplicateCandidate[]
@@ -858,18 +849,15 @@ export interface TriageDecision {
 
 /**
  * La décision de tri pour une annonce lue, dans cet ordre :
- * 1. même lien qu'une annonce suivie : « déjà suivie » (sa vérification
- *    s'appliquera), ou « déjà écartée » si l'annonce est écartée ;
- * 2. même lien qu'un brouillon écarté : « déjà écartée » (jamais
- *    reproposée) ; même lien qu'un brouillon à valider : pas de nouveau
- *    brouillon ;
- * 3. lot 18 : même agence et même référence qu'une annonce suivie : lien
+ * 1. même lien qu'une annonce de l'espace : écartée, « déjà écartée »
+ *    (jamais reproposée) ; à valider, rien de nouveau n'est créé ; sinon
+ *    « déjà suivie » (sa vérification s'appliquera) ;
+ * 2. lot 18 : même agence et même référence qu'une annonce suivie : lien
  *    rattaché d'office à sa fiche (« Ce n'est pas la même » le détache) ;
- *    puis doublon probable d'une annonce ou d'un brouillon écartés :
- *    « déjà écartée » ;
- * 4. hors critères même avec la marge : une ligne du compte rendu ;
- * 5. doublon probable d'une annonce suivie : brouillon à trancher ;
- * 6. sinon nouvelle : brouillon « À valider ».
+ *    puis doublon probable d'une annonce écartée : « déjà écartée » ;
+ * 3. hors critères même avec la marge : une ligne du compte rendu ;
+ * 4. doublon probable d'une annonce de l'espace : à valider, à trancher ;
+ * 5. sinon nouvelle : à valider.
  */
 export function triageCandidate(facts: TriageFacts): TriageDecision {
   const none = {
@@ -880,21 +868,22 @@ export function triageCandidate(facts: TriageFacts): TriageDecision {
     dismissal: null,
   }
   const same = facts.sameUrl
-  if (same?.kind === 'listing') {
+  const pending = same?.status === 'to_validate' ? same.id : null
+  if (same && !pending) {
     const listing: ExplorationListingRef = {
-      id: same.listing.id,
-      title: same.listing.title,
-      status: same.listing.status,
+      id: same.id,
+      title: same.title,
+      status: same.status,
     }
-    if (same.listing.status === 'discarded') {
+    if (same.status === 'discarded') {
       const dismissal: ExplorationDismissal = {
         kind: 'listing',
-        id: same.listing.id,
-        title: same.listing.title,
+        id: same.id,
+        title: same.title,
         match: 'same_url',
-        reason: same.listing.discardReason,
-        at: same.listing.discardedAt,
-        by: null,
+        reason: same.discardReason,
+        at: same.discardedAt,
+        by: same.discardedBy ?? null,
       }
       return {
         ...none,
@@ -911,25 +900,6 @@ export function triageCandidate(facts: TriageFacts): TriageDecision {
       listing,
     }
   }
-  if (same?.kind === 'draft' && same.status === 'dismissed') {
-    const dismissal: ExplorationDismissal = {
-      kind: 'draft',
-      id: same.draftId,
-      title: same.title,
-      match: 'same_url',
-      reason: same.reason,
-      at: same.decidedAt,
-      by: same.decidedBy,
-    }
-    return {
-      ...none,
-      outcome: 'dismissed',
-      why: dismissalText(dismissal),
-      draftId: same.draftId,
-      dismissal,
-    }
-  }
-  const pending = same?.kind === 'draft' ? same.draftId : null
   if (!pending && facts.attachTo) {
     return {
       ...none,
@@ -944,7 +914,6 @@ export function triageCandidate(facts: TriageFacts): TriageDecision {
       ...none,
       outcome: 'dismissed',
       why: dismissalText(lookalike),
-      draftId: lookalike.kind === 'draft' ? lookalike.id : null,
       dismissal: lookalike,
     }
   }

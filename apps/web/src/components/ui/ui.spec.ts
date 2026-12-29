@@ -62,6 +62,29 @@ describe('UiButton', () => {
     expect(link.attributes('data-testid')).toBe('go')
     expect(link.classes()).toContain('underline')
   })
+
+  it('un lien `javascript:` ou `data:` n’est jamais cliquable', () => {
+    for (const href of [
+      'javascript:alert(1)',
+      ' java\nscript:alert(1)',
+      'data:text/html,x',
+      'vbscript:x',
+      '//ailleurs.test',
+    ]) {
+      const link = mount(UiButton, { props: { href } }).get('a')
+      expect(link.attributes('href'), href).toBeUndefined()
+    }
+    for (const href of [
+      'https://pap.test/1',
+      'tel:+33500000000',
+      'mailto:a@example.test',
+      '#frais',
+      '/annonces',
+    ]) {
+      const link = mount(UiButton, { props: { href } }).get('a')
+      expect(link.attributes('href')).toBe(href)
+    }
+  })
 })
 
 describe('UiIcon', () => {

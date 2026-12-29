@@ -21,6 +21,7 @@ import type {
 } from '@apart/contracts'
 import {
   effectiveObserved,
+  heldCheckChanges,
   linkCheckDiff,
   linkKey,
   listingCheckSummary,
@@ -49,6 +50,7 @@ import { ExtractionService } from './extraction.service'
 import { writeCheckFacts } from './link-writes'
 import { toListingCheckDto } from './listing.mapper'
 import { ListingsService } from './listings.service'
+import { assertListingOpen } from './merged-guard'
 
 /** Les annonces liées se lisent en quelques champs. */
 const LINKED_SELECT = { id: true, title: true, status: true } as const
@@ -65,6 +67,12 @@ interface RepublicationNode extends RepublicationCandidate {
 }
 
 /** Ce qu'une vérification ferait : calculé une fois, pour la vérification à blanc et l'enregistrement. */
+/** Une lecture que personne n'a relue (exploration, alerte e-mail). */
+export interface CheckOptions {
+  /** Une page qui contredit la fiche n'applique rien : à confirmer (ADR 0053). */
+  holdContradictions?: boolean
+}
+
 interface CheckPlan {
   observed: ListingObserved
   diff: LinkCheckDiff
@@ -79,6 +87,8 @@ interface CheckPlan {
     other: LinkedListing
   } | null
   linkProblem: string | null
+  /** Lot 35 : rien n'est appliqué, un membre confirme (`heldCheckChanges`). */
+  held: boolean
   /** Lot 18 : le lien vérifié (null : annonce sans lien). */
   checked: CheckedLink | null
 }
@@ -194,7 +204,8 @@ export class ListingChecksService {
     member: Member,
     listingId: string,
     request: ListingCheckPreviewRequest,
-    channel: ActivityChannel = 'web'
+    channel: ActivityChannel = 'web',
+    options: CheckOptions = {}
   ): Promise<ListingCheckPreview> {
     const item = await this.listings.get(member, listingId)
     const target = checkedLinkOf(item, {
@@ -223,6 +234,7 @@ export class ListingChecksService {
       observed,
       outcome: request.outcome,
       republishedListingId: request.republishedListingId,
+      ...options,
     })
     const duplicates = await this.duplicates.find(member, {
       listingId,
@@ -281,8 +293,10 @@ export class ListingChecksService {
     member: Member,
     listingId: string,
     input: ListingCheckInput,
-    channel: Extract<ActivityChannel, 'web' | 'mcp'> = 'web'
+    channel: ActivityChannel = 'web',
+    options: CheckOptions = {}
   ): Promise<ListingCheckWriteResult> {
+    await assertListingOpen(this.prisma, member, listingId)
     const item = await this.listings.get(member, listingId)
     this.listings.checkGuards(item.listing, {
       expectedUpdatedAt: input.expectedUpdatedAt,
@@ -295,7 +309,10 @@ export class ListingChecksService {
       checkedUrl: input.checkedUrl,
       observedUrl: input.observed.url,
     })
-    const plan = await this.plan(member, item, target, input)
+    const plan = await this.plan(member, item, target, {
+      ...input,
+      ...options,
+    })
     if (!plan.resolution.ok) {
       throw new BadRequestException(plan.resolution.problem)
     }
@@ -344,7 +361,7 @@ export class ListingChecksService {
           authorId: member.id,
           channel,
           outcome,
-          changes: (applyFacts
+          changes: (applyFacts || plan.held
             ? plan.changes
             : []) as unknown as Prisma.InputJsonValue,
           summary: plan.summary,
@@ -417,7 +434,7 @@ export class ListingChecksService {
       observed: ListingObserved
       outcome?: ListingCheckOutcome | undefined
       republishedListingId?: string | undefined
-    }
+    } & CheckOptions
   ): Promise<CheckPlan> {
     const observed = effectiveObserved(input.observed, input.outcome)
     const diff = linkCheckDiff({
@@ -512,6 +529,26 @@ export class ListingChecksService {
         suggestion = null
       }
     }
+    const held =
+      input.holdContradictions && resolution.ok && resolution.applyFacts
+        ? heldCheckChanges(changes)
+        : null
+    if (held && resolution.ok) {
+      return {
+        observed,
+        diff,
+        resolution: { ...resolution, outcome: 'unchanged', applyFacts: false },
+        changes: held.changes,
+        summary: held.summary,
+        suggestion: null,
+        link,
+        linkProblem,
+        held: true,
+        checked: target
+          ? { id: target.id, portal: target.portal, url: target.url }
+          : null,
+      }
+    }
     const outcome = resolution.ok ? resolution.outcome : 'changed'
     const shown = resolution.ok && !resolution.applyFacts ? [] : changes
     return {
@@ -527,6 +564,7 @@ export class ListingChecksService {
       suggestion: resolution.ok && resolution.applyFacts ? suggestion : null,
       link,
       linkProblem,
+      held: false,
       checked: target
         ? { id: target.id, portal: target.portal, url: target.url }
         : null,

@@ -8,7 +8,7 @@ import type {
 } from '@apart/contracts'
 import { api } from '@/lib/api'
 import { workspaceKey } from '@/composables/useWorkspace'
-import { QUERY_STALE_MS } from '@/lib/query'
+import { QUERY_STALE_MS, catchUpInterval } from '@/lib/query'
 
 export const decisionKeys = {
   all: ['decisions'] as const,
@@ -26,6 +26,7 @@ export function useWorkflowOverview(enabled: MaybeRef<boolean> = true) {
     queryKey: decisionKeys.overview,
     queryFn: api.decisions.overview,
     staleTime: QUERY_STALE_MS,
+    refetchInterval: catchUpInterval,
     // ADR 0048 : ce qu'un autre membre a proposé ou décidé, relu au retour.
     refetchOnWindowFocus: true,
     enabled: computed(() => unref(enabled)),

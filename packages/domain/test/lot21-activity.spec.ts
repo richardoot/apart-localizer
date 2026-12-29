@@ -12,7 +12,6 @@ import {
   SETTLE_URL,
   activityActorName,
   appliedDecisionSummary,
-  createdByDecision,
   decisionJournalOf,
   decisionNotificationText,
   decisionNotificationType,
@@ -87,7 +86,7 @@ describe('le journal', () => {
         target: 'draft',
         title: '[Exemple] T2',
       }).summary
-    ).toBe('propose À étudier (brouillon « [Exemple] T2 »)')
+    ).toBe('propose À étudier (« [Exemple] T2 », à valider)')
     expect(describeIt('decision.proposed', {}).summary).toBe(
       'propose une décision'
     )
@@ -337,7 +336,7 @@ describe('les notifications', () => {
       })
     ).toBe('decision_resolved')
     expect(
-      decisionNotificationType('draft.accepted', {
+      decisionNotificationType('listing.status_changed', {
         decision: journal({ session: true }),
       })
     ).toBeNull()
@@ -353,12 +352,7 @@ describe('les notifications', () => {
     expect(decisionNotificationType('autre', {})).toBeUndefined()
   })
 
-  it('une annonce créée par une décision et un critère au calme ne notifient pas', () => {
-    expect(createdByDecision({ viaDecision: true })).toBe(true)
-    expect(createdByDecision({})).toBe(false)
-    expect(
-      notificationTypeOf(event('listing.created', { viaDecision: true }))
-    ).toBeNull()
+  it('un critère au calme ne notifie pas', () => {
     expect(notificationTypeOf(event('listing.created', {}))).toBe(
       'listing_created'
     )
@@ -558,9 +552,9 @@ describe('les notifications', () => {
     ).toBe('Chloé a décidé sans attendre : [Exemple] T3')
     expect(
       text(
-        'draft.accepted',
-        { decision: journal({ resolution: 'settled' }) },
-        null,
+        'listing.status_changed',
+        { status: 'to_study', decision: journal({ resolution: 'settled' }) },
+        { status: 'to_validate' },
         LISTING
       ).title
     ).toBe('Chloé a tranché : [Exemple] T3')

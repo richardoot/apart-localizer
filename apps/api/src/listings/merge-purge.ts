@@ -7,8 +7,8 @@ type Client = PrismaClient | Prisma.TransactionClient
  * Lot 30 (ADR 0043) : supprime les fiches absorbées par une fusion vieille de
  * plus de `MERGED_LISTING_RETENTION_DAYS` jours et jamais annulée. Ce qui
  * était passé à la fiche gardée (liens, visites et photos, offres, avis,
- * tâches, agences) y reste ; ce qui était resté sur la fiche absorbée (son
- * historique des prix, son journal, ses avis et tâches non repris) part avec
+ * tâches, agences, et depuis le lot 36 son historique des prix) y reste ; ce
+ * qui était resté sur la fiche absorbée (son journal, ses avis et tâches non repris) part avec
  * elle, par les clés étrangères (`ON DELETE CASCADE`), comme la ligne de la
  * fusion : le journal de la fiche gardée garde la phrase de la fusion.
  *

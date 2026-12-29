@@ -419,53 +419,6 @@ describe('ListingCreatePanel', () => {
     })
   })
 
-  it('brouillon reçu par e-mail : fiche pré-remplie, doublons, puis validé à l’enregistrement', async () => {
-    const extracted = fakeExtractionResult()
-    routeState.query = { brouillon: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' }
-    apiMock.drafts.get.mockResolvedValue({
-      id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
-      workspaceId: MEMBERS[0]?.workspaceId,
-      origin: 'email',
-      status: 'pending',
-      extractedBy: 'parser',
-      listing: extracted.listing,
-      duplicates: [fakeDuplicate()],
-      warnings: ['Lu par l’analyseur simple'],
-      url: extracted.listing.url,
-      emailSubject: 'Alerte SeLoger',
-      emailFrom: null,
-      receivedAt: '2026-11-03T10:00:00.000Z',
-      decidedAt: null,
-      decidedById: null,
-      listingId: null,
-      createdAt: '2026-11-03T10:00:00.000Z',
-    })
-    apiMock.drafts.decide.mockResolvedValue({})
-    const wrapper = mountPanel()
-    await flushPromises()
-    expect(apiMock.drafts.get).toHaveBeenCalledWith(
-      'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
-    )
-    expect(body().textContent).toContain(
-      'Fiche pré-remplie par l’analyseur simple.'
-    )
-    expect(body().textContent).toContain(
-      'Reçue par e-mail (« Alerte SeLoger »)'
-    )
-    expect(
-      body().querySelector('[data-testid="duplicates-banner"]')
-    ).not.toBeNull()
-    query<HTMLButtonElement>('[data-testid="save"]').click()
-    await flushPromises()
-    expect(apiMock.listings.create).toHaveBeenCalledTimes(1)
-    expect(apiMock.drafts.decide).toHaveBeenCalledWith(
-      'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
-      { status: 'accepted', listingId: fakeEvaluated().listing.id }
-    )
-    expect(wrapper.emitted('created')).toHaveLength(1)
-    wrapper.unmount()
-  })
-
   it('lot 18 : partage depuis le téléphone d’une annonce déjà suivie, « C’est la même : ajouter ce lien »', async () => {
     const url = 'https://www.seloger.com/annonces/0000000202.htm'
     routeState.query = { partage: '1', url, texte: 'T3 fictif 68 m²' }

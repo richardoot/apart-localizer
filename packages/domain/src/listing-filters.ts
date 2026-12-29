@@ -179,18 +179,10 @@ export function withoutChip(
 // Les compteurs des étapes sous des filtres
 // ---------------------------------------------------------------------------
 
-interface FoldFacts {
+/** Une annonce qui passe les filtres. */
+export interface FilteredListingFacts {
   decision: DecisionProposal | null
-}
-
-/** Une annonce suivie qui passe les filtres. */
-export interface FilteredListingFacts extends FoldFacts {
   status: ListingStatus
-  fit: { level: CriteriaFitLevel; kept: CriteriaFitKept | null } | null
-}
-
-/** Un brouillon (à valider ou écarté) qui passe les filtres. */
-export interface FilteredDraftFacts extends FoldFacts {
   fit: { level: CriteriaFitLevel; kept: CriteriaFitKept | null } | null
 }
 
@@ -207,25 +199,21 @@ export interface StageCountView extends WorkflowStageCount {
  * (`workflowOverview`). Sous des filtres, **les compteurs suivent les
  * filtres** : chaque étape compte ce qui passe les filtres, selon la même
  * règle que l'aperçu (une annonce hors critères non gardée est repliée, pas
- * comptée ; les brouillons écartés comptent aux archives), et garde son
- * total pour dire « 1 sur 4 ». `listings` et `drafts` sont null tant que la
- * lecture filtrée n'est pas arrivée : les compteurs restent ceux de
- * l'aperçu, sans « sur ».
+ * comptée), et garde son total pour dire « 1 sur 4 ». `listings` est null
+ * tant que la lecture filtrée n'est pas arrivée : les compteurs restent ceux
+ * de l'aperçu, sans « sur ».
  */
 export function stageCountsUnderFilters(input: {
   stages: readonly WorkflowStageCount[]
   filtered: boolean
   listings: readonly FilteredListingFacts[] | null
-  drafts: readonly FilteredDraftFacts[] | null
-  /** Les brouillons écartés qui passent les filtres ; null s'ils ne sont pas lus. */
-  dismissedDrafts?: number | null
 }): StageCountView[] {
   const base = (s: WorkflowStageCount): StageCountView => ({
     ...s,
     total: s.count,
     filtered: false,
   })
-  if (!input.filtered || input.listings === null || input.drafts === null) {
+  if (!input.filtered || input.listings === null) {
     return input.stages.map(base)
   }
   const shown = new Map<WorkflowStage, number>()
@@ -236,19 +224,12 @@ export function stageCountsUnderFilters(input: {
       bump(stageOfStatus(listing.status))
     }
   }
-  for (const draft of input.drafts) {
-    if (!isFoldedOut(draft.fit, draft.decision)) bump('a-valider')
-  }
-  return input.stages.map(s => {
-    const archivesExtra =
-      s.stage === 'archives' ? (input.dismissedDrafts ?? 0) : 0
-    return {
-      ...s,
-      count: (shown.get(s.stage) ?? 0) + archivesExtra,
-      total: s.count,
-      filtered: true,
-    }
-  })
+  return input.stages.map(s => ({
+    ...s,
+    count: shown.get(s.stage) ?? 0,
+    total: s.count,
+    filtered: true,
+  }))
 }
 
 /** « 1 sur 4 » sous des filtres, sinon « 4 » ; pour le lecteur d'écran, la phrase entière. */

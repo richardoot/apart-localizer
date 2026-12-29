@@ -211,6 +211,9 @@ export function fakeEvaluated(
   const metrics = compute(financials, assumptions)
   return {
     listing,
+    // Lot 34 : jamais gardée, et d'où elle vient (à valider seulement).
+    neverKept: listing.status === 'to_validate',
+    discovery: null,
     evaluation: {
       metrics,
       rental: rentalChecks(
@@ -235,6 +238,7 @@ export function fakeEvaluated(
         source: 'user',
       },
     ],
+    sourcePriceEvents: [],
     offers: [],
     criteriaMatches: [],
     criteriaFit: { ...NO_CRITERIA_FIT },

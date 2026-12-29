@@ -2,10 +2,10 @@
  * Lot 16 : exploration par les critères (ADR 0026) sur un vrai PostGIS, par
  * le MCP (JSON-RPC réel : get_search_brief, triage_candidates,
  * record_exploration, prompt explore_listings) et le REST (brief d'un
- * critère, explorations et compte rendu, brouillons « À valider » :
- * ajout direct, écart avec raison et annulation, « c'est la même », « c'en
- * est une autre », « ajouter celles dans les critères »). Claude n'ajoute
- * jamais une annonce ; une annonce écartée n'est jamais reproposée ; une
+ * critère, explorations et compte rendu, annonces « À valider » (lot 34 : de
+ * vraies annonces) : garder, écarter avec raison et repêcher, « c'est la
+ * même », deux biens différents, « garder celles dans les critères »).
+ * Claude ne garde jamais une annonce ; une annonce écartée n'est jamais reproposée ; une
  * annonce suivie revue au même lien devient une vérification (lot 15) ; une
  * annonce hors critères n'est qu'une ligne. Aucune page de portail n'est
  * téléchargée : le géocodeur est simulé. Données et lieux fictifs.
@@ -421,7 +421,7 @@ describe('Exploration par les critères (e2e, lot 16)', () => {
     expect(text).toContain('record_exploration')
     expect(text).toContain('seulement Bien’ici, PAP')
     expect(text).toContain('ne contourne rien')
-    expect(text).toContain("N'ajoute JAMAIS une annonce toi-même")
+    expect(text).toContain('N’appelle pas create_listing')
     expect(text).toContain('Consignes du membre : commence par PAP')
   })
 
@@ -435,12 +435,16 @@ describe('Exploration par les critères (e2e, lot 16)', () => {
         zones: Array<{ commune: string; districts: string[] }>
         portals: Array<{
           portal: string
-          url: string
-          mode: string
           enabled: boolean
         }>
         lines: Array<{ key: string; text: string }>
         listingCount: number
+      }>
+      searches: Array<{
+        portal: string
+        url: string
+        state: string
+        toEnter: string[]
       }>
       known: { tracked: number; dismissed: number; pending: number }
       lastExploration: unknown
@@ -462,14 +466,17 @@ describe('Exploration par les critères (e2e, lot 16)', () => {
     expect(n(c?.lines.find(l => l.key === 'zone')?.text)).toBe(
       'Bordeaux (Secteur fictif Ouest), plus 300 m autour du polygone'
     )
-    const lbc = c?.portals.find(p => p.portal === 'leboncoin')
-    expect(lbc?.mode).toBe('parameters')
+    // Lot 38 : les recherches, réunies par portail, avec leur état.
+    const lbc = brief.searches.find(s => s.portal === 'leboncoin')
+    expect(lbc?.state).toBe('todo')
     expect(new URL(lbc?.url ?? '').searchParams.get('price')).toBe('min-231000')
-    expect(c?.portals.find(p => p.portal === 'pap')?.mode).toBe('manual')
+    expect(
+      brief.searches.find(s => s.portal === 'pap')?.toEnter.length
+    ).toBeGreaterThan(0)
     expect(c?.portals.every(p => p.enabled)).toBe(true)
     expect(brief.known).toEqual({ tracked: 2, dismissed: 2, pending: 0 })
     expect(brief.lastExploration).toBeNull()
-    expect(result.content[0]?.text).toContain('filtres à saisir')
+    expect(result.content[0]?.text).toContain('filtres à régler')
 
     // Le même brief par le REST, pour un critère ; décocher un portail ne recalcule rien.
     const patched = await api()
@@ -543,7 +550,6 @@ describe('Exploration par les critères (e2e, lot 16)', () => {
     const [known, listingGone, draftGone, dup, inside, margin, confirm, out] =
       triage.items
     expect(known?.listing?.id).toBe(suivieId)
-    expect(n(known?.check?.summary)).toBe('Prix 219 000 € → 212 000 €')
     expect(n(known?.why)).toBe(
       'Même lien : prix 219 000 € → 212 000 €, à appliquer (vérification)'
     )
@@ -552,7 +558,7 @@ describe('Exploration par les critères (e2e, lot 16)', () => {
       'Écartée par Chloé le 30 octobre 2026 : « trop sombre »'
     )
     expect(dup?.duplicates[0]?.listingId).toBe(doublonId)
-    expect(inside?.fit).toMatchObject({ level: 'in', reasons: [] })
+    expect(inside?.fit).toMatchObject({ level: 'in' })
     expect(margin?.fit?.level).toBe('margin')
     expect(n(margin?.why)).toBe(
       'À la marge : Prix +2,7 % (maximum 220 000 €, marge 5 %)'
@@ -566,15 +572,15 @@ describe('Exploration par les critères (e2e, lot 16)', () => {
       dismissed: 2,
       out: 2,
     })
-    expect(result.content[0]?.text).toContain("Tri à blanc (rien n'est écrit)")
+    expect(result.content[0]?.text).toContain('Tri à blanc (rien n’est écrit)')
     expect(await ctx.prisma.exploration.count()).toBe(0)
     expect(
-      await ctx.prisma.listingDraft.count({ where: { status: 'pending' } })
+      await ctx.prisma.listing.count({ where: { status: 'to_validate' } })
     ).toBe(0)
     expect(await ctx.prisma.listingCheck.count()).toBe(0)
   })
 
-  it('enregistre : brouillons « À valider », vérification appliquée, compte rendu, journal, Chloé prévenue ; runKey idempotent', async () => {
+  it('enregistre : annonces « À valider », vérification appliquée, compte rendu, journal, Chloé prévenue ; runKey idempotent', async () => {
     const result = await record('run-e2e-0001')
     expect(result.isError).toBeUndefined()
     const recorded = fenced<{
@@ -626,13 +632,24 @@ describe('Exploration par les critères (e2e, lot 16)', () => {
       checksChanged: 1,
       blockedPortals: 1,
     })
-    expect(n(e.lines[0]?.why)).toBe(
+    // Le compte rendu ligne à ligne se lit dans l'application.
+    const { lines } = (
+      await api()
+        .get(`/explorations/${e.id}`)
+        .set(ctx.auth(richard))
+        .expect(200)
+    ).body as Pick<typeof e, 'lines'>
+    expect(n(lines[0]?.why)).toBe(
       'Même lien : prix 219 000 € → 212 000 €, appliqué, noté dans l’Historique'
     )
-    expect(e.lines[4]?.excerpt).toBe(
+    expect(lines[4]?.excerpt).toBe(
       'Exemple fictif : balcon, cave. Contact [téléphone masqué].'
     )
-    expect(e.lines.filter(l => l.draftId !== null)).toHaveLength(5)
+    expect(lines.filter(l => l.draftId !== null)).toHaveLength(4)
+    // Lot 34 : chaque ligne à valider mène à son annonce, du même identifiant.
+    for (const draft of recorded.drafts) {
+      expect(lines.find(l => l.draftId === draft.id)).toBeDefined()
+    }
     expect(e.bilan.find(b => b.portal === 'logicimmo')).toMatchObject({
       count: 'arrêté',
       blocked: true,
@@ -641,15 +658,25 @@ describe('Exploration par les critères (e2e, lot 16)', () => {
     expect(e.outDigest).toBe(
       'prix au-delà de la marge (1), pas assez de pièces (1)'
     )
-    expect(result.content[0]?.text).toContain("Rien n'a été ajouté à la liste")
+    expect(result.content[0]?.text).toContain(
+      'Aucune n’est suivie avant le choix d’un membre'
+    )
 
-    // Le prix entre dans l'historique de l'annonce suivie ; aucune annonce n'est créée.
+    // Le prix entre dans l'historique de l'annonce suivie ; quatre annonces sont à valider, aucune n'est suivie.
     const suivie = await api()
       .get(`/listings/${suivieId}`)
       .set(ctx.auth(richard))
       .expect(200)
     expect(suivie.body.listing.price).toBe(212_000)
-    expect(await ctx.prisma.listing.count()).toBe(3)
+    expect(
+      await ctx.prisma.listing.count({ where: { neverKept: false } })
+    ).toBe(3)
+    expect(
+      await ctx.prisma.listing.count({ where: { status: 'to_validate' } })
+    ).toBe(4)
+    expect(
+      await ctx.prisma.task.count({ where: { listing: { neverKept: true } } })
+    ).toBe(0)
     const checks = await ctx.prisma.listingCheck.findMany({
       where: { listingId: suivieId },
     })
@@ -692,7 +719,7 @@ describe('Exploration par les critères (e2e, lot 16)', () => {
     expect(again.exploration.id).toBe(e.id)
     expect(await ctx.prisma.exploration.count()).toBe(1)
     expect(
-      await ctx.prisma.listingDraft.count({ where: { status: 'pending' } })
+      await ctx.prisma.listing.count({ where: { status: 'to_validate' } })
     ).toBe(4)
     expect(await ctx.prisma.listingCheck.count()).toBe(1)
 
@@ -739,7 +766,7 @@ describe('Exploration par les critères (e2e, lot 16)', () => {
     expect(await ctx.prisma.exploration.count()).toBe(0)
   })
 
-  it('« À valider » : adéquation à la lecture, ajout direct, écart avec raison et annulation, c’est la même, c’en est une autre', async () => {
+  it('« À valider » : adéquation à la lecture, garder, écarter avec raison et repêcher, c’est la même, deux biens différents', async () => {
     await record('run-e2e-0002')
     const drafts = await pending()
     expect(drafts).toHaveLength(4)
@@ -761,90 +788,106 @@ describe('Exploration par les critères (e2e, lot 16)', () => {
     expect(dup?.duplicates[0]?.listingId).toBe(doublonId)
     expect(inside?.fit?.reasons).toEqual([])
 
-    // Ajouter à la liste, sans formulaire.
-    const accepted = await api()
-      .post(`/listing-drafts/${inside?.id}/accept`)
-      .set(ctx.auth(richard))
-      .expect(200)
-    expect(accepted.body.draft.status).toBe('accepted')
-    const created = await api()
-      .get(`/listings/${accepted.body.listingId}`)
-      .set(ctx.auth(richard))
-      .expect(200)
-    expect(created.body.listing).toMatchObject({
-      title: '[Exemple] T3 72 m², balcon sud',
-      price: 214_000,
-      source: 'leboncoin',
+    // La même annonce par la route des annonces : mêmes vues, mêmes chiffres.
+    const get = async (id: string | undefined) =>
+      (await api().get(`/listings/${id}`).set(ctx.auth(richard)).expect(200))
+        .body
+    expect(await get(inside?.id)).toMatchObject({
+      listing: {
+        title: '[Exemple] T3 72 m², balcon sud',
+        price: 214_000,
+        status: 'to_validate',
+        source: 'leboncoin',
+      },
+      neverKept: true,
+      criteriaFit: { level: 'in' },
+      tasks: [],
+      discovery: { origin: 'exploration', portal: 'leboncoin' },
+      links: [{ origin: 'exploration' }],
     })
-    expect(created.body.listing.fieldSources.price.source).toBe('listing')
-    await api()
-      .post(`/listing-drafts/${inside?.id}/accept`)
-      .set(ctx.auth(richard))
-      .expect(409)
-
-    // Écarter avec une raison, annuler, écarter de nouveau.
-    const dismissed = await api()
-      .patch(`/listing-drafts/${margin?.id}`)
-      .set(ctx.auth(chloe))
-      .send({ status: 'dismissed', reason: 'trop cher' })
-      .expect(200)
-    expect(dismissed.body).toMatchObject({
-      status: 'dismissed',
-      dismissReason: 'trop cher',
-    })
-    const restored = await api()
-      .patch(`/listing-drafts/${margin?.id}`)
-      .set(ctx.auth(chloe))
-      .send({ status: 'pending' })
-      .expect(200)
-    expect(restored.body).toMatchObject({
-      status: 'pending',
-      dismissReason: null,
-    })
-    await api()
-      .patch(`/listing-drafts/${margin?.id}`)
-      .set(ctx.auth(chloe))
-      .send({ status: 'dismissed', reason: 'trop cher' })
-      .expect(200)
-    await api()
-      .patch(`/listing-drafts/${inside?.id}`)
-      .set(ctx.auth(chloe))
-      .send({ status: 'pending' })
-      .expect(409)
-
-    // « C'est la même » : la fiche suivie est mise à jour, le brouillon reconnu.
-    // Lot 27 : l'annonce suivie n'a plus à être un doublon probable (« Déjà
-    // vue » la retrouve par ressemblance) ; elle reste une annonce de l'espace.
-    await api()
-      .post(`/listing-drafts/${dup?.id}/merge`)
-      .set(ctx.auth(richard))
-      .send({ listingId: '11111111-1111-4111-8111-111111111111' })
-      .expect(404)
-    const merged = await api()
-      .post(`/listing-drafts/${dup?.id}/merge`)
-      .set(ctx.auth(richard))
-      .send({ listingId: doublonId })
-      .expect(200)
-    expect(merged.body.status).toBe('merged')
-    expect(merged.body.listingId).toBe(doublonId)
-    // Lot 18 : « C'est la même » ajoute aussi le lien à la fiche.
-    expect(n(merged.body.merge.summary)).toContain(
-      'Lien PAP ajouté : 210 000 €'
-    )
-    expect(n(merged.body.merge.summary)).toContain(
-      'Prix 215 000 € → 210 000 € · DPE : C (nouveau)'
-    )
-    expect(n(merged.body.merge.summary)).toContain(
-      'Écart entre portails : SeLoger affiche 215 000 €'
-    )
-    const doublon = await api()
-      .get(`/listings/${doublonId}`)
+    const validate = await api()
+      .get('/listings?status=to_validate&fit=in,to_confirm,margin,out')
       .set(ctx.auth(richard))
       .expect(200)
-    expect(doublon.body.listing.price).toBe(210_000)
-    expect(doublon.body.listing.url).toContain('0000009099')
+    expect(validate.body.items).toHaveLength(4)
+    const byDefault = await api()
+      .get('/listings?fit=in,to_confirm,margin,out')
+      .set(ctx.auth(richard))
+      .expect(200)
     expect(
-      doublon.body.links.map((l: { portal: string; origin: string }) => [
+      byDefault.body.items.some((i: { neverKept: boolean }) => i.neverKept)
+    ).toBe(false)
+
+    const decide = (
+      id: string | undefined,
+      choice: string,
+      reason?: string,
+      as = richard
+    ) =>
+      api()
+        .post('/decisions')
+        .set(ctx.auth(as))
+        .send({ target: { kind: 'listing', id }, choice, reason })
+    const setStatus = (id: string | undefined, status: string, as = chloe) =>
+      api().post(`/listings/${id}/status`).set(ctx.auth(as)).send({ status })
+
+    // Garder : la même annonce, suivie, avec sa checklist.
+    const kept = await decide(inside?.id, 'keep').expect(200)
+    expect(kept.body).toMatchObject({
+      outcome: 'applied',
+      listingId: inside?.id,
+    })
+    const followed = await get(inside?.id)
+    expect(followed).toMatchObject({
+      listing: { status: 'to_study', price: 214_000 },
+      neverKept: false,
+    })
+    expect(followed.listing.fieldSources.price.source).toBe('listing')
+    expect(followed.tasks.length).toBeGreaterThan(0)
+    await decide(inside?.id, 'keep').expect(400)
+    // « Annuler » juste après : à valider de nouveau, sans la checklist ; un
+    // autre membre ne le peut pas.
+    await setStatus(inside?.id, 'to_validate', chloe).expect(409)
+    const undone = await setStatus(inside?.id, 'to_validate', richard).expect(
+      200
+    )
+    expect(undone.body).toMatchObject({ neverKept: true, tasks: [] })
+    await decide(inside?.id, 'keep').expect(200)
+
+    // Écarter avec une raison, repêcher, écarter de nouveau.
+    await decide(margin?.id, 'discard').expect(400)
+    await decide(margin?.id, 'discard', 'trop cher', chloe).expect(200)
+    expect(await get(margin?.id)).toMatchObject({
+      listing: { status: 'discarded', discardReason: 'trop cher' },
+      neverKept: true,
+    })
+    // Jamais gardée, elle ne passe pas directement au suivi.
+    await setStatus(margin?.id, 'to_study').expect(409)
+    const restored = await setStatus(margin?.id, 'to_validate').expect(200)
+    expect(restored.body).toMatchObject({
+      listing: { status: 'to_validate', discardReason: null },
+      neverKept: true,
+    })
+    await decide(margin?.id, 'discard', 'trop cher', chloe).expect(200)
+
+    // « C'est la même » : une fusion d'annonces.
+    await api()
+      .post(`/listings/${dup?.id}/merge`)
+      .set(ctx.auth(richard))
+      .send({ absorbedId: doublonId })
+      .expect(409)
+    const merged = await api()
+      .post(`/listings/${doublonId}/merge`)
+      .set(ctx.auth(richard))
+      .send({ absorbedId: dup?.id })
+      .expect(200)
+    expect(merged.body.listing.listing.id).toBe(doublonId)
+    const doublon = await get(doublonId)
+    expect(doublon.listing.price).toBe(210_000)
+    expect(doublon.listing.dpeClass).toBe('C')
+    expect(doublon.listing.url).toContain('0000009099')
+    expect(
+      doublon.links.map((l: { portal: string; origin: string }) => [
         l.portal,
         l.origin,
       ])
@@ -853,28 +896,12 @@ describe('Exploration par les critères (e2e, lot 16)', () => {
       ['pap', 'exploration'],
     ])
 
-    // « C'en est une autre » : les doublons ne sont plus proposés.
-    const distinct = await api()
-      .post(`/listing-drafts/${confirm?.id}/distinct`)
+    // Deux biens différents : la question ne se repose pas.
+    await api()
+      .post(`/listings/${confirm?.id}/duplicate-distinct`)
       .set(ctx.auth(richard))
+      .send({ otherId: inside?.id })
       .expect(200)
-    expect(distinct.body.distinct).toBe(true)
-
-    // Journal des décisions.
-    const actions = (
-      await ctx.prisma.activityLog.findMany({
-        where: { action: { startsWith: 'draft.' } },
-        orderBy: { createdAt: 'asc' },
-      })
-    ).map(a => a.action)
-    expect(actions).toEqual([
-      'draft.accepted',
-      'draft.dismissed',
-      'draft.restored',
-      'draft.dismissed',
-      'draft.merged',
-      'draft.distinct',
-    ])
 
     // L'exploration suivante reconnaît tout : l'ajoutée et la reconnue sont
     // suivies, l'écartée ne revient pas.
@@ -894,22 +921,22 @@ describe('Exploration par les critères (e2e, lot 16)', () => {
     expect(outcome('r900000002')?.outcome).toBe('known')
     expect(outcome('0000009001')).toMatchObject({ outcome: 'dismissed' })
     expect(outcome('0000009001')?.why).toContain('« trop cher »')
-    // Toujours à valider (même lien) ; l'annonce ajoutée à la même adresse
-    // en fait un doublon probable, sans nouveau brouillon.
+    // Toujours à valider (même lien) ; l'annonce gardée à la même adresse en
+    // fait un doublon probable, sans nouvelle annonce.
     expect(outcome('2800000012')).toMatchObject({
       outcome: 'duplicate_probable',
       alreadyPending: true,
     })
   })
 
-  it('« Ajouter celles dans les critères » : sans les doublons à trancher ; export JSON', async () => {
+  it('« Garder celles dans les critères » : sans les doublons à trancher ; export JSON', async () => {
     await record('run-e2e-0003')
     const batch = await api()
-      .post('/listing-drafts/accept-in-criteria')
+      .post('/decisions/keep-in-criteria')
       .set(ctx.auth(richard))
       .send({})
       .expect(200)
-    expect(batch.body.accepted.map((a: { title: string }) => a.title)).toEqual([
+    expect(batch.body.kept.map((a: { title: string }) => a.title)).toEqual([
       '[Exemple] T3 72 m², balcon sud',
     ])
     expect(batch.body.skipped).toBe(3)
@@ -921,12 +948,18 @@ describe('Exploration par les critères (e2e, lot 16)', () => {
       .expect(200)
     const doc = JSON.parse(exported.text) as {
       version: number
+      listings: Array<{ listing: { status: string } }>
       explorations: Array<{
         summary: string
         lines: Array<{ excerpt: string | null }>
       }>
     }
     expect(doc.version).toBe(1)
+    // Lot 34 : l'export est celui du suivi ; les annonces à valider n'y sont
+    // que dans le compte rendu de l'exploration.
+    expect(doc.listings.some(l => l.listing.status === 'to_validate')).toBe(
+      false
+    )
     expect(doc.explorations).toHaveLength(1)
     expect(doc.explorations[0]?.lines).toHaveLength(9)
     expect(JSON.stringify(doc.explorations)).not.toContain('06 12 34 56 78')

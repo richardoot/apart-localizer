@@ -2,11 +2,6 @@ import { createZodDto } from 'nestjs-zod'
 import {
   InboundEmailResultSchema,
   InboundEmailSchema,
-  ListingDraftAcceptResultSchema,
-  ListingDraftBatchAcceptResultSchema,
-  ListingDraftBatchAcceptSchema,
-  ListingDraftDecisionSchema,
-  ListingDraftMergeSchema,
   ListingDraftQuerySchema,
   ListingDraftSchema,
 } from '@apart/contracts'
@@ -18,19 +13,4 @@ export class InboundEmailResultDto extends createZodDto(
 export class ListingDraftDto extends createZodDto(ListingDraftSchema) {}
 export class ListingDraftQueryDto extends createZodDto(
   ListingDraftQuerySchema
-) {}
-export class ListingDraftDecisionDto extends createZodDto(
-  ListingDraftDecisionSchema
-) {}
-export class ListingDraftMergeDto extends createZodDto(
-  ListingDraftMergeSchema
-) {}
-export class ListingDraftBatchAcceptDto extends createZodDto(
-  ListingDraftBatchAcceptSchema
-) {}
-export class ListingDraftAcceptResultDto extends createZodDto(
-  ListingDraftAcceptResultSchema
-) {}
-export class ListingDraftBatchAcceptResultDto extends createZodDto(
-  ListingDraftBatchAcceptResultSchema
 ) {}

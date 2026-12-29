@@ -27,6 +27,7 @@ import {
   describeDecisionActivity,
   draftDecisionSummary,
   statusChangeSummary,
+  validationStep,
 } from './decision-activity.js'
 import { describeOpinionActivity } from './opinion-activity.js'
 
@@ -304,6 +305,14 @@ function num(record: unknown, key: string): number | null {
     ? (record[key] as number)
     : null
 }
+/** Lot 34 : garder, écarter ou repêcher une annonce à valider, sans décision à plusieurs. */
+const VALIDATION_SUMMARIES = {
+  kept: 'a gardé une annonce à valider',
+  dismissed: 'a écarté une annonce à valider',
+  restored: 'a remis l’annonce « à valider »',
+  other: 'a changé le statut',
+} as const
+
 /** « trouvée par Claude », « reçue par e-mail ». */
 function draftOrigin(after: unknown): string {
   return text(after, 'origin') === 'exploration'
@@ -398,6 +407,16 @@ export function describeActivity(
         )
       )
     }
+    // Lot 34 : trouvée par Claude ou reçue par e-mail, à valider.
+    case 'listing.found':
+      return describe(
+        text(after, 'origin') === 'email'
+          ? 'a reçu cette annonce par e-mail : à valider'
+          : 'a trouvé cette annonce en explorant les portails : à valider',
+        [change('price', null, num(after, 'price'))].filter(
+          c => c.after !== null
+        )
+      )
     case 'listing.updated':
       return describe(
         "a modifié l'annonce",
@@ -411,7 +430,8 @@ export function describeActivity(
       if (reason) changes.push(change('discardReason', null, reason))
       // Lot 21 : une décision appliquée cite son auteur et qui confirme.
       return describe(
-        statusChangeSummary(before, after) ?? 'a changé le statut',
+        statusChangeSummary(before, after) ??
+          VALIDATION_SUMMARIES[validationStep(before, after) ?? 'other'],
         changes
       )
     }
@@ -758,3 +778,16 @@ export function activityActorName(
   if (name) return name
   return ACTIVITY_CHANNEL_LABELS[record.channel]
 }
+
+/**
+ * Lot 34 : les lignes d'une annonce que personne n'a gardée qui restent sur
+ * sa fiche : le journal de l'espace a déjà la ligne de l'exploration ou de
+ * l'alerte, pas trente de plus.
+ */
+export const NEVER_KEPT_QUIET_ACTIONS: readonly string[] = [
+  'listing.found',
+  'listing.enriched',
+  'criteria.matched',
+  'criteria.unmatched',
+  'criteria.fit_changed',
+]

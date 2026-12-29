@@ -61,6 +61,7 @@ describe('MorePage (lot 23)', () => {
       '/criteres',
       '/hypotheses',
       '/claude',
+      '/annonces/doublons',
       '/activite',
       '/espace',
       '/espace/criteres-des-avis',

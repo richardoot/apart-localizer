@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import type { KnownMetrics } from '@apart/domain'
   import { computed, h } from 'vue'
   import { RouterLink } from 'vue-router'
   import type { RouteLocationRaw } from 'vue-router'
@@ -16,6 +17,7 @@
   import {
     fitRank,
     keptLabel,
+    knownMetrics,
     priceRangeText,
     rankValues,
     sellerListLabel,
@@ -45,7 +47,8 @@
   import FitSummary from './FitSummary.vue'
   import CheckFreshnessBadge from './CheckFreshnessBadge.vue'
   import NewBadge from './NewBadge.vue'
-  import PortalChips from './PortalChips.vue'
+  import ListingSources from './ListingSources.vue'
+  import { sourcesOf } from '@/lib/sources'
   import PrecisionBadge from './PrecisionBadge.vue'
   import RentalPill from './RentalPill.vue'
   import StatusBadge from './StatusBadge.vue'
@@ -115,7 +118,12 @@
   const num = (value: number | null | undefined): number =>
     value == null || Number.isNaN(value) ? Number.NEGATIVE_INFINITY : value
 
-  const estimated = (flag: boolean): string => (flag ? '≈ ' : '')
+  /** Les chiffres qui se calculent : un inconnu est NaN, « — » et en bas du tri. */
+  const figures = (row: EvaluatedListing) =>
+    knownMetrics(row.evaluation.metrics)
+
+  const netYieldText = (m: KnownMetrics): string =>
+    `${m.propertyTaxEstimated && Number.isFinite(m.netYield) ? '≈ ' : ''}${formatPercent(m.netYield)}`
 
   /** Un en-tête marqué de sa base de calcul (lot 9) : sur le prix ou tout compris. */
   const withBasis = (label: string, basis: CostBasis) => () =>
@@ -284,12 +292,12 @@
     }),
     // Lot 25 : les trois jugements, étiquetés et dans leur ordre :
     // rentabilité, recherche (l'adéquation du lot 14), location (phase 2).
-    helper.accessor(row => row.evaluation.metrics.score, {
+    helper.accessor(row => num(figures(row).score), {
       id: 'score',
       header: JUDGEMENT_LABELS.profitability,
       cell: ctx =>
         h(VerdictPill, {
-          verdict: ctx.row.original.evaluation.metrics.verdict,
+          verdict: figures(ctx.row.original).verdict,
         }),
       sortFn: 'basic',
     }),
@@ -313,7 +321,7 @@
         h(RentalPill, { verdict: ctx.row.original.evaluation.rental.verdict }),
       sortFn: 'basic',
     }),
-    helper.accessor(row => row.listing.price, {
+    helper.accessor(row => num(figures(row).price), {
       id: 'price',
       header: withBasis('Prix', 'price'),
       cell: ctx => {
@@ -341,7 +349,10 @@
       header: 'Portails',
       cell: ctx =>
         ctx.row.original.links.length
-          ? h(PortalChips, { links: ctx.row.original.links, short: true })
+          ? h(ListingSources, {
+              sources: sourcesOf(ctx.row.original),
+              withAdd: true,
+            })
           : '—',
       sortFn: 'basic',
     }),
@@ -392,11 +403,10 @@
       cell: ctx => formatSurface(ctx.row.original.listing.surface),
       sortFn: 'basic',
     }),
-    helper.accessor(row => num(row.evaluation.metrics.pricePerM2), {
+    helper.accessor(row => num(figures(row).pricePerM2), {
       id: 'pricePerM2',
       header: withBasis('€/m²', 'price'),
-      cell: ctx =>
-        formatEurosPerM2(ctx.row.original.evaluation.metrics.pricePerM2),
+      cell: ctx => formatEurosPerM2(figures(ctx.row.original).pricePerM2),
       sortFn: 'basic',
     }),
     helper.accessor(row => row.listing.dpeClass ?? 'Z', {
@@ -405,13 +415,13 @@
       cell: ctx => h(DpeBadge, { dpe: ctx.row.original.listing.dpeClass }),
       sortFn: 'basic',
     }),
-    helper.accessor(row => row.evaluation.metrics.rent, {
+    helper.accessor(row => num(figures(row).rent), {
       id: 'rent',
       header: 'Loyer HC',
       cell: ctx => formatEurosPerMonth(ctx.getValue()),
       sortFn: 'basic',
     }),
-    helper.accessor(row => row.evaluation.metrics.totalCost, {
+    helper.accessor(row => num(figures(row).totalCost), {
       id: 'totalCost',
       header: withBasis('Coût tout compris', 'all_in'),
       cell: ctx => formatEuros(ctx.getValue()),
@@ -426,27 +436,25 @@
           : formatEuros(ctx.row.original.listing.annualCharges),
       sortFn: 'basic',
     }),
-    helper.accessor(row => row.evaluation.metrics.renovationTotal, {
+    helper.accessor(row => figures(row).renovationTotal, {
       id: 'renovation',
       header: 'Travaux',
       cell: ctx => (ctx.getValue() > 0 ? formatEuros(ctx.getValue()) : '—'),
       sortFn: 'basic',
     }),
-    helper.accessor(row => num(row.evaluation.metrics.grossYield), {
+    helper.accessor(row => num(figures(row).grossYield), {
       id: 'grossYield',
       header: withBasis('Brut', 'all_in'),
-      cell: ctx =>
-        formatPercent(ctx.row.original.evaluation.metrics.grossYield),
+      cell: ctx => formatPercent(figures(ctx.row.original).grossYield),
       sortFn: 'basic',
     }),
-    helper.accessor(row => num(row.evaluation.metrics.netYield), {
+    helper.accessor(row => num(figures(row).netYield), {
       id: 'netYield',
       header: withBasis('Net', 'all_in'),
-      cell: ctx =>
-        `${estimated(ctx.row.original.evaluation.metrics.propertyTaxEstimated)}${formatPercent(ctx.row.original.evaluation.metrics.netYield)}`,
+      cell: ctx => netYieldText(figures(ctx.row.original)),
       sortFn: 'basic',
     }),
-    helper.accessor(row => row.evaluation.metrics.effort, {
+    helper.accessor(row => num(figures(row).effort), {
       id: 'effort',
       header: withBasis('Effort/mois', 'all_in'),
       cell: ctx => formatEurosPerMonth(ctx.getValue()),

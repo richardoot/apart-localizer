@@ -4,7 +4,12 @@ import type {
   ListingMetrics,
   TargetPrice,
 } from '@apart/contracts'
-import { fitReasonsText, marketGap } from '@apart/domain'
+import {
+  fitReasonsText,
+  knownMetrics,
+  marketGap,
+  priceKnown,
+} from '@apart/domain'
 import { formatEuros, formatEurosPerMonth } from './format'
 import type { ListingTab } from './listing-tabs'
 
@@ -43,10 +48,12 @@ export function keyFigures(input: {
   /** La médiane DVF de l'instantané (€/m²), null si inconnue. */
   medianPricePerM2: number | null
 }): KeyFigure[] {
-  const m = input.metrics
+  const m = knownMetrics(input.metrics)
+  const noPrice = !priceKnown(m)
   const gap = marketGap(m.pricePerM2, input.medianPricePerM2)
-  const priceSub =
-    gap === null
+  const priceSub = noPrice
+    ? 'à renseigner'
+    : gap === null
       ? 'ventes du quartier inconnues'
       : Math.round(gap * 100) === 0
         ? 'au prix des ventes du quartier'
@@ -64,7 +71,9 @@ export function keyFigures(input: {
       ? 'non calculable : loyer visé à renseigner'
       : discount !== null && discount > 0
         ? `−${wholePercent(discount)} : « Cible » jusqu’à ce prix`
-        : 'le prix affiché est déjà dans la cible'
+        : discount === null
+          ? '« Cible » jusqu’à ce prix'
+          : 'le prix affiché est déjà dans la cible'
   return [
     {
       key: 'price',
@@ -78,7 +87,7 @@ export function keyFigures(input: {
       key: 'total_cost',
       label: 'Coût tout compris',
       value: formatEuros(m.totalCost),
-      sub: `dont ${costParts.join(', ')}`,
+      sub: noPrice ? 'sans le prix affiché' : `dont ${costParts.join(', ')}`,
       tab: 'budget',
       accent: false,
     },
@@ -86,9 +95,11 @@ export function keyFigures(input: {
       key: 'payment',
       label: 'Mensualité',
       value: formatEurosPerMonth(m.monthlyPayment),
-      sub: a
-        ? `${a.durationYears} ans, apport ${formatEuros(a.downPayment)}`
-        : null,
+      sub: noPrice
+        ? 'sans le prix affiché'
+        : a
+          ? `${a.durationYears} ans, apport ${formatEuros(a.downPayment)}`
+          : null,
       tab: 'budget',
       accent: false,
     },

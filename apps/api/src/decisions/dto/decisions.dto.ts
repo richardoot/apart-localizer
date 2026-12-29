@@ -7,6 +7,8 @@ import {
   DecisionSessionResultSchema,
   DecisionSettingsUpdateSchema,
   DecisionSettleSchema,
+  KeepInCriteriaRequestSchema,
+  KeepInCriteriaResultSchema,
   WorkflowOverviewSchema,
 } from '@apart/contracts'
 
@@ -21,4 +23,10 @@ export class DecisionCardDto extends createZodDto(DecisionCardSchema) {}
 export class WorkflowOverviewDto extends createZodDto(WorkflowOverviewSchema) {}
 export class DecisionSettingsUpdateDto extends createZodDto(
   DecisionSettingsUpdateSchema
+) {}
+export class KeepInCriteriaRequestDto extends createZodDto(
+  KeepInCriteriaRequestSchema
+) {}
+export class KeepInCriteriaResultDto extends createZodDto(
+  KeepInCriteriaResultSchema
 ) {}

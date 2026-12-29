@@ -349,8 +349,8 @@ describe('jeu de démonstration', () => {
     expect(
       dataset.listings.find(l => l.key === 'begles-t3')?.checks.at(-1)?.outcome
     ).toBe('unchanged')
-    // Brouillons : cinq à valider (dont deux doublons), un écarté avec sa
-    // raison, un reconnu (lot 18 : rattaché d'office).
+    // Annonces trouvées : cinq à valider (dont deux doublons), une écartée avec sa
+    // raison, une reconnue (lot 18 : rattaché d'office).
     const drafts = dataset.explorationDrafts
     expect(drafts.filter(d => d.status === 'pending')).toHaveLength(5)
     expect(drafts.filter(d => d.status === 'merged')).toHaveLength(1)
@@ -857,17 +857,17 @@ describe('lot 21 : suivre ses annonces, étape par étape', () => {
     )
     const open = decisions.filter(d => d.state === 'open')
     expect(new Set(open.map(d => d.author))).toEqual(new Set(['demo', 'demo2']))
-    expect(open.some(d => d.draftId !== null)).toBe(true)
+    expect(open.some(d => d.foundId !== null)).toBe(true)
     expect(open.some(d => d.listingKey !== null)).toBe(true)
   })
 
-  it('vise une annonce ou un brouillon, au plus une en cours par cible', () => {
+  it('vise une annonce suivie ou à valider, au plus une en cours par cible', () => {
     for (const d of decisions) {
-      expect((d.listingKey === null) !== (d.draftId === null)).toBe(true)
+      expect((d.listingKey === null) !== (d.foundId === null)).toBe(true)
     }
     const running = decisions
       .filter(d => d.state === 'open' || d.state === 'to_settle')
-      .map(d => d.listingKey ?? d.draftId)
+      .map(d => d.listingKey ?? d.foundId)
     expect(new Set(running).size).toBe(running.length)
   })
 

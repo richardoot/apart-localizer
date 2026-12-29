@@ -17,7 +17,6 @@ import {
   coverPhotoOf,
   ficheNextAction,
   judgementText,
-  judgementsOfDraft,
   judgementsOfListing,
   listingChangesLine,
   listingJudgements,
@@ -106,9 +105,9 @@ function listingAnswer(input: ListingAnswerInput): ListingAnswer {
   }
 }
 
-describe('Lot 25 : les jugements d’une annonce et d’un brouillon', () => {
+describe('Lot 25 : les jugements d’une annonce, suivie ou à valider', () => {
   const evaluation = {
-    metrics: { verdict: 'off_target' as const },
+    metrics: { verdict: 'off_target' as const, price: 180_000, rent: 800 },
     rental: { verdict: 'compatible' as const },
   }
   it('une annonce suivie', () => {
@@ -130,30 +129,21 @@ describe('Lot 25 : les jugements d’une annonce et d’un brouillon', () => {
     ).toEqual(['profitability'])
   })
 
-  it('un brouillon sans loyer visé : rentabilité à confirmer', () => {
-    const draft = {
-      evaluation,
-      fit: { level: 'in' as const, activeCriteria: 2 },
-      listing: { rentalPlan: null },
-    }
-    expect(judgementsOfDraft(draft).map(judgementText)).toEqual([
+  it('sans loyer visé ou sans prix : rentabilité à confirmer, à tout statut', () => {
+    const item = (price: number, rent: number) => ({
+      evaluation: {
+        ...evaluation,
+        metrics: { ...evaluation.metrics, price, rent },
+      },
+      criteriaFit: { level: 'in' as const, activeCriteria: 2 },
+    })
+    expect(judgementsOfListing(item(180_000, 0)).map(judgementText)).toEqual([
       'Rentabilité : À confirmer',
       'Recherche : Dans les critères',
       'Location : Compatible',
     ])
-    expect(
-      judgementsOfDraft({
-        ...draft,
-        listing: { rentalPlan: { targetRent: 800 } },
-      })[0]?.value
-    ).toBe('Hors cible')
-    expect(
-      judgementsOfDraft({
-        evaluation: null,
-        fit: null,
-        listing: { rentalPlan: { targetRent: 800 } },
-      }).map(judgementText)
-    ).toEqual(['Rentabilité : À confirmer'])
+    expect(judgementsOfListing(item(0, 800))[0]?.code).toBe('unknown')
+    expect(judgementsOfListing(item(180_000, 800))[0]?.value).toBe('Hors cible')
   })
 })
 
@@ -571,6 +561,31 @@ describe('Lot 25 : l’action que l’étape demande', () => {
     [action({ status: 'sold_or_withdrawn' }), 'none', ''],
   ] as const)('%#', (input, kind, label) => {
     expect(ficheNextAction(input)).toMatchObject({ kind, label })
+  })
+
+  it('repêcher dit où elle revient : jamais gardée, À valider', () => {
+    const discarded = action({ status: 'discarded' })
+    expect(ficheNextAction(discarded).hint).toBe('Elle revient À étudier')
+    expect(ficheNextAction({ ...discarded, neverKept: true }).hint).toBe(
+      'Elle revient À valider'
+    )
+  })
+
+  it('fusionnée dans une autre fiche : aucune étape, surtout pas « Repêcher »', () => {
+    expect(
+      ficheNextAction({ ...action({ status: 'discarded' }), merged: true })
+    ).toMatchObject({ kind: 'none', label: '' })
+  })
+
+  it('lot 34 : à valider, on garde ou on écarte ; à étudier, on peut aussi visiter', () => {
+    expect(ficheNextAction(action({ status: 'to_validate' }))).toMatchObject({
+      kind: 'triage',
+      hint: 'À garder ou à écarter',
+    })
+    expect(ficheNextAction(action({ status: 'to_study' }))).toMatchObject({
+      kind: 'triage',
+      hint: 'À visiter, à garder ou à écarter',
+    })
   })
 
   it('une proposition en cours passe avant l’étape', () => {

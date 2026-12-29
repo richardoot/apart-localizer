@@ -20,9 +20,13 @@ import {
   otherSellerText,
   sellersCountText,
   similarityPercent,
+  step,
+  shown,
 } from '@apart/domain'
 import type { McpToolContext } from './mcp-tools'
 import { describeCriteriaChanges, describeListing } from './mcp-tools'
+import { writtenListing } from './mcp-compact'
+import { toolConfig } from './mcp-catalog'
 import { answer, dataResult, refusal, writeRefusal } from './tool-results'
 
 /**
@@ -44,7 +48,7 @@ export function describeSellersAndMerges(
   const lines: string[] = []
   if (item.mergedInto) {
     lines.push(
-      `FICHE FUSIONNÉE : doublon de « ${item.mergedInto.title} » [id ${item.mergedInto.id}]. Elle n’est plus suivie : lisez et modifiez plutôt cette autre fiche.`
+      `FICHE FUSIONNÉE : doublon de « ${item.mergedInto.title} » [id ${item.mergedInto.id}]. Elle n’est plus suivie : lis et modifie plutôt cette autre fiche.`
     )
   }
   if (item.sellers.length) {
@@ -103,7 +107,7 @@ export function describeSimilarResult(result: SimilarListingsResult): string {
     `${result.summary} (${result.compared} comparée${result.compared > 1 ? 's' : ''}).`,
     ...result.items.map(describeSimilar),
     result.items.length
-      ? 'Une ressemblance n’est pas une preuve : montrez les deux fiches au membre avant toute fusion (merge_listings).'
+      ? 'Une ressemblance n’est pas une preuve : montre les deux fiches au membre avant toute fusion (merge_listings).'
       : null,
   ]
     .filter(Boolean)
@@ -113,6 +117,7 @@ export function describeSimilarResult(result: SimilarListingsResult): string {
 export function describeMerge(result: ListingMergeResult): string {
   return [
     `${result.summary}.`,
+    result.priceText,
     `« ${result.merge.absorbedTitle} » [id ${result.merge.absorbedId}] est gardée mais cachée des listes ; la fusion s’annule dans l’application (fiche « ${result.merge.keptTitle} », « Fiches fusionnées »).`,
     `Fiche gardée : ${describeListing(result.listing)}`,
     describeSellersAndMerges(result.listing),
@@ -139,14 +144,7 @@ export function registerMergeTools(
 ): void {
   server.registerTool(
     'find_similar_listings',
-    {
-      title: 'Annonces ressemblantes (déjà vue ?)',
-      description:
-        "Les annonces de l'espace qui ressemblent le plus à une annonce enregistrée (`listingId`, exclue des résultats), à un brouillon (`draftId`, lot 31 : list_drafts) ou à des caractéristiques lues sur une page (`commune`, `district`, `price`, `surface`, `rooms`, `floor`, `dpeClass`, `constructionYear`, `address`, `url`, `sellerName`, `reference`), de la plus ressemblante à la moins ressemblante, écartées comprises (une annonce « déjà vue » a souvent été écartée). `q` cherche un texte (titre, commune, quartier, adresse, agence, référence, prix, surface) ; les annonces trouvées restent classées par ressemblance. " +
-        'Chaque annonce porte un niveau (la même annonce, très proche, proche, peu ressemblante), une note de 0 à 1, ce qui concorde et ce qui diffère. Plus large que find_duplicates, qui ne rend que les doublons probables. Les doublons déjà fusionnés ne sont pas proposés. Lecture seule ; une ressemblance n’est jamais une preuve.',
-      inputSchema: McpFindSimilarListingsInputSchema,
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
+    toolConfig('find_similar_listings', McpFindSimilarListingsInputSchema),
     async ({ listingId, draftId, q, limit, ...fields }) =>
       answer(async () => {
         const result = await ctx.similar.find(ctx.member, {
@@ -156,33 +154,20 @@ export function registerMergeTools(
           limit,
           fields,
         })
-        return dataResult(describeSimilarResult(result), result)
+        return dataResult(describeSimilarResult(shown(result)), result)
       })
   )
 
   server.registerTool(
     'merge_listings',
-    {
-      title: 'Fusionner deux fiches du même bien',
-      description:
-        'Deux fiches de l’espace décrivent le même bien (souvent publié par deux agences, ou sur deux portails) : `keepId` reste, `mergeId` (le doublon) y est fusionnée. Ses liens (avec leurs prix et vérifications), ses agences et leurs références, ses visites, offres, avis, tâches et questions aux agences rejoignent la fiche gardée ; ses champs complètent ceux qui étaient vides (un champ déjà rempli n’est jamais écrasé) ; ses notes sont recopiées à la suite ; le prix de la fiche gardée devient le plus bas des liens en ligne (jamais à la place d’un prix saisi à la main). L’agence du doublon devient une autre agence de la fiche, avec sa référence. ' +
-        'Le doublon est écarté et caché des listes ; la fusion s’annule dans l’application (jamais par le connecteur) pendant sept jours, puis le doublon est supprimé définitivement. Pour une fiche que vous venez de créer malgré un doublon probable, laissez plutôt le membre trancher dans l’application (elle lui pose la question). ' +
-        'AVANT d’appeler : lisez les deux fiches (get_listing), montrez-les côte à côte au membre (prix, surface, étage, adresse, agences, références) et attendez qu’il confirme que c’est le même bien ; passez alors `confirmedInChat: true`. Sans cet accord, la fusion est refusée. Gardez la fiche la plus avancée (visites, avis, offres) ; à égalité, la plus ancienne. Garde-fous : `expectedKeepUpdatedAt` et `expectedMergeUpdatedAt` (lus avec get_listing). Refusé (réponse lisible) si une des deux fiches est déjà fusionnée. Portée listings:write.',
-      inputSchema: McpMergeListingsInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
-    },
+    toolConfig('merge_listings', McpMergeListingsInputSchema),
     async input =>
       answer(async () => {
         const denied = writeRefusal(ctx.scopes)
         if (denied) return denied
         if (!input.confirmedInChat) {
           return refusal(
-            'Refusé : une fusion demande l’accord du membre. Montrez-lui les deux fiches (get_listing), attendez qu’il confirme que c’est le même bien, puis rappelez merge_listings avec confirmedInChat: true. Rien n’a été modifié.'
+            'Refusé : une fusion demande l’accord du membre. Montre-lui les deux fiches (get_listing), attends qu’il confirme que c’est le même bien, puis rappelle merge_listings avec confirmedInChat: true. Rien n’a été modifié.'
           )
         }
         const result = await ctx.merges.merge(
@@ -195,32 +180,30 @@ export function registerMergeTools(
           },
           CHANNEL
         )
-        return dataResult(describeMerge(result), result)
+        return dataResult(
+          describeMerge(shown(result)),
+          { ...result, listing: writtenListing(result.listing) },
+          [
+            step('Question suivante, avec le même `skip` si tu en as un.', {
+              tool: 'find_duplicates',
+              arguments: { pending: true },
+              when: 'tu passes en revue les questions « même bien ? »',
+            }),
+          ]
+        )
       })
   )
 
   server.registerTool(
     'add_listing_seller',
-    {
-      title: 'Ajouter une agence (même bien, autre mandat)',
-      description:
-        'Un même bien est parfois vendu par plusieurs agences (mandat simple), chacune avec sa propre référence. Enregistre sur la fiche une AUTRE agence que vous avez lue sur une page, dans le navigateur de l’utilisateur : `sellerType` (agency par défaut, mandatary, private pour une vente directe du propriétaire en parallèle), `sellerName` (agence ou réseau, jamais le nom d’une personne), `reference` (« Réf. EX-2041 »). L’agence principale de la fiche ne change pas ; si la fiche ne savait rien de son vendeur, l’agence devient la sienne. ' +
-        'Ensuite, une annonce lue avec cette agence et cette référence est reconnue comme la même (doublons, rattachement d’office à l’exploration), et add_listing_link accepte son lien. N’appelez cet outil qu’après que le membre a confirmé dans la conversation que c’est le même bien (`confirmedInChat: true`) ; sinon déposez l’annonce dans « À valider » (record_exploration). Refusé (réponse lisible) si l’agence est déjà sur la fiche, ou si cette agence et cette référence sont celles d’une autre annonce de l’espace (c’est le même bien : merge_listings). Garde-fou : `expectedUpdatedAt`. Aucun retrait par le connecteur. Portée listings:write.',
-      inputSchema: McpAddListingSellerInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
-    },
+    toolConfig('add_listing_seller', McpAddListingSellerInputSchema),
     async input =>
       answer(async () => {
         const denied = writeRefusal(ctx.scopes)
         if (denied) return denied
         if (!input.confirmedInChat) {
           return refusal(
-            'Refusé : enregistrer une autre agence revient à dire que c’est le même bien. Demandez au membre de le confirmer, puis rappelez add_listing_seller avec confirmedInChat: true ; au moindre doute, déposez l’annonce dans « À valider » (record_exploration). Rien n’a été modifié.'
+            'Refusé : enregistrer une autre agence revient à dire que c’est le même bien. Demande au membre de le confirmer, puis rappelle add_listing_seller avec confirmedInChat: true ; au moindre doute, dépose l’annonce dans « À valider » (record_exploration). Rien n’a été modifié.'
           )
         }
         const result = await ctx.sellers.add(
@@ -234,7 +217,10 @@ export function registerMergeTools(
           },
           { channel: CHANNEL, origin: 'claude' }
         )
-        return dataResult(describeSellerWrite(result), result)
+        return dataResult(describeSellerWrite(shown(result)), {
+          ...result,
+          listing: writtenListing(result.listing),
+        })
       })
   )
 }

@@ -10,7 +10,7 @@ import { joinFrench } from './exploration.js'
  * Lot 21 (ADR 0031) : les décisions à plusieurs au journal et dans les
  * notifications. Une proposition entre au journal (`decision.proposed`) sans
  * changer de statut ; quand elle s'applique, seule la ligne de changement de
- * statut (ou de brouillon) la raconte, en citant l'auteur et qui confirme.
+ * statut la raconte, en citant l'auteur et qui confirme.
  * Une session de tri ne fait qu'une notification, à la fin. Pur.
  */
 
@@ -188,7 +188,7 @@ export function describeDecisionActivity(
 
 function targetSuffix(after: unknown): string {
   return text(after, 'target') === 'draft' && text(after, 'title')
-    ? ` (brouillon « ${text(after, 'title')} »)`
+    ? ` (« ${text(after, 'title')} », à valider)`
     : ''
 }
 
@@ -210,7 +210,7 @@ export function statusChangeSummary(
 }
 
 /**
- * La phrase d'un brouillon gardé ou écarté par une décision : « a confirmé :
+ * Avant le lot 34 : la phrase d'un brouillon gardé ou écarté par une décision : « a confirmé :
  * À valider vers À étudier, proposé par Richard », ou null.
  */
 export function draftDecisionSummary(
@@ -257,9 +257,7 @@ export function decisionNotificationType(
       // Rien à dire si les autres n'ont jamais été prévenus.
       return field(after, 'notified') === true ? 'decision_resolved' : null
     case 'decision.kept':
-    case 'listing.status_changed':
-    case 'draft.accepted':
-    case 'draft.dismissed': {
+    case 'listing.status_changed': {
       const decision = decisionJournalOf(after)
       if (!decision) return undefined
       if (decision.session || decision.resolution === 'undone') return null
@@ -360,10 +358,7 @@ export function decisionNotificationText(input: {
       }
     default: {
       const decision = decisionJournalOf(after) as DecisionJournal
-      const summary =
-        action === 'listing.status_changed'
-          ? statusChangeSummary(input.before, after)
-          : draftDecisionSummary(action, after)
+      const summary = statusChangeSummary(input.before, after)
       const verb =
         decision.resolution === 'without_waiting'
           ? 'a décidé sans attendre'
@@ -398,7 +393,16 @@ export function decisionRecipients(
   return memberIds.filter(id => id !== actorMemberId)
 }
 
-/** Vrai si cette écriture crée une annonce par une décision (la notification vient de la décision). */
-export function createdByDecision(after: unknown): boolean {
-  return field(after, 'viaDecision') === true
+/**
+ * Lot 34 (ADR 0052) : ce qu'un changement de statut fait d'une annonce à
+ * valider : gardée (elle entre dans le suivi), écartée, ou remise à valider ;
+ * null pour tout autre changement.
+ */
+export function validationStep(
+  before: unknown,
+  after: unknown
+): 'kept' | 'dismissed' | 'restored' | null {
+  if (text(after, 'status') === 'to_validate') return 'restored'
+  if (text(before, 'status') !== 'to_validate') return null
+  return text(after, 'status') === 'discarded' ? 'dismissed' : 'kept'
 }

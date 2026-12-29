@@ -1,6 +1,7 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common'
 import {
   INBOUND_EMAIL_MAX_LISTINGS,
+  ListingCheckInputSchema,
   ListingInputSchema,
   normalizeUrl,
   parseAlertEmail,
@@ -15,6 +16,7 @@ import type {
 } from '@apart/contracts'
 import {
   detectLinkPortal,
+  linkKey,
   referenceMatchOf,
   sameUrlMatchOf,
 } from '@apart/domain'
@@ -22,10 +24,21 @@ import { ActivityService } from '../activity/activity.service'
 import { AiService } from '../ai/ai.service'
 import { DuplicatesService } from '../listings/duplicates.service'
 import { ExtractionService } from '../listings/extraction.service'
+import {
+  FoundListingsService,
+  traceData,
+} from '../listings/found-listings.service'
+import type { FoundListing } from '../listings/found-listings.service'
+import { LegacyDraftsService } from '../listings/legacy-drafts.service'
+import { ListingChecksService } from '../listings/listing-checks.service'
 import { ListingLinksService } from '../listings/listing-links.service'
+import { ListingsService } from '../listings/listings.service'
+import type { Member } from '../generated/prisma'
 import { PrismaService } from '../prisma/prisma.service'
 import { mergedLinksOf } from './draft-merged-links'
-import type { Prisma } from '../generated/prisma'
+
+/** Une alerte porte au plus quelques dizaines d'annonces. */
+const RECEIVE_TX_OPTIONS = { maxWait: 10_000, timeout: 25_000 } as const
 
 interface DraftCandidate {
   input: ListingInput
@@ -71,9 +84,9 @@ export function parserDraft(
 
 /**
  * Les alertes e-mail transférées (besoin C9) : les annonces repérées dans
- * l'e-mail deviennent des brouillons « à valider », lues par l'IA si elle
+ * l'e-mail deviennent des annonces « à valider » (lot 34), lues par l'IA si elle
  * est configurée (modèle économique, une extraction par annonce), sinon par
- * l'analyseur simple ; doublons signalés ; un brouillon par lien (une alerte
+ * l'analyseur simple ; doublons signalés ; une annonce par lien (une alerte
  * reçue deux fois n'en crée pas deux) ; les membres sont prévenus. Rien
  * n'est téléchargé : seul le contenu de l'e-mail est lu.
  */
@@ -87,7 +100,11 @@ export class InboundEmailService {
     private readonly ai: AiService,
     private readonly extraction: ExtractionService,
     private readonly duplicates: DuplicatesService,
-    private readonly links: ListingLinksService
+    private readonly links: ListingLinksService,
+    private readonly found: FoundListingsService,
+    private readonly legacy: LegacyDraftsService,
+    private readonly listings: ListingsService,
+    private readonly checks: ListingChecksService
   ) {}
 
   async receive(
@@ -100,23 +117,55 @@ export class InboundEmailService {
     })
     if (!workspace) throw new NotFoundException('Espace introuvable')
     const candidates = parseAlertEmail(email, INBOUND_EMAIL_MAX_LISTINGS)
-    const pending = await this.prisma.listingDraft.findMany({
-      // Lot 18 : un lien déjà rattaché (brouillon reconnu) ne revient pas.
-      where: {
-        workspaceId,
-        status: { in: ['pending', 'merged'] },
-        url: { not: null },
-      },
-      select: { url: true, mergedLinks: true },
-    })
-    // Lot 31 : les liens des brouillons absorbés comptent pour le gardé.
+    // Un lien reconnu (rattaché d'office, absorbé par une fusion, retiré
+    // d'une fiche) ne revient pas.
+    await this.legacy.ensure(workspaceId, { complete: true })
+    const keys = candidates.flatMap(c => linkKey(c.url) ?? [])
+    const [links, traces] = await Promise.all([
+      this.prisma.listingLink.findMany({
+        where: { workspaceId, normalizedUrl: { in: keys } },
+        select: {
+          id: true,
+          normalizedUrl: true,
+          listing: { select: { id: true, status: true } },
+        },
+      }),
+      this.prisma.listingDraft.findMany({
+        where: {
+          workspaceId,
+          OR: [{ status: 'merged' }, { listing: { neverKept: true } }],
+        },
+        select: { url: true, mergedLinks: true },
+      }),
+    ])
+    const byKey = new Map(links.map(link => [link.normalizedUrl, link]))
     const known = new Set(
-      pending.flatMap(d => [
+      traces.flatMap(d => [
         normalizeUrl(d.url),
         ...mergedLinksOf(d).map(link => normalizeUrl(link.url)),
       ])
     )
-    const fresh = candidates.filter(c => !known.has(normalizeUrl(c.url)))
+    const fresh: AlertCandidate[] = []
+    for (const candidate of candidates) {
+      const link = byKey.get(linkKey(candidate.url) ?? '')
+      if (link) {
+        // Lot 34 : l'alerte d'une annonce suivie (souvent une baisse) relève
+        // son prix ; une annonce à valider ou écartée ne bouge pas.
+        if (
+          link.listing.status !== 'to_validate' &&
+          link.listing.status !== 'discarded'
+        ) {
+          await this.checkTracked(
+            workspaceId,
+            link.listing.id,
+            link.id,
+            candidate
+          )
+        }
+      } else if (!known.has(normalizeUrl(candidate.url))) {
+        fresh.push(candidate)
+      }
+    }
     const extractedBy: DraftExtractor = this.ai.enabled ? 'ai' : 'parser'
     const drafts: DraftCandidate[] = []
     for (const candidate of fresh) {
@@ -137,6 +186,26 @@ export class InboundEmailService {
             )
           )
     const now = new Date()
+    const foundOf = (draft: DraftCandidate): FoundListing => ({
+      input: draft.input,
+      placement: null,
+      duplicates: draft.duplicates,
+      warnings: draft.warnings,
+      url: draft.url,
+      origin: 'email',
+      extractedBy: draft.extractedBy,
+      receivedAt,
+      emailSubject: email.subject.slice(0, 300) || null,
+      emailFrom: email.from?.slice(0, 320) ?? null,
+    })
+    const system = { workspaceId, id: null }
+    const prepared = await Promise.all(
+      drafts.map(async draft => ({
+        draft,
+        target: attachTo(draft),
+        found: await this.found.prepare(foundOf(draft)),
+      }))
+    )
     const { ids, attached } = await this.prisma.$transaction(async tx => {
       const created: string[] = []
       const attached: {
@@ -144,36 +213,27 @@ export class InboundEmailService {
         listingId: string
         draft: DraftCandidate
       }[] = []
-      for (const draft of drafts) {
-        const target = attachTo(draft)
-        const row = await tx.listingDraft.create({
+      for (const { draft, target, found } of prepared) {
+        if (!target) {
+          const row = await this.found.create(tx, system, found, {
+            channel: 'system',
+          })
+          created.push(row.id)
+          continue
+        }
+        const trace = await tx.listingDraft.create({
           data: {
+            ...traceData(found),
             workspaceId,
-            origin: 'email',
-            extractedBy: draft.extractedBy,
-            input: draft.input as unknown as Prisma.InputJsonValue,
-            duplicates: draft.duplicates as unknown as Prisma.InputJsonValue,
             warnings: draft.warnings,
-            url: draft.url,
-            emailSubject: email.subject.slice(0, 300) || null,
-            emailFrom: email.from?.slice(0, 320) ?? null,
-            receivedAt,
-            ...(target
-              ? {
-                  status: 'merged' as const,
-                  listingId: target.listingId,
-                  attachedAt: now,
-                  decidedAt: now,
-                }
-              : {}),
+            status: 'merged',
+            listingId: target.listingId,
+            attachedAt: now,
+            decidedAt: now,
           },
           select: { id: true },
         })
-        if (target) {
-          attached.push({ draftId: row.id, listingId: target.listingId, draft })
-        } else {
-          created.push(row.id)
-        }
+        attached.push({ draftId: trace.id, listingId: target.listingId, draft })
       }
       await this.activity.record(
         {
@@ -193,9 +253,9 @@ export class InboundEmailService {
         tx
       )
       return { ids: created, attached }
-    })
+    }, RECEIVE_TX_OPTIONS)
     // Chaque rattachement dans sa transaction (lien, vérification, journal) ;
-    // refusé (vendeur qui contredit, lien pris), le brouillon reste à valider.
+    // refusé (vendeur qui contredit, lien pris), l'annonce reste à valider.
     let attachedCount = 0
     for (const a of attached) {
       const input = a.draft.input
@@ -235,20 +295,25 @@ export class InboundEmailService {
         attachedCount += 1
       } catch (error) {
         this.logger.warn(
-          `Rattachement d'une alerte refusé, brouillon à valider : ${error instanceof Error ? error.message : 'inconnu'}`
+          `Rattachement d'une alerte refusé, annonce à valider : ${error instanceof Error ? error.message : 'inconnu'}`
         )
-        await this.prisma.listingDraft.update({
-          where: { id: a.draftId },
-          data: {
-            status: 'pending',
-            listingId: null,
-            attachedAt: null,
-            decidedAt: null,
-          },
+        const found = await this.found.prepare(foundOf(a.draft))
+        await this.prisma.$transaction(async tx => {
+          await tx.listingDraft.update({
+            where: { id: a.draftId },
+            data: { attachedAt: null, decidedAt: null },
+          })
+          await this.found.create(
+            tx,
+            system,
+            { ...found, id: a.draftId },
+            { channel: 'system', existingTrace: true }
+          )
         })
         ids.push(a.draftId)
       }
     }
+    await this.found.complete(system, ids, 'system')
     return {
       candidates: candidates.length,
       created: ids.length,
@@ -256,6 +321,38 @@ export class InboundEmailService {
       draftIds: ids,
       extractedBy,
       attached: attachedCount,
+    }
+  }
+
+  /** Le prix lu dans l'alerte d'une annonce déjà suivie : une vérification de son lien. */
+  private async checkTracked(
+    workspaceId: string,
+    listingId: string,
+    linkId: string,
+    candidate: AlertCandidate
+  ): Promise<void> {
+    if (candidate.price === null) return
+    // Le système n'a pas d'identifiant de membre.
+    const system = { workspaceId, id: null } as unknown as Member
+    try {
+      const { listing } = await this.listings.get(system, listingId)
+      await this.checks.apply(
+        system,
+        listingId,
+        ListingCheckInputSchema.parse({
+          observed: { price: candidate.price, online: true },
+          evidence: 'Vue dans une alerte e-mail',
+          linkId,
+          checkedUrl: candidate.url,
+          expectedUpdatedAt: listing.updatedAt,
+        }),
+        'system',
+        { holdContradictions: true }
+      )
+    } catch (error) {
+      this.logger.warn(
+        `Alerte d'une annonce suivie non relevée : ${error instanceof Error ? error.message : 'inconnu'}`
+      )
     }
   }
 

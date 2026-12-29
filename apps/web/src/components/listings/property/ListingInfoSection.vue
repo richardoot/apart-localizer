@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import { safeHref } from '@/lib/safe-href'
   import { computed } from 'vue'
   import { ListingSourceSchema } from '@apart/contracts'
   import type { Listing, ListingSource } from '@apart/contracts'
@@ -83,7 +84,7 @@
       <ReadItem label="Lien principal" source="url" :changed-keys="['url']">
         <a
           v-if="listing.url"
-          :href="listing.url"
+          :href="safeHref(listing.url)"
           target="_blank"
           rel="noopener noreferrer"
           class="font-normal text-accent underline underline-offset-2"

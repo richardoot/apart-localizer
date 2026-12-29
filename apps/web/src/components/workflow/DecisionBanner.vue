@@ -36,11 +36,7 @@
   )
   const asking = ref(false)
   const counter = computed(() =>
-    counterChoice(
-      props.decision.target,
-      props.decision.choice,
-      props.decision.fromStatus
-    )
+    counterChoice(props.decision.choice, props.decision.fromStatus)
   )
 
   function refuse(): void {
@@ -59,7 +55,7 @@
 
 <template>
   <section
-    class="mb-4 grid gap-2 rounded-2xl px-4 py-3"
+    class="grid gap-2 rounded-2xl px-4 py-3"
     :class="
       decision.state === 'to_settle'
         ? 'bg-ai-soft text-ai'

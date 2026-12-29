@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import { safeHref } from '@/lib/safe-href'
   import { computed } from 'vue'
   import type { ComplianceCategory, ComplianceItem } from '@apart/contracts'
   import { useCompliance } from '@/composables/useStudy'
@@ -62,9 +63,9 @@
         class="grid gap-1"
         :aria-label="COMPLIANCE_CATEGORY_LABELS[category]"
       >
-        <h4 class="text-xs font-medium text-muted">
+        <h3 class="text-xs font-medium text-muted">
           {{ COMPLIANCE_CATEGORY_LABELS[category] }}
-        </h4>
+        </h3>
         <ul class="grid gap-1">
           <li
             v-for="item in items"
@@ -89,7 +90,7 @@
                   ·
                   <a
                     v-if="item.source.url"
-                    :href="item.source.url"
+                    :href="safeHref(item.source.url)"
                     target="_blank"
                     rel="noopener noreferrer"
                     class="underline"
@@ -109,7 +110,7 @@
           {{ formatDate(report.georisques.fetchedAt) }}
           <a
             v-if="report.georisques.reportUrl"
-            :href="report.georisques.reportUrl"
+            :href="safeHref(report.georisques.reportUrl)"
             target="_blank"
             rel="noopener noreferrer"
             class="underline"

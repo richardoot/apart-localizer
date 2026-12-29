@@ -20,6 +20,7 @@
     PointRadius,
   } from '@apart/contracts'
   import {
+    knownMetrics,
     locationApproximation,
     orderLinks,
     precisionBadge,
@@ -386,7 +387,7 @@
   function popupHtml(item: EvaluatedListing): string {
     const esc = (s: string): string =>
       s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
-    const m = item.evaluation.metrics
+    const m = knownMetrics(item.evaluation.metrics)
     const distance =
       item.distanceMeters !== null
         ? ` · à ${locationApproximation(item.listing.location).approximate ? '≈ ' : ''}${formatDistance(item.distanceMeters)}`
@@ -405,7 +406,7 @@
       : ''
     return (
       `<strong>${esc(item.listing.title)}</strong><br>` +
-      `${esc(formatEuros(item.listing.price))} · brut ${esc(formatPercent(m.grossYield))} · ${esc(VERDICT_LABELS[m.verdict])}<br>` +
+      `${esc(formatEuros(m.price))} · brut ${esc(formatPercent(m.grossYield))} · ${esc(m.verdict ? VERDICT_LABELS[m.verdict] : 'rentabilité à confirmer')}<br>` +
       `<span style="opacity:.7">${esc(LISTING_STATUS_LABELS[item.listing.status])}${esc(distance)}</span><br>` +
       `<span data-precision="${esc(badge.tone)}" style="opacity:.7">Repère : ${esc(badge.label)}</span><br>` +
       where +

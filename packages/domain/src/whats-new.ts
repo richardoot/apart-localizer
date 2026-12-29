@@ -15,6 +15,7 @@ import {
   formatActivityValue,
 } from './activity.js'
 import type { MemberNames } from './activity.js'
+import { validationStep } from './decision-activity.js'
 
 /**
  * « Ce qui a changé depuis ma dernière visite » (besoin K4). Un événement
@@ -88,7 +89,10 @@ export function whatsNewKindOf(
         : null
     }
     case 'listing.status_changed':
-      return 'status_change'
+      // Lot 34 : une annonce à valider qu'on garde entre dans le suivi.
+      return validationStep(event.before, event.after) === 'kept'
+        ? 'new_listing'
+        : 'status_change'
     case 'listing.checked': {
       // Lot 15 : seule une vérification qui a trouvé quelque chose compte ;
       // un prix changé est un changement de prix.
@@ -193,7 +197,7 @@ function itemOf(
       to = formatActivityValue('price', facts(after)?.price, names)
     }
   } else if (kind === 'new_listing') {
-    summary = `Ajoutée par ${who}`
+    summary = `${event.action === 'listing.created' ? 'Ajoutée' : 'Gardée'} par ${who}`
   } else if (kind === 'price_change') {
     from = formatActivityValue('price', before?.price, names)
     to = formatActivityValue('price', after?.price, names)

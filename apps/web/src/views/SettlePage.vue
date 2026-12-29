@@ -5,8 +5,12 @@
     DecisionChoice,
     DecisionResult,
   } from '@apart/contracts'
-  import { VERDICT_LABELS } from '@apart/contracts'
-  import { choiceLabel, decisionSides } from '@apart/domain'
+  import {
+    choiceLabel,
+    decisionSides,
+    knownVerdict,
+    verdictLabel,
+  } from '@apart/domain'
   import {
     useDecisionActions,
     useDecisionCards,
@@ -19,7 +23,6 @@
   import UiCard from '@/components/ui/UiCard.vue'
   import { formatEuros, formatSurface } from '@/lib/format'
   import { LISTING_STATUS_LABELS } from '@/lib/labels'
-  import { draftFitText } from '@/lib/workflow'
 
   /**
    * Lot 21 (ADR 0031) : « À trancher ensemble » (`/annonces/a-trancher`). Les
@@ -60,17 +63,9 @@
       const l = card.listing.listing
       return [
         stage,
-        formatEuros(l.price),
+        l.price ? formatEuros(l.price) : 'prix ?',
         formatSurface(l.surface),
-        `Verdict : ${VERDICT_LABELS[card.listing.evaluation.metrics.verdict]}`,
-      ]
-    }
-    if (card.draft) {
-      return [
-        stage,
-        card.draft.listing.price ? formatEuros(card.draft.listing.price) : '—',
-        formatSurface(card.draft.listing.surface),
-        draftFitText(card.draft),
+        `Rentabilité : ${verdictLabel(knownVerdict(card.listing.evaluation.metrics))}`,
       ]
     }
     return [stage]
@@ -94,7 +89,7 @@
         id,
         input: { choice },
       })
-      const label = choiceLabel(card.proposal.target, choice)
+      const label = choiceLabel(choice, card.proposal.fromStatus)
       const text =
         result.outcome === 'stale'
           ? result.message
@@ -144,10 +139,7 @@
   function canReopen(card: DecisionCard): boolean {
     const outcome = outcomes.value[card.proposal.id]
     if (!outcome) return false
-    return (
-      outcome.result === null ||
-      (outcome.result.outcome === 'applied' && !outcome.result.createdListing)
-    )
+    return outcome.result === null || outcome.result.outcome === 'applied'
   }
 
   const whoLabel = (memberId: string | null, who: string): string =>
@@ -260,7 +252,7 @@
               :data-settle-choice="choice"
               @click="settle(card, choice)"
             >
-              {{ choiceLabel(card.proposal.target, choice) }}
+              {{ choiceLabel(choice, card.proposal.fromStatus) }}
             </UiButton>
             <UiButton
               class="min-h-12!"

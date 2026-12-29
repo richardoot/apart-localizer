@@ -147,6 +147,8 @@ describe('verdict', () => {
     expect(score('target', 0.06)).toBe(2060)
     expect(score('to_dig', 0.05)).toBe(1050)
     expect(score('off_target', 0.04)).toBe(40)
+    // Prix pas encore lu : pas de rendement, un score lisible quand même.
+    expect(score('off_target', Number.NaN)).toBe(0)
   })
 })
 
@@ -239,13 +241,16 @@ describe('crédit', () => {
 })
 
 describe('prix cible, cas limites', () => {
-  it("sans loyer : ni brut ni repère 220 ; l'effort reste calculable (un bien assez bon marché se porte seul)", () => {
+  it("sans loyer : le critère d'effort a un prix maximal, mais aucun prix cible", () => {
     const f = financials({ targetRent: 0 })
     expect(maxPriceForGrossYield(f, A)).toBeNull()
     expect(maxPriceForRule220(f, A)).toBeNull()
     const t = targetPrice(f, A)
-    expect(t.bindingCriterion).toBe('effort')
-    expect(t.targetPrice).toBeGreaterThan(0)
+    expect(
+      t.criteria.find(c => c.criterion === 'effort')?.maxPrice
+    ).toBeGreaterThan(0)
+    expect(t.bindingCriterion).toBeNull()
+    expect(t.targetPrice).toBeNull()
     const onlyYield = targetPrice(f, { ...A, targetCriteria: ['gross_yield'] })
     expect(onlyYield.targetPrice).toBeNull()
     expect(onlyYield.discount).toBeNull()

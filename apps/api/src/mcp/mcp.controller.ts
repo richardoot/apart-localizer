@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common'
 import { ApiExcludeController } from '@nestjs/swagger'
 import type { Request, Response } from 'express'
-import { connectorReadingInstructions } from '@apart/domain'
+import { connectorInstructions } from '@apart/domain'
 import { mcpSdk } from './mcp-sdk'
 import { DuplicatesService } from '../listings/duplicates.service'
 import { ExtractionService } from '../listings/extraction.service'
@@ -30,6 +30,8 @@ import { VisitsService } from '../visits/visits.service'
 import { WhatsNewService } from '../whats-new/whats-new.service'
 import { ListingChecksService } from '../listings/listing-checks.service'
 import { ListingLinksService } from '../listings/listing-links.service'
+import { ListingLookupService } from '../listings/listing-lookup.service'
+import { UpdateWorklistService } from '../listings/update-worklist.service'
 import { registerLinkTools } from './mcp-links'
 import { registerMergeTools } from './mcp-merge'
 import { ListingMergeService } from '../listings/listing-merge.service'
@@ -89,7 +91,9 @@ export class McpController {
     private readonly similar: SimilarListingsService,
     private readonly sellers: ListingSellersService,
     private readonly merges: ListingMergeService,
-    private readonly drafts: DraftsService
+    private readonly drafts: DraftsService,
+    private readonly worklist: UpdateWorklistService,
+    private readonly lookup: ListingLookupService
   ) {}
 
   @Post()
@@ -115,8 +119,9 @@ export class McpController {
   ): Promise<void> {
     const { McpServer, StreamableHTTPServerTransport } = mcpSdk()
     const server = new McpServer(MCP_SERVER_INFO, {
-      // Lot 32 (ADR 0047) : ce que Claude relève sur une page d'annonce.
-      instructions: connectorReadingInstructions(),
+      // Lots 32 et 38 (ADR 0047, 0056) : par où commencer, les règles, ce que
+      // Claude relève sur une page d'annonce.
+      instructions: connectorInstructions(),
     })
     const context = {
       member: req.member,
@@ -147,9 +152,11 @@ export class McpController {
       sellers: this.sellers,
       merges: this.merges,
       drafts: this.drafts,
+      worklist: this.worklist,
+      lookup: this.lookup,
     }
     registerTools(server, context)
-    // Lot 15 : vérification des annonces sur le portail.
+    // Lots 15 et 38 : mise à jour des annonces, « voici une adresse ».
     registerCheckTools(server, context)
     // Lot 16 : exploration des portails par les critères.
     registerExplorationTools(server, context)
@@ -159,7 +166,7 @@ export class McpController {
     registerLinkTools(server, context)
     // Lot 27 : annonces ressemblantes, fusion des doublons, autres agences.
     registerMergeTools(server, context)
-    // Lot 31 : les brouillons.
+    // Lot 31 : les annonces à valider, sous leurs anciens noms.
     registerDraftTools(server, context)
     registerPrompts(server)
     registerCheckPrompts(server)

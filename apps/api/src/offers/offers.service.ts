@@ -18,6 +18,7 @@ import { ActivityService } from '../activity/activity.service'
 import { toOfferDto } from '../listings/listing.mapper'
 import { Prisma } from '../generated/prisma'
 import type { Member } from '../generated/prisma'
+import { assertListingOpen } from '../listings/merged-guard'
 
 /** Statuts d'avant toute offre : une offre enregistrée propose « offre faite ». */
 const BEFORE_OFFER: readonly ListingStatus[] = [
@@ -26,7 +27,12 @@ const BEFORE_OFFER: readonly ListingStatus[] = [
   'visited',
 ]
 /** Statuts terminaux : aucun statut proposé. */
-const CLOSED: readonly ListingStatus[] = ['discarded', 'sold_or_withdrawn']
+const CLOSED: readonly ListingStatus[] = [
+  // Lot 34 : à valider, elle se garde ou s'écarte d'abord.
+  'to_validate',
+  'discarded',
+  'sold_or_withdrawn',
+]
 
 /**
  * Le statut que l'annonce devrait prendre après cette offre et cette réponse,
@@ -73,7 +79,13 @@ export class OffersService {
     input: OfferInput,
     channel: ActivityChannel = 'web'
   ): Promise<OfferWriteResult> {
+    await assertListingOpen(this.prisma, member, listingId)
     const listing = await this.ensureListing(member, listingId)
+    if (listing.status === 'to_validate') {
+      throw new ConflictException(
+        'Cette annonce est « À valider » : garde-la d’abord, puis enregistre l’offre. Rien n’a été modifié.'
+      )
+    }
     if (input.response === 'counter_offer' && input.counterAmount === null) {
       throw new BadRequestException(
         'Une contre-proposition demande son montant (counterAmount)'
@@ -133,6 +145,7 @@ export class OffersService {
     update: OfferUpdate,
     channel: ActivityChannel = 'web'
   ): Promise<OfferWriteResult> {
+    await assertListingOpen(this.prisma, member, listingId)
     const listing = await this.ensureListing(member, listingId)
     const existing = await this.prisma.offer.findFirst({
       where: { id: offerId, listingId },

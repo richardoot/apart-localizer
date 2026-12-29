@@ -7,7 +7,7 @@ fiscalité estimée, projection jusqu'à la revente avec TRI, loyer de marché p
 checklist réglementaire datée avec les risques Géorisques ; et le confort du quotidien à deux :
 visites avec photos privées, journal d'activité, « ce qui a changé depuis ma dernière visite »,
 notifications (cloche, web push, e-mail en option), partage d'une annonce depuis le téléphone,
-alertes e-mail transférées en brouillons à valider, export CSV et JSON ; et l'ouverture de
+alertes e-mail transférées en annonces à valider, export CSV et JSON ; et l'ouverture de
 l'espace à d'autres personnes, invitées par e-mail, avec rôles et retrait. Les lots 0 à 6 de la
 feuille de route sont livrés, le lot 7 rend l'environnement local démarrable en une commande, le
 lot 8 ajoute les invitations et le lot 9 rend la fiche lisible : deux bases de calcul (« sur le

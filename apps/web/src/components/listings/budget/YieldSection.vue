@@ -9,7 +9,10 @@
   import {
     applyScenario,
     compute,
+    knownMetrics,
     profitabilityChecks,
+    priceKnown,
+    profitabilityKnown,
     projection,
   } from '@apart/domain'
   import type { StudyInput } from '@apart/domain'
@@ -85,7 +88,10 @@
   })
   const checks = computed(() =>
     metrics.value && applied.value
-      ? profitabilityChecks(metrics.value, applied.value.assumptions)
+      ? profitabilityChecks(
+          knownMetrics(metrics.value),
+          applied.value.assumptions
+        )
       : null
   )
   const report = computed(() =>
@@ -100,6 +106,8 @@
   const irr = computed(() => {
     const summary = report.value?.summary
     if (!summary) return null
+    // Sans prix ou sans loyer, un TRI ne voudrait rien dire.
+    if (metrics.value && !profitabilityKnown(metrics.value)) return null
     return summary.irrAfterTax !== null
       ? { value: summary.irrAfterTax, afterTax: true }
       : { value: summary.irrBeforeTax, afterTax: false }
@@ -123,7 +131,11 @@
           }.`
         : 'Base : les hypothèses de l’espace.',
     ]
-    if (report.value) {
+    if (
+      report.value &&
+      applied.value &&
+      priceKnown(applied.value.input.financials)
+    ) {
       parts.push(
         `Revente estimée ${formatEuros(report.value.sale.salePrice)} le ${formatDate(report.value.sale.date)}.`
       )

@@ -22,14 +22,15 @@ export interface DemoDecisionResponse {
 export interface DemoDecision {
   id: string
   listingKey: string | null
-  draftId: string | null
+  /** Lot 34 : une annonce à valider, visée par son identifiant. */
+  foundId: string | null
   author: Handle
   choice: DecisionChoice
   reason: string | null
   state: 'open' | 'to_settle' | 'applied' | 'withdrawn'
   resolution: 'agreed' | 'without_waiting' | null
   appliedChoice: DecisionChoice | null
-  fromStatus: ListingStatus | null
+  fromStatus: ListingStatus
   createdAt: string
   closedAt: string | null
   closedBy: Handle | null
@@ -40,13 +41,15 @@ export interface DemoDecisionSeed {
   at: (daysAgo: number, hour: number, minute?: number) => string
   names: Record<Handle, string>
   listing: (key: string) => { id: string; title: string; status: ListingStatus }
-  draft: (title: string) => { id: string; title: string }
+  /** Lot 34 : une annonce « À valider », retrouvée par son titre. */
+  found: (title: string) => { id: string; title: string }
   log: (entry: {
     at: string
     actor: Handle | null
     channel: 'web' | 'mcp' | 'system'
     action: string
     listingKey: string | null
+    foundId?: string | null
     before?: Record<string, unknown> | null
     after?: Record<string, unknown> | null
   }) => void
@@ -55,13 +58,13 @@ export interface DemoDecisionSeed {
 }
 
 export function buildDemoDecisions(seed: DemoDecisionSeed): DemoDecision[] {
-  const { at, names, listing, draft, log, markStatusLine } = seed
+  const { at, names, listing, found, log, markStatusLine } = seed
   const decisions: DemoDecision[] = []
 
   function propose(input: {
     key: string
     listingKey?: string
-    draftTitle?: string
+    foundTitle?: string
     author: Handle
     choice: DecisionChoice
     reason?: string
@@ -76,23 +79,23 @@ export function buildDemoDecisions(seed: DemoDecisionSeed): DemoDecision[] {
   }): DemoDecision {
     const target = input.listingKey
       ? listing(input.listingKey)
-      : draft(input.draftTitle as string)
-    const kind = input.listingKey ? 'listing' : 'draft'
-    const label = choiceLabel(kind, input.choice)
+      : found(input.foundTitle as string)
+    const fromStatus: ListingStatus = input.listingKey
+      ? (input.fromStatus ?? listing(input.listingKey).status)
+      : 'to_validate'
+    const label = choiceLabel(input.choice, fromStatus)
     const createdAt = at(input.days, 18, 30)
     const decision: DemoDecision = {
       id: demoId(`decision:${input.key}`),
       listingKey: input.listingKey ?? null,
-      draftId: input.listingKey ? null : target.id,
+      foundId: input.listingKey ? null : target.id,
       author: input.author,
       choice: input.choice,
       reason: input.reason ?? null,
       state: input.state ?? 'open',
       resolution: input.resolution ?? null,
       appliedChoice: input.appliedChoice ?? null,
-      fromStatus: input.listingKey
-        ? (input.fromStatus ?? listing(input.listingKey).status)
-        : null,
+      fromStatus,
       createdAt,
       closedAt: input.closedAt ?? null,
       closedBy: input.closedBy ?? null,
@@ -105,9 +108,10 @@ export function buildDemoDecisions(seed: DemoDecisionSeed): DemoDecision[] {
       channel: 'web',
       action: 'decision.proposed',
       listingKey: input.listingKey ?? null,
+      foundId: decision.foundId,
       after: {
         proposalId: decision.id,
-        target: kind,
+        target: 'listing',
         title: target.title,
         choice: input.choice,
         choiceLabel: label,
@@ -122,7 +126,7 @@ export function buildDemoDecisions(seed: DemoDecisionSeed): DemoDecision[] {
   // À valider.
   propose({
     key: 'waiting-draft',
-    draftTitle: '[Exemple] T3 68 m², balcon sud',
+    foundTitle: '[Exemple] T3 68 m², balcon sud',
     author: 'demo',
     choice: 'keep',
     reason: 'Le balcon plein sud vaut le détour.',
@@ -130,14 +134,14 @@ export function buildDemoDecisions(seed: DemoDecisionSeed): DemoDecision[] {
   })
   propose({
     key: 'confirm-draft',
-    draftTitle: '[Exemple] T3 63 m², proche tram',
+    foundTitle: '[Exemple] T3 63 m², proche tram',
     author: 'demo2',
     choice: 'keep',
     days: 1,
   })
-  const clashDraft = propose({
+  const clash = propose({
     key: 'settle-draft',
-    draftTitle: '[Exemple] T3, surface non indiquée',
+    foundTitle: '[Exemple] T3, surface non indiquée',
     author: 'demo',
     choice: 'keep',
     reason: 'À creuser, le prix est bas pour le quartier.',
@@ -159,8 +163,9 @@ export function buildDemoDecisions(seed: DemoDecisionSeed): DemoDecision[] {
     channel: 'web',
     action: 'decision.disagreed',
     listingKey: null,
+    foundId: clash.foundId,
     after: {
-      proposalId: clashDraft.id,
+      proposalId: clash.id,
       choice: 'discard',
       choiceLabel: 'Écarter',
       proposedLabel: 'À étudier',

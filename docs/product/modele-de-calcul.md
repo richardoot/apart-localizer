@@ -250,6 +250,13 @@ critereLiant = le critère qui donne ce minimum
 decote      = (P − prixCible) / P
 ```
 
+Sans loyer retenu, pas de prix cible : l'effort et le marché donneraient un prix, le même pour toutes
+les annonces, qui ne dirait rien de celle-ci. Plus largement, `compute` rend toujours des nombres,
+et c'est `knownMetrics` (`domain/known-figures.ts`) qui dit lesquels se lisent, à tout statut : sans
+prix, ni frais, ni coût, ni mensualité ; sans prix ou sans loyer, ni rendement, ni effort, ni verdict.
+L'interface écrit « — » ou « À confirmer » ; les filtres les excluent, les tris les mettent en fin
+de liste, les rangs et les étoiles les ignorent.
+
 Classement de la décote, seuils paramétrables : `≤ 0` dans la cible au prix affiché ;
 `≤ 5 %` négociable ; `≤ 10 %` tendu ; au-delà hors de portée.
 

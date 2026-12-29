@@ -13,6 +13,7 @@
     linkPriceGap,
     linkStateText,
     linkSubLabel,
+    listingSources,
     orderLinks,
     priceGapText,
     referenceKey,
@@ -29,6 +30,7 @@
   import { useListingLinks } from '@/composables/useListingLinks'
   import { errorMessage, isConflict } from '@/lib/errors'
   import { formatEuros, numberInputError, parseNumberInput } from '@/lib/format'
+  import { sourcesOf } from '@/lib/sources'
   import { useFeedbackStore } from '@/stores/feedback'
   import { conflictListingOf, conflictText } from '@/lib/listing-links'
   import type { ConflictListing } from '@/lib/listing-links'
@@ -79,6 +81,33 @@
       key !== null &&
       referenceKey(link.readReference) === key
     return linkSubLabel(link, { autoAttached: sameReference })
+  }
+
+  /** Lot 36 : l'agence et la référence lues pour ce lien. */
+  const sellerOfLink = computed(() => {
+    const { links: list, principal, others } = sourcesOf(props.item)
+    return new Map(
+      listingSources(list, { principal, others }, at.value).map(line => [
+        line.id,
+        line.sellerText,
+      ])
+    )
+  })
+  /** Lot 36 : les prix d'avant de cette source, repris d'une fiche fusionnée. */
+  function priceHistoryOf(link: ListingLink): string | null {
+    const events = props.item.sourcePriceEvents
+      .filter(event => event.linkId === link.id)
+      .flatMap(({ oldPrice, occurredAt }) =>
+        oldPrice === null ? [] : [{ oldPrice, occurredAt }]
+      )
+    if (events.length === 0) return null
+    return `Avant : ${events
+      .slice(0, 3)
+      .map(
+        event =>
+          `${formatEuros(event.oldPrice)} jusqu’au ${shortDay(event.occurredAt)}`
+      )
+      .join(', ')}`
   }
 
   function gapOf(link: ListingLink): string | null {
@@ -291,6 +320,12 @@
             <span class="text-sm break-words text-muted">{{
               subLabel(link)
             }}</span>
+            <span
+              v-if="sellerOfLink.get(link.id)"
+              class="text-sm break-words"
+              data-testid="link-seller"
+              >{{ sellerOfLink.get(link.id) }}</span
+            >
           </div>
           <div class="grid gap-0.5 tabular-nums">
             <template v-if="editingPrice === link.id">
@@ -341,6 +376,12 @@
               <UiBadge v-if="gapOf(link)" tone="warn" data-testid="link-gap">{{
                 gapOf(link)
               }}</UiBadge>
+              <span
+                v-if="priceHistoryOf(link)"
+                class="text-xs text-muted"
+                data-testid="link-price-history"
+                >{{ priceHistoryOf(link) }}</span
+              >
             </template>
           </div>
           <div class="grid gap-0.5 text-sm">

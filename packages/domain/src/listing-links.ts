@@ -817,7 +817,7 @@ export function resolveLinkCheckOutcome(input: {
     case 'inaccessible':
       if (facts.length > 0 || observed.online !== undefined || linked) {
         return refuse(
-          'Une page inaccessible n’a rien à appliquer : retirez les valeurs observées (observed) et republishedListingId, ou choisissez un autre résultat.'
+          'Une page inaccessible n’a rien à appliquer : retire les valeurs observées (observed) et republishedListingId, ou choisis un autre résultat.'
         )
       }
       return ok('inaccessible', false, false)
@@ -831,7 +831,7 @@ export function resolveLinkCheckOutcome(input: {
     case 'republished':
       if (!linked && !urlChanged) {
         return refuse(
-          'Republiée : donnez republishedListingId (l’autre annonce de l’espace) ou observed.url (le nouveau lien de l’annonce).'
+          'Republiée : donne republishedListingId (l’autre annonce de l’espace) ou observed.url (le nouveau lien de l’annonce).'
         )
       }
       return ok('republished', linked ? observed.online === true : !offline)
@@ -854,7 +854,7 @@ export function resolveLinkCheckOutcome(input: {
       }
       if (declared === 'unchanged' && applied.length > 0) {
         return refuse(
-          `Des valeurs diffèrent de la fiche (${applied.map(c => c.text).join(' ; ')}) : le résultat est « changed » (ou laissez outcome vide).`
+          `Des valeurs diffèrent de la fiche (${applied.map(c => c.text).join(' ; ')}) : le résultat est « changed » (ou laisse outcome vide).`
         )
       }
       return ok(declared, !offline)

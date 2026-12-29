@@ -1,8 +1,10 @@
+import { step } from '@apart/domain'
 import { describe, expect, it } from 'vitest'
 import {
   BadRequestException,
   ConflictException,
   InternalServerErrorException,
+  ServiceUnavailableException,
   NotFoundException,
 } from '@nestjs/common'
 import { z } from 'zod'
@@ -29,7 +31,9 @@ describe('refusal et answer', () => {
       throw new NotFoundException('Annonce introuvable')
     })
     expect(notFound.isError).toBe(true)
-    expect(notFound.content[0]?.text).toBe('Refusé : Annonce introuvable')
+    expect(notFound.content[0]?.text).toMatch(
+      /^Refusé : Annonce introuvable\. Vérifie l’identifiant/
+    )
     const conflict = await answer(() => {
       throw new ConflictException('Le prix attendu était 1 €')
     })
@@ -38,6 +42,27 @@ describe('refusal et answer', () => {
       throw new BadRequestException(['title', 'price'])
     })
     expect(bad.content[0]?.text).toBe('Refusé : title, price')
+  })
+
+  it('une indisponibilité passagère dit de renvoyer le même appel', async () => {
+    const busy = await answer(() => {
+      throw new ServiceUnavailableException('Conversion en cours.')
+    })
+    expect(busy.isError).toBe(true)
+    expect(busy.content[0]?.text).toMatch(
+      /^Indisponible : Conversion en cours\. Renvoie exactement le même appel/
+    )
+    expect(busy.content[0]?.text).toContain('même `runKey`')
+  })
+
+  it('les prochaines étapes finissent le texte et ouvrent les données', () => {
+    const next = [step('Lis la fiche.', { tool: 'get_listing' })]
+    const result = dataResult('Fait.', { a: 1 }, next)
+    expect(result.content[0]?.text).toMatch(
+      /^Fait\.\n\nPROCHAINE ÉTAPE : Lis la fiche\. → get_listing\n</
+    )
+    expect(Object.keys(result.structuredContent ?? {})).toEqual(['next', 'a'])
+    expect(dataResult('Fait.', { a: 1 }).structuredContent).toEqual({ a: 1 })
   })
 
   it('explique une entrée invalide champ par champ', async () => {

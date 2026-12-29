@@ -19,6 +19,7 @@ import { ActivityService } from '../activity/activity.service'
 import type { Member, Prisma } from '../generated/prisma'
 import { StudyService } from './study.service'
 import { toScenarioDto } from './study.mapper'
+import { assertListingOpen } from '../listings/merged-guard'
 
 /**
  * Scénarios « et si » enregistrés (besoin E4) : nom, surcharges, annonce ou
@@ -63,7 +64,10 @@ export class ScenariosService {
     input: ScenarioInput,
     channel: ActivityChannel = 'web'
   ): Promise<ScenarioDto> {
-    if (input.listingId) await this.ensureListing(member, input.listingId)
+    if (input.listingId) {
+      await assertListingOpen(this.prisma, member, input.listingId)
+      await this.ensureListing(member, input.listingId)
+    }
     const row = await this.prisma.$transaction(async tx => {
       const created = await tx.scenario.create({
         data: {

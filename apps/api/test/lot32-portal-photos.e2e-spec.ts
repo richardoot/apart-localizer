@@ -1,7 +1,7 @@
 /**
  * Lot 32 (ADR 0047) sur un vrai PostGIS : les photos du portail (liens
- * https, jamais téléchargés) se gardent sur la fiche et le brouillon, passent
- * du brouillon gardé à l'annonce, se comptent au journal ; le connecteur
+ * https, jamais téléchargés) se gardent sur la fiche, à valider comprise, restent
+ * quand l'annonce est gardée, se comptent au journal ; le connecteur
  * reçoit ses consignes de lecture à l'initialisation et apprend, à chaque
  * fiche, ce qu'il n'a pas relevé. Aucune page ni image de portail n'est
  * téléchargée : le géocodeur est simulé. Données et liens fictifs.
@@ -149,7 +149,7 @@ describe('Photos du portail et lecture complète (e2e, lot 32)', () => {
     expect(text).toContain('photos')
   })
 
-  it('exploration : la page ouverte donne au brouillon ses photos et ses faits, gardés à l’ajout', async () => {
+  it('exploration : la page ouverte donne à l’annonce à valider ses photos et ses faits, gardés quand on la garde', async () => {
     const url = 'https://www.leboncoin.fr/ad/ventes_immobilieres/2800003201'
     const recorded = await callTool('record_exploration', {
       runKey: '0b9e8c3e-2f4a-4c71-9a55-3a1f0d2c3201',
@@ -209,12 +209,13 @@ describe('Photos du portail et lecture complète (e2e, lot 32)', () => {
     const read = await callTool('get_draft', { draftId: draft?.id })
     expect(n(read.content[0]?.text)).toContain('Non relevé : taxe foncière')
 
-    const accepted = await api()
-      .post(`/listing-drafts/${draft?.id}/accept`)
+    await api()
+      .post('/decisions')
       .set(ctx.auth(richard))
+      .send({ target: { kind: 'listing', id: draft?.id }, choice: 'keep' })
       .expect(200)
     const listing = await api()
-      .get(`/listings/${accepted.body.listingId}`)
+      .get(`/listings/${draft?.id}`)
       .set(ctx.auth(richard))
       .expect(200)
     expect(listing.body.listing.portalPhotos).toEqual([

@@ -6,7 +6,12 @@
     ListingLink,
     ListingStatus,
   } from '@apart/contracts'
-  import { checkFreshness, orderLinks } from '@apart/domain'
+  import {
+    checkFreshness,
+    heldCheckObserved,
+    pendingHeldCheck,
+    orderLinks,
+  } from '@apart/domain'
   import UiAlert from '@/components/ui/UiAlert.vue'
   import UiButton from '@/components/ui/UiButton.vue'
   import UiCard from '@/components/ui/UiCard.vue'
@@ -89,6 +94,37 @@
     )
   )
 
+  /** Lot 35 (ADR 0053) : une lecture contredit la fiche, rien n'est appliqué. */
+  const held = computed(() => pendingHeldCheck(checks.data.value ?? []))
+  /** « Garder la fiche » répond pour le lien de cette lecture, pas pour le lien choisi. */
+  async function keepListing(): Promise<void> {
+    const check = held.value
+    if (!check) return
+    await action.run(
+      () =>
+        checks.apply.mutateAsync({
+          observed: { online: true },
+          outcome: 'unchanged',
+          expectedUpdatedAt: props.updatedAt,
+          ...(check.link ? { linkId: check.link.id } : target.value),
+        }),
+      { success: 'La fiche garde ses valeurs.' }
+    )
+  }
+  async function applyHeld(): Promise<void> {
+    const check = held.value
+    if (!check) return
+    await action.run(
+      () =>
+        checks.apply.mutateAsync({
+          observed: heldCheckObserved(check.changes),
+          expectedUpdatedAt: props.updatedAt,
+          ...(check.link ? { linkId: check.link.id } : {}),
+        }),
+      { success: 'Valeurs de la page appliquées à la fiche.' }
+    )
+  }
+
   async function seenOnline(): Promise<void> {
     const done = await action.run(
       () =>
@@ -166,6 +202,32 @@
       changement de statut n’est jamais appliqué sans ton accord. Tu peux aussi
       noter ce que tu as constaté :
     </p>
+
+    <div
+      v-if="held"
+      class="grid gap-2 rounded-lg bg-warn-soft px-3 py-2 text-sm"
+      data-testid="check-held"
+    >
+      <span class="break-words">{{ held.summary }}</span>
+      <span class="flex flex-wrap gap-2">
+        <UiButton
+          size="sm"
+          :disabled="checks.apply.isPending.value"
+          data-testid="check-held-apply"
+          @click="applyHeld"
+        >
+          Appliquer ces valeurs
+        </UiButton>
+        <UiButton
+          size="sm"
+          :disabled="checks.apply.isPending.value"
+          data-testid="check-held-keep"
+          @click="keepListing"
+        >
+          Garder la fiche
+        </UiButton>
+      </span>
+    </div>
 
     <UiField
       v-if="multiLink"

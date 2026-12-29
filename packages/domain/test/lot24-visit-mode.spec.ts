@@ -319,7 +319,6 @@ describe('Lot 24 : « visite aujourd’hui » sur l’accueil', () => {
         { id: CHLOE, displayName: 'Chloé' },
       ],
       listings: [listing('a'), listing('b')],
-      drafts: [],
       proposals: [],
       now: NOW,
       plannedVisits,

@@ -854,14 +854,11 @@ describe('tri', () => {
     const decision = triageCandidate(
       facts({
         sameUrl: {
-          kind: 'listing',
-          listing: {
-            id: LISTING_ID,
-            title: '[Exemple] T3 70 m², traversant',
-            status: 'to_visit',
-            discardReason: null,
-            discardedAt: null,
-          },
+          id: LISTING_ID,
+          title: '[Exemple] T3 70 m², traversant',
+          status: 'to_visit',
+          discardReason: null,
+          discardedAt: null,
         },
         check: changedCheck,
       })
@@ -890,14 +887,11 @@ describe('tri', () => {
     const item = candidateTriage(
       facts({
         sameUrl: {
-          kind: 'listing',
-          listing: {
-            id: LISTING_ID,
-            title: 'x',
-            status: 'to_visit',
-            discardReason: null,
-            discardedAt: null,
-          },
+          id: LISTING_ID,
+          title: 'x',
+          status: 'to_visit',
+          discardReason: null,
+          discardedAt: null,
         },
         check: changedCheck,
         applied: true,
@@ -912,14 +906,11 @@ describe('tri', () => {
     const listing = triageCandidate(
       facts({
         sameUrl: {
-          kind: 'listing',
-          listing: {
-            id: LISTING_ID,
-            title: '[Exemple] T3 58 m², rez-de-chaussée',
-            status: 'discarded',
-            discardReason: 'rez-de-chaussée sur rue',
-            discardedAt: '2026-10-30T10:00:00.000Z',
-          },
+          id: LISTING_ID,
+          title: '[Exemple] T3 58 m², rez-de-chaussée',
+          status: 'discarded',
+          discardReason: 'rez-de-chaussée sur rue',
+          discardedAt: '2026-10-30T10:00:00.000Z',
         },
       })
     )
@@ -930,24 +921,23 @@ describe('tri', () => {
     const draft = triageCandidate(
       facts({
         sameUrl: {
-          kind: 'draft',
-          draftId: DRAFT_ID,
-          status: 'dismissed',
+          id: DRAFT_ID,
+          status: 'discarded',
           title: 'x',
-          reason: null,
-          decidedAt: '2026-10-30T10:00:00.000Z',
-          decidedBy: 'Chloé',
+          discardReason: null,
+          discardedAt: '2026-10-30T10:00:00.000Z',
+          discardedBy: 'Chloé',
         },
       })
     )
     expect(draft.outcome).toBe('dismissed')
-    expect(draft.draftId).toBe(DRAFT_ID)
+    expect(draft.listing?.id).toBe(DRAFT_ID)
     expect(draft.why).toBe('Écartée par Chloé le 30 octobre 2026')
     const lookalike = triageCandidate(
       facts({
         lookalikes: [
           {
-            kind: 'draft',
+            kind: 'listing',
             id: DRAFT_ID,
             title: '[Exemple] T3 rdc',
             match: 'duplicate',
@@ -959,7 +949,7 @@ describe('tri', () => {
       })
     )
     expect(lookalike.outcome).toBe('dismissed')
-    expect(lookalike.draftId).toBe(DRAFT_ID)
+    expect(lookalike.dismissal?.id).toBe(DRAFT_ID)
     expect(
       dismissalText({
         kind: 'listing',
@@ -995,7 +985,7 @@ describe('tri', () => {
     expect(n(out.why)).toBe('Prix +31 % (maximum 220 000 €, marge 5 %)')
   })
 
-  it('doublon probable d’une annonce suivie : brouillon à trancher', () => {
+  it('doublon probable d’une annonce suivie : à trancher', () => {
     const decision = triageCandidate(facts({ duplicates: [duplicate] }))
     expect(decision.outcome).toBe('duplicate_probable')
     expect(decision.why).toBe(
@@ -1004,7 +994,7 @@ describe('tri', () => {
     expect(decision.duplicates).toHaveLength(1)
   })
 
-  it('nouvelle : brouillon « À valider », dans, à la marge ou à confirmer', () => {
+  it('nouvelle : « À valider », dans, à la marge ou à confirmer', () => {
     expect(triageCandidate(facts()).outcome).toBe('new')
     expect(triageCandidate(facts()).why).toBe(`Dans « ${caudéran.name} »`)
     expect(n(triageCandidate(facts({ fit: fitOf(226_000) })).why)).toBe(
@@ -1026,15 +1016,13 @@ describe('tri', () => {
     expect(fitLineText({ ...confirm, reasons: [] })).toBe('À confirmer')
   })
 
-  it('un brouillon déjà à valider au même lien : pas de nouveau brouillon', () => {
+  it('une annonce déjà à valider au même lien : rien de nouveau', () => {
     const sameUrl = {
-      kind: 'draft' as const,
-      draftId: DRAFT_ID,
-      status: 'pending' as const,
+      id: DRAFT_ID,
+      status: 'to_validate' as const,
       title: 'x',
-      reason: null,
-      decidedAt: null,
-      decidedBy: null,
+      discardReason: null,
+      discardedAt: null,
     }
     const pending = triageCandidate(facts({ sameUrl, fit: fitOf(289_000) }))
     expect(pending.outcome).toBe('new')
@@ -1049,7 +1037,7 @@ describe('tri', () => {
           sameUrl,
           lookalikes: [
             {
-              kind: 'draft',
+              kind: 'listing',
               id: DRAFT_ID,
               title: 'x',
               match: 'duplicate',
@@ -1487,7 +1475,7 @@ describe('journal et notifications', () => {
       url: DRAFTS_INBOX_URL,
     })
     expect(drafts[0]?.body).toBe(
-      'Claude (MCP, pour Richard) a exploré les portails (23 annonces vues : 5 à valider). Rien n’est ajouté à la liste sans ton choix.'
+      'Claude (MCP, pour Richard) a exploré les portails (23 annonces vues : 5 à valider). Rien n’est suivi sans ton choix.'
     )
     const one = notificationsForActivity(
       { ...event, after: { draftsCreated: 1 } },
@@ -1495,7 +1483,7 @@ describe('journal et notifications', () => {
     )
     expect(one[0]?.title).toBe('Claude a trouvé 1 annonce à valider')
     expect(one[0]?.body).toBe(
-      'Claude (MCP, pour Richard) a exploré les portails. Rien n’est ajouté à la liste sans ton choix.'
+      'Claude (MCP, pour Richard) a exploré les portails. Rien n’est suivi sans ton choix.'
     )
     expect(
       notificationTypeOf({ ...event, after: { draftsCreated: 0 } })
@@ -1566,18 +1554,16 @@ describe('lot 18 : lien rattaché d’office (même agence, même référence)',
     expect(triaged.check).toBeNull()
   })
 
-  it('un brouillon déjà à valider au même lien n’est pas rattaché', () => {
+  it('une annonce déjà à valider au même lien n’est pas rattachée', () => {
     const decision = triageCandidate(
       facts({
         attachTo: target,
         sameUrl: {
-          kind: 'draft',
-          draftId: DRAFT_ID,
-          status: 'pending',
+          id: DRAFT_ID,
+          status: 'to_validate',
           title: 'x',
-          reason: null,
-          decidedAt: null,
-          decidedBy: null,
+          discardReason: null,
+          discardedAt: null,
         },
       })
     )

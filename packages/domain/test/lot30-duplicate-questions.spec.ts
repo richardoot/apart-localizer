@@ -94,13 +94,15 @@ describe('Lot 30 : la fiche absorbée supprimée après sept jours', () => {
   it('le prévient avant de fusionner', () => {
     expect(
       mergeLeftBehindLines({
-        opinionsKept: 0,
+        opinionsCopied: 0,
+        opinionsDropped: 0,
+        contactLeft: false,
         tasksKept: 0,
         sellersDropped: 0,
-        hasAddress: false,
+        photosDropped: 0,
       })
     ).toEqual([
-      'La fiche fusionnée est supprimée 7 jours après la fusion, avec son historique des prix et son journal ; d’ici là, la fusion s’annule.',
+      'La fiche fusionnée est supprimée 7 jours après la fusion, avec son journal ; d’ici là, la fusion s’annule.',
     ])
   })
 })

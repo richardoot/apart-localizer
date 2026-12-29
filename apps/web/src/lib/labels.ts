@@ -92,6 +92,7 @@ export const PROFITABILITY_STATUS_SYMBOLS: Record<ProfitabilityStatus, string> =
     near: '~',
     fail: '✗',
     not_retained: '',
+    unknown: '?',
   }
 
 export const PROFITABILITY_STATUS_LABELS: Record<ProfitabilityStatus, string> =
@@ -100,6 +101,7 @@ export const PROFITABILITY_STATUS_LABELS: Record<ProfitabilityStatus, string> =
     near: 'manqué de peu',
     fail: 'en échec',
     not_retained: 'non retenu',
+    unknown: 'à confirmer',
   }
 
 /** Fond de la ligne d'un contrôle de rentabilité. */
@@ -109,6 +111,7 @@ export const PROFITABILITY_STATUS_CLASSES: Record<ProfitabilityStatus, string> =
     near: 'bg-warn-soft',
     fail: 'bg-bad-soft',
     not_retained: 'bg-surface-2',
+    unknown: 'bg-surface-2',
   }
 
 /** Encre de la valeur d'un contrôle de rentabilité. */
@@ -117,6 +120,7 @@ export const PROFITABILITY_STATUS_TEXT: Record<ProfitabilityStatus, string> = {
   near: 'text-warn',
   fail: 'text-bad',
   not_retained: 'text-fg',
+  unknown: 'text-fg',
 }
 
 /** Classes Tailwind d'une classe de décote (≤ 0, ≤ 5 %, ≤ 10 %, au-delà). */
@@ -186,6 +190,7 @@ export const CHECK_LEVEL_SYMBOLS: Record<CheckLevel, string> = {
 }
 
 export const STATUS_CLASSES: Record<ListingStatus, string> = {
+  to_validate: 'bg-warn-soft text-warn',
   to_study: 'bg-surface-2 text-muted',
   to_visit: 'bg-accent-soft text-fg',
   visited: 'bg-accent-soft text-fg',

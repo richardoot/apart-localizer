@@ -16,12 +16,14 @@
     activityActorName,
     checkFreshness,
     ficheNextAction,
+    knownMetrics,
     listingAnswer,
     listingChangesLine,
     listingHighlights,
     locationApproximation,
-    nextStepTarget,
     nextSteps,
+    nextStepTarget,
+    rentKnown,
     targetRentIsEstimated,
   } from '@apart/domain'
   import type {
@@ -193,13 +195,14 @@
   const answer = computed(() => {
     const evaluation = props.evaluation
     if (!evaluation) return null
+    const metrics = knownMetrics(evaluation.metrics)
     return listingAnswer({
-      price: evaluation.metrics.price,
-      hasRent: evaluation.metrics.rent > 0,
+      price: metrics.price,
+      hasRent: rentKnown(metrics),
       rentEstimated: targetRentIsEstimated(listing.value.fieldSources),
-      verdict: evaluation.metrics.verdict,
-      failures: evaluation.metrics.failures,
-      nearMisses: evaluation.metrics.nearMisses,
+      verdict: metrics.verdict,
+      failures: metrics.failures,
+      nearMisses: metrics.nearMisses,
       fit: props.item.criteriaFit,
       targetPrice: props.targetPrice,
       dpeClass: listing.value.dpeClass,
@@ -218,6 +221,8 @@
       stage: props.item.stage,
       offers: props.item.offers,
       opinionSummary: props.item.opinionSummary,
+      neverKept: props.item.neverKept,
+      merged: props.item.mergedInto !== null,
       now: new Date(),
     })
   )

@@ -1,19 +1,24 @@
 <script setup lang="ts">
   import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
   import { useRouter } from 'vue-router'
-  import { useQuery } from '@tanstack/vue-query'
+  import { useQuery, useQueryClient } from '@tanstack/vue-query'
   import type {
     DecisionChoice,
     DecisionResult,
+    Listing,
     ListingStatus,
     OfferInputRaw,
     OfferUpdate,
   } from '@apart/contracts'
-  import { OFFER_RESPONSE_LABELS } from '@apart/contracts'
+  import {
+    LISTING_STATUS_LABELS,
+    OFFER_RESPONSE_LABELS,
+  } from '@apart/contracts'
   import {
     mergedBannerText,
     proposedMessage,
     stageOfStatus,
+    statusChangeRefusal,
     todoPendingCount,
     waitingNames,
   } from '@apart/domain'
@@ -25,11 +30,13 @@
   import { useLeaveGuard } from '@/composables/useLeaveGuard'
   import { useFeedbackStore } from '@/stores/feedback'
   import { errorMessage } from '@/lib/errors'
+  import { catchLostFocus } from '@/lib/focus'
   import {
     createListingEditor,
     provideListingEditor,
   } from '@/composables/useListingEditor'
   import {
+    listingKeys,
     useListing,
     useListingMutations,
     useTargetPrice,
@@ -47,6 +54,7 @@
   import type { ListingTab } from '@/lib/listing-tabs'
   import DecisionBanner from '@/components/workflow/DecisionBanner.vue'
   import { useDecisionActions } from '@/composables/useWorkflow'
+  import FoundSection from '@/components/found/FoundSection.vue'
   import DuplicateQuestions from '@/components/merge/DuplicateQuestions.vue'
   import FicheShell from './FicheShell.vue'
   import FicheTitle from './FicheTitle.vue'
@@ -96,12 +104,19 @@
 
   const id = computed(() => props.id)
   const router = useRouter()
+  const client = useQueryClient()
   const listingQuery = useListing(id)
   // Lot 25 : la photo de couverture (photo de visite, URL signée courte).
   const { cover, refresh: refreshCover } = useListingCover(id)
   const { data: item } = listingQuery
   const { values: assumptions } = useAssumptions()
-  const { me, members } = useWorkspace()
+  const { me, members, activeMembers, data: workspaceData } = useWorkspace()
+  /** Lot 21 : garder ou écarter demande l'accord des autres membres. */
+  const needsAgreement = computed(
+    () =>
+      (workspaceData.value?.workspace.decideTogether ?? false) &&
+      activeMembers.value.length >= 2
+  )
   const mutations = useListingMutations()
 
   // Lot 22 : les réussites vont à la zone de messages ; chaque échec se dit
@@ -139,6 +154,24 @@
         seenFor.value = value.listing.id
         mutations.markSeen.mutate(value.listing.id)
       }
+    },
+    { immediate: true }
+  )
+
+  // Lot 34 : l'identifiant d'un brouillon absorbé rend une autre annonce :
+  // l'URL prend le sien, et toutes les lectures de la fiche avec elle.
+  watch(
+    () => item.value?.listing.id,
+    rendered => {
+      if (!rendered || rendered === props.id || !item.value) return
+      client.setQueryData(listingKeys.detail(rendered), item.value)
+      const { query, hash } = router.currentRoute.value
+      void router.replace({
+        name: 'listing',
+        params: { id: rendered },
+        query,
+        hash,
+      })
     },
     { immediate: true }
   )
@@ -406,7 +439,10 @@
         goTo({ tab: 'a-faire', anchor: null })
         return
       case 'rescue':
-        void changeStatus({ status: 'to_study', reason: null })
+        void changeStatus({
+          status: value.neverKept ? 'to_validate' : 'to_study',
+          reason: null,
+        })
         return
       default:
     }
@@ -462,39 +498,123 @@
       mutations.recordPriceChange.isPending.value
   )
 
+  /** Le dernier message d'une décision : le suivant prend sa place. */
+  let decisionNote: number | null = null
+  function say(text: string, undo?: () => unknown): void {
+    if (decisionNote !== null) feedback.dismiss(decisionNote)
+    decisionNote = feedback.success(text, undo ? { undo } : {})
+  }
+
+  /**
+   * Le bouton cliqué disparaît avec son bloc : le focus va au bandeau de la
+   * décision, sinon à l'onglet ouvert, au lieu de retomber en haut de page.
+   */
+  function keepFocus(): void {
+    void nextTick(() => {
+      catchLostFocus(
+        document.getElementById('decision-banner') ??
+          document.getElementById(`listing-panel-${tab.value}`)
+      )
+    })
+  }
+  /** Une décision vient d'être prise ici : la fiche relue change de blocs. */
+  let decided = false
+  watch(
+    () => [item.value?.listing.status, item.value?.decision?.id],
+    () => {
+      if (decided) keepFocus()
+      decided = false
+    },
+    { flush: 'post' }
+  )
+
+  /** Ce que dit un changement appliqué tout de suite. */
+  function appliedText(title: string, from: string, to: ListingStatus): string {
+    if (to === 'discarded') return `« ${title} » est écartée.`
+    const back = from === 'discarded' || from === 'offer_refused'
+    return `« ${title} » ${back ? 'revient' : 'passe'} ${LISTING_STATUS_LABELS[to]}.`
+  }
+
   async function changeStatus(
     change: { status: ListingStatus; reason: string | null },
     from: 'header' | 'tab' = 'tab'
   ): Promise<void> {
     if (!item.value) return
+    const before = item.value.listing
     statusError.value = null
+    decided = true
     try {
       const saved = await mutations.setStatus.mutateAsync({
-        id: item.value.listing.id,
-        change: { ...change, expectedStatus: item.value.listing.status },
+        id: before.id,
+        change: { ...change, expectedStatus: before.status },
       })
       if (change.status === suggestedStatus.value) suggestedStatus.value = null
       // Lot 21 : une décision à deux devient une proposition.
       if (saved.decision && saved.listing.status !== change.status) {
-        feedback.success(proposedMessage(waitingNames(saved.decision)))
+        say(proposedMessage(waitingNames(saved.decision)))
+      } else if (saved.listing.status !== before.status) {
+        const undoable =
+          statusChangeRefusal({
+            current: change.status,
+            next: before.status,
+            neverKept: saved.neverKept,
+          }) === null
+        say(
+          appliedText(before.title, before.status, change.status),
+          undoable ? () => undoStatus(before, change.status) : undefined
+        )
       }
     } catch (err) {
       const text = errorMessage(err, 'Le changement de statut a échoué.')
       // Depuis l'en-tête, sous le menu ; depuis un onglet, dans la zone.
       if (from === 'header') statusError.value = text
       else feedback.error(text)
+    } finally {
+      keepFocus()
     }
+  }
+
+  /** « Annuler » : le statut et la raison d'avant, par la même route. */
+  async function undoStatus(
+    before: Listing,
+    current: ListingStatus
+  ): Promise<void> {
+    decided = true
+    const saved = await mutations.setStatus.mutateAsync({
+      id: before.id,
+      change: {
+        status: before.status,
+        reason: before.discardReason,
+        expectedStatus: current,
+      },
+    })
+    // À plusieurs, écarter de nouveau est une proposition.
+    if (saved.decision && saved.listing.status !== before.status) {
+      say(proposedMessage(waitingNames(saved.decision)))
+    }
+    keepFocus()
+  }
+
+  /** « Annuler » une décision appliquée : la proposition revient. */
+  async function undoDecision(id: string): Promise<void> {
+    decided = true
+    await decisions.undo.mutateAsync(id)
+    keepFocus()
   }
 
   // Lot 21 : répondre, retirer, décider sans attendre depuis la fiche.
   const decisions = useDecisionActions()
   async function act(promise: Promise<DecisionResult>): Promise<void> {
     decisionError.value = null
+    decided = true
     try {
       const result = await promise
-      feedback.success(result.message)
+      const id = result.undoable ? result.proposal?.id : undefined
+      say(result.message, id ? () => undoDecision(id) : undefined)
     } catch (err) {
       decisionError.value = errorMessage(err)
+    } finally {
+      keepFocus()
     }
   }
   function withdrawDecision(): void {
@@ -740,7 +860,11 @@
       </div>
     </template>
 
-    <div class="contents" :style="{ '--fiche-sticky': stickyHeight }">
+    <!-- Les bandeaux et l'onglet se suivent au même pas (`gap-4`). -->
+    <div
+      class="grid grid-cols-[minmax(0,1fr)] gap-4"
+      :style="{ '--fiche-sticky': stickyHeight }"
+    >
       <QueryState
         :query="listingQuery"
         skeleton="cards"
@@ -770,7 +894,17 @@
           </UiAlert>
 
           <!-- Lot 30 : Claude a créé la fiche malgré un doublon probable. -->
-          <DuplicateQuestions :item="item" />
+          <DuplicateQuestions :item="item" :compact="tab !== 'synthese'" />
+
+          <!-- Lot 34 : à valider : d'où elle vient, et les trois choix. -->
+          <FoundSection
+            v-if="item.listing.status === 'to_validate' && !item.mergedInto"
+            :item="item"
+            :agreement="needsAgreement"
+            :busy="busy"
+            @keep="changeStatus({ status: 'to_study', reason: null })"
+            @discard="reason => changeStatus({ status: 'discarded', reason })"
+          />
 
           <DecisionBanner
             v-if="item.decision"

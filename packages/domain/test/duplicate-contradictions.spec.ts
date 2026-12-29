@@ -1,5 +1,5 @@
 /**
- * ADR 0041 : un doublon probable se juge sur tous les faits connus des deux
+ * ADR 0041, revu par l'ADR 0053 (lot 35) : un doublon probable se juge sur tous les faits connus des deux
  * côtés. Les cas reprennent la forme de ceux vus dans un espace réel (trois
  * lots d'un même immeuble chez la même agence, deux annonces placées au
  * centre du même quartier, le même bien sur trois portails, deux T3 où tout
@@ -50,36 +50,52 @@ const probe = {
 }
 
 describe('duplicateContradictions', () => {
-  it('pièces, étage, surface, DPE, année : chaque fait connu des deux côtés', () => {
+  it('pièces, étage, surface, DPE, prix : un écart fort, connu des deux côtés', () => {
     expect(duplicateContradictions(probe, row())).toEqual([])
-    expect(duplicateContradictions({ ...probe, rooms: 4 }, row())).toEqual([
-      '3 pièces contre 4',
+    expect(duplicateContradictions({ ...probe, rooms: 5 }, row())).toEqual([
+      '3 pièces contre 5',
     ])
     expect(duplicateContradictions({ ...probe, floor: 0 }, row())).toEqual([
       'Au 2e étage, pas au rez-de-chaussée',
     ])
-    expect(duplicateContradictions(probe, row({ floor: 1, rooms: 1 }))).toEqual(
-      ['1 pièce contre 3', 'Au 1er étage, pas au 2e étage']
+    expect(duplicateContradictions(probe, row({ floor: 4, rooms: 1 }))).toEqual(
+      ['1 pièce contre 3', 'Au 4e étage, pas au 2e étage']
     )
-    expect(duplicateContradictions({ ...probe, surface: 66 }, row())).toEqual([
-      '62 m² contre 66 m²',
+    expect(duplicateContradictions({ ...probe, surface: 72 }, row())).toEqual([
+      '62 m² contre 72 m²',
     ])
-    // 5 % d'écart au plus : la même surface, mesurée autrement.
-    expect(duplicateContradictions({ ...probe, surface: 64 }, row())).toEqual(
-      []
-    )
-    expect(duplicateContradictions({ ...probe, dpeClass: 'F' }, row())).toEqual(
-      ['DPE D contre F']
-    )
-    expect(duplicateContradictions({ ...probe, dpeClass: 'C' }, row())).toEqual(
-      []
+    expect(duplicateContradictions({ ...probe, dpeClass: 'G' }, row())).toEqual(
+      ['DPE D contre G']
     )
     expect(
-      duplicateContradictions({ ...probe, constructionYear: 1990 }, row())
-    ).toEqual(['Construit en 1975, pas en 1990'])
-    expect(
-      duplicateContradictions({ ...probe, constructionYear: 1977 }, row())
-    ).toEqual([])
+      duplicateContradictions({ ...probe, price: 120_000 }, row())
+    ).toEqual([`${formatEuros(199_000)} contre ${formatEuros(120_000)}`])
+  })
+
+  it('un écart explicable est une différence, pas une contradiction (ADR 0053)', () => {
+    const cases: [Parameters<typeof duplicateDifferences>[0], string][] = [
+      [{ ...probe, rooms: 4 }, '3 pièces contre 4'],
+      [{ ...probe, floor: 1 }, 'Au 2e étage, pas au 1er étage'],
+      [{ ...probe, surface: 66 }, '62 m² contre 66 m²'],
+      [{ ...probe, dpeClass: 'F' }, 'DPE D contre F'],
+      [{ ...probe, constructionYear: 1990 }, 'Construit en 1975, pas en 1990'],
+      [{ ...probe, constructionYear: 1900 }, 'Construit en 1975, pas en 1900'],
+    ]
+    for (const [other, text] of cases) {
+      expect(duplicateContradictions(other, row())).toEqual([])
+      expect(duplicateDifferences(other, row()).map(d => d.text)).toEqual([
+        text,
+      ])
+    }
+    // Deux DPE de dates différentes : il a été refait, l'écart pèse moitié moins.
+    const [redone] = duplicateDifferences(
+      { ...probe, dpeClass: 'G', dpeDate: '2022-05-10' },
+      row({ dpeDate: '2026-04-01T00:00:00.000Z' })
+    )
+    expect(redone).toEqual({
+      text: 'DPE D contre G, refait entre-temps',
+      penalty: 2,
+    })
   })
 
   it('un fait inconnu d’un côté ne contredit rien', () => {
@@ -103,14 +119,17 @@ describe('duplicateContradictions', () => {
     ).toEqual([])
   })
 
-  it('même agence, autre référence : deux mandats, deux biens', () => {
+  it('même agence, autre référence : une différence lourde, qui n’écarte plus seule (ADR 0053)', () => {
+    const sellerDifferences = (
+      ...args: Parameters<typeof duplicateDifferences>
+    ) => duplicateDifferences(...args).map(d => d.text)
     const tracked = row({
       sellerType: 'agency',
       sellerName: '[Exemple] Pierres Claires',
       sellerReference: 'EX-1102',
     })
     expect(
-      duplicateContradictions(
+      sellerDifferences(
         {
           ...probe,
           sellerName: 'Pierres Claires',
@@ -124,7 +143,7 @@ describe('duplicateContradictions', () => {
     ])
     // La même référence chez une autre de ses agences : pas de contradiction.
     expect(
-      duplicateContradictions(
+      sellerDifferences(
         { ...probe, sellerName: 'Agence du Lac', reference: 'L-4410' },
         {
           ...tracked,
@@ -140,25 +159,22 @@ describe('duplicateContradictions', () => {
     ).toEqual([])
     // Une autre agence, ou une référence absente, ne dit rien.
     expect(
-      duplicateContradictions(
+      sellerDifferences(
         { ...probe, sellerName: 'Agence du Lac', reference: 'L-4410' },
         tracked
       )
     ).toEqual([])
     expect(
-      duplicateContradictions(
-        { ...probe, sellerName: 'Pierres Claires' },
-        tracked
-      )
+      sellerDifferences({ ...probe, sellerName: 'Pierres Claires' }, tracked)
     ).toEqual([])
     expect(
-      duplicateContradictions(
+      sellerDifferences(
         { ...probe, sellerName: 'Pierres Claires', reference: 'EX-1104' },
         { ...tracked, sellerReference: null }
       )
     ).toEqual([])
     expect(
-      duplicateContradictions(
+      sellerDifferences(
         {
           ...probe,
           sellerName: 'Pierres Claires',
@@ -169,7 +185,7 @@ describe('duplicateContradictions', () => {
       )
     ).toEqual([])
     expect(
-      duplicateContradictions(
+      sellerDifferences(
         { ...probe, sellerName: 'Pierres Claires', reference: 'EX-1104' },
         { ...tracked, sellerType: 'private' }
       )
@@ -238,11 +254,11 @@ describe('duplicateDifferences', () => {
     expect(
       duplicateDifferences({ ...probe, dpeClass: 'E', price: 179_000 }, row())
     ).toEqual([
-      { text: 'DPE D contre E', penalty: 0.15 },
       {
         text: `${formatEuros(199_000)} contre ${formatEuros(179_000)}`,
-        penalty: 0.15,
+        penalty: 1,
       },
+      { text: 'DPE D contre E', penalty: 0.8 },
     ])
     expect(duplicateDifferences({ ...probe, price: 0 }, row())).toEqual([])
   })
@@ -261,12 +277,18 @@ describe('assessDuplicate', () => {
   it('une petite différence baisse le score ; sous le minimum, rien', () => {
     const near = assessDuplicate({ ...probe, dpeClass: 'C' }, row(), undefined)
     expect(near.reasons.map(r => [r.kind, r.score])).toEqual([
-      ['same_commune_price_surface', 0.65],
+      ['same_commune_price_surface', 0.8],
     ])
     expect(near.differences).toEqual(['DPE D contre C'])
-    // DPE voisin et surface au bord de la tolérance : 0,8 − 0,1 − 0,15 − ε.
+    // DPE voisin, surface et prix approchés : plus rien ne les rapproche.
     const far = assessDuplicate(
-      { ...probe, dpeClass: 'C', surface: 60.2, price: 190_000 },
+      {
+        commune: 'Bordeaux',
+        rooms: 3,
+        dpeClass: 'C',
+        surface: 60.2,
+        price: 190_000,
+      },
       row(),
       undefined
     )
@@ -281,7 +303,7 @@ describe('assessDuplicate', () => {
     const assessed = assessDuplicate(
       {
         ...probe,
-        rooms: 4,
+        rooms: 5,
         dpeClass: 'E',
         url: 'https://leboncoin.fr/ad/ventes_immobilieres/3100000001',
       },
@@ -293,7 +315,7 @@ describe('assessDuplicate', () => {
       'same_commune_price_surface',
     ])
     expect(assessed.differences).toEqual([
-      '3 pièces contre 4',
+      '3 pièces contre 5',
       'DPE D contre E',
     ])
     const [candidate] = matchDuplicates(
@@ -308,13 +330,21 @@ describe('assessDuplicate', () => {
   })
 
   it('rien à juger sans motif', () => {
+    expect(assessDuplicate({}, row({ commune: null }), undefined)).toEqual({
+      reasons: [],
+      contradictions: [],
+      differences: [],
+      score: 0,
+      certain: false,
+      facts: [],
+    })
     expect(
       assessDuplicate(
         { commune: 'Pessac', price: 1, surface: 1 },
         row(),
         undefined
       )
-    ).toEqual({ reasons: [], contradictions: [], differences: [] })
+    ).toMatchObject({ reasons: [], differences: [], score: 0 })
   })
 })
 
@@ -326,7 +356,7 @@ describe('les cas d’un espace réel, en données fictives', () => {
         title: `[Exemple] T3 au ${floor}e`,
         addressRaw: '12 rue de l’Exemple, 33000 Bordeaux',
         locationPrecision: 'exact',
-        surface: 57.4,
+        surface: 57.5,
         price,
         floor,
         sellerType: 'agency',
@@ -411,7 +441,7 @@ describe('les cas d’un espace réel, en données fictives', () => {
       [tracked]
     )
     expect(candidates).toHaveLength(1)
-    expect(candidates[0]?.score).toBe(0.8)
+    expect(candidates[0]?.score).toBe(0.77)
     expect(candidates[0]?.certain).toBe(false)
     expect(blockingDuplicateOf(candidates)?.listingId).toBe(tracked.id)
   })
@@ -422,7 +452,7 @@ describe('les cas d’un espace réel, en données fictives (suite)', () => {
     const district = row({
       title: '[Exemple] T3 au centre d’un quartier',
       price: 189_800,
-      surface: 58.4,
+      surface: 57.7,
       floor: 1,
       constructionYear: null,
       sellerType: 'agency',
@@ -431,7 +461,7 @@ describe('les cas d’un espace réel, en données fictives (suite)', () => {
     const street = {
       commune: 'Bordeaux',
       price: 189_500,
-      surface: 58.2,
+      surface: 57.8,
       rooms: 3,
       floor: 1,
       dpeClass: 'D' as const,
@@ -446,10 +476,8 @@ describe('les cas d’un espace réel, en données fictives (suite)', () => {
       sellerName: '[Exemple] Agence B',
       reference: 'EX-7731',
     }
-    // Sans l'écart des lieux, tout concorde : bloqué.
-    expect(blockingDuplicateOf(matchDuplicates(street, [district]))).not.toBe(
-      null
-    )
+    // Sans l'écart des lieux, tout se ressemble : un signal.
+    expect(matchDuplicates(street, [district])[0]?.score).toBe(0.61)
     expect(
       matchDuplicates(
         street,

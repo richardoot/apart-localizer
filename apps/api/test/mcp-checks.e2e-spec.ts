@@ -146,9 +146,9 @@ describe('Lot 15 : vérifications au connecteur MCP (e2e)', () => {
     })
     const text = got.body.result.messages[0].content.text as string
     expect(text).toContain('`staleDays: 10`')
-    expect(text).toContain('check_listing')
+    expect(text).toContain('get_update_worklist')
     expect(text).toContain('apply_listing_check')
-    expect(text).toContain("dans le navigateur de l'utilisateur")
+    expect(text).toContain('dans le navigateur de l’utilisateur')
     expect(text).toContain('ne contourne rien')
     expect(text).toContain('Consignes du membre : commence par Bègles')
   })
@@ -162,11 +162,12 @@ describe('Lot 15 : vérifications au connecteur MCP (e2e)', () => {
     expect(queue.content[0]?.text).toContain('1 annonce(s)')
     expect(queue.content[0]?.text).toContain('à revérifier (jamais vérifiée)')
     const items = (fenced(queue).items ?? []) as Array<{
-      listing: { lastCheckedAt: string | null; lastSeenOnlineAt: string | null }
-      lastCheck: unknown
+      listing: { lastCheckedAt?: string }
+      lastCheck?: unknown
     }>
-    expect(items[0]?.listing.lastCheckedAt).toBeNull()
-    expect(items[0]?.lastCheck).toBeNull()
+    // Lot 38 : en réponse courte, un champ vide est absent.
+    expect(items[0]?.listing.lastCheckedAt).toBeUndefined()
+    expect(items[0]?.lastCheck).toBeUndefined()
   })
 
   it('check_listing puis apply_listing_check : garde-fou refusé puis accepté, statut jamais appliqué', async () => {

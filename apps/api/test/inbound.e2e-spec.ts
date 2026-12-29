@@ -1,6 +1,6 @@
 /**
  * Alertes e-mail transférées (lot 6, besoin C9) : webhook signé, annonces
- * repérées dans l'e-mail, brouillons « à valider » lus par l'IA (client
+ * repérées dans l'e-mail, annonces « à valider » lues par l'IA (client
  * factice) ou par l'analyseur simple (IA non configurée), doublons signalés,
  * membres prévenus, validation et écartement. Charges fictives seulement.
  */
@@ -113,14 +113,14 @@ describe('Alertes e-mail entrantes (e2e)', () => {
       expect(await ctx.prisma.listingDraft.count()).toBe(0)
     })
 
-    it('crée un brouillon par annonce, lu par l’IA, doublons signalés, membres prévenus', async () => {
-      // Une annonce déjà suivie avec le même lien : doublon signalé.
+    it('crée une annonce à valider par annonce, lu par l’IA, membres prévenus', async () => {
+      // Une annonce déjà suivie avec le même lien : son prix est relevé.
       await request(ctx.server)
         .post('/listings')
         .set(ctx.auth(richard))
         .send({
           title: 'Déjà suivie',
-          price: 189_000,
+          price: 199_000,
           url: 'https://www.seloger.com/annonces/achat/appartement/talence-33/218765432.htm',
           location: { commune: 'Talence' },
         })
@@ -128,34 +128,57 @@ describe('Alertes e-mail entrantes (e2e)', () => {
       const res = await post(ctx, workspaceId, ALERT).expect(202)
       expect(res.body).toMatchObject({
         candidates: 2,
-        created: 2,
-        skipped: 0,
+        created: 1,
+        skipped: 1,
         extractedBy: 'ai',
       })
-      expect(ctx.ai.messages.parse).toHaveBeenCalledTimes(2)
+      expect(ctx.ai.messages.parse).toHaveBeenCalledTimes(1)
       const drafts = await request(ctx.server)
         .get('/listing-drafts')
         .set(ctx.auth(chloe))
         .expect(200)
-      expect(drafts.body).toHaveLength(2)
-      const talence = drafts.body.find((d: { url: string }) =>
-        d.url.includes('218765432')
-      )
-      expect(talence).toMatchObject({
+      expect(drafts.body).toHaveLength(1)
+      const [pessac] = drafts.body
+      expect(pessac).toMatchObject({
         status: 'pending',
         extractedBy: 'ai',
         emailSubject: ALERT.subject,
-        listing: { price: 189_000 },
+        // Lot 34 : l'expéditeur ne sort plus de la base.
+        emailFrom: null,
       })
-      expect(talence.duplicates[0].title).toBe('Déjà suivie')
+      expect(pessac.url).toContain('218765999')
+      // Une vraie annonce, à valider ; la suivie a le prix de l'alerte.
+      const listings = await request(ctx.server)
+        .get(
+          '/listings?status=to_validate,to_study&fit=in,to_confirm,margin,out'
+        )
+        .set(ctx.auth(chloe))
+        .expect(200)
+      expect(
+        listings.body.items.map(
+          (i: { listing: { status: string; price: number } }) => [
+            i.listing.status,
+            i.listing.price,
+          ]
+        )
+      ).toEqual(
+        expect.arrayContaining([
+          ['to_study', 189_000],
+          ['to_validate', pessac.listing.price],
+        ])
+      )
+      expect(JSON.stringify(listings.body)).not.toContain(ALERT.from)
       // Chacun est prévenu (action du système).
       const bell = await request(ctx.server)
         .get('/notifications')
         .set(ctx.auth(richard))
         .expect(200)
-      expect(bell.body.items[0]).toMatchObject({
-        type: 'drafts_received',
-        title: '2 annonces reçues par e-mail',
+      expect(
+        bell.body.items.find(
+          (i: { type: string }) => i.type === 'drafts_received'
+        )
+      ).toMatchObject({
+        title: '1 annonce reçue par e-mail',
         url: '/annonces?etape=a-valider',
       })
       // La même alerte reçue deux fois ne double pas les brouillons.
@@ -223,55 +246,32 @@ describe('Alertes e-mail entrantes (e2e)', () => {
       expect(again.body).toMatchObject({ created: 0, attached: 0, skipped: 2 })
     })
 
-    it('valide un brouillon en le liant à l’annonce créée, ou l’écarte', async () => {
-      await post(ctx, workspaceId, ALERT).expect(202)
-      const drafts = await request(ctx.server)
-        .get('/listing-drafts')
-        .set(ctx.auth(chloe))
-        .expect(200)
-      const [first, second] = drafts.body as Array<{
-        id: string
-        listing: unknown
-      }>
-      const created = await request(ctx.server)
-        .post('/listings')
-        .set(ctx.auth(chloe))
-        .send(first?.listing as object)
-        .expect(201)
-      await request(ctx.server)
-        .patch(`/listing-drafts/${first?.id}`)
-        .set(ctx.auth(chloe))
-        .send({ status: 'accepted' })
-        .expect(400)
-      const accepted = await request(ctx.server)
-        .patch(`/listing-drafts/${first?.id}`)
-        .set(ctx.auth(chloe))
-        .send({ status: 'accepted', listingId: created.body.listing.id })
-        .expect(200)
-      expect(accepted.body).toMatchObject({
-        status: 'accepted',
-        listingId: created.body.listing.id,
-      })
-      await request(ctx.server)
-        .patch(`/listing-drafts/${first?.id}`)
-        .set(ctx.auth(richard))
-        .send({ status: 'dismissed' })
-        .expect(409)
-      await request(ctx.server)
-        .patch(`/listing-drafts/${second?.id}`)
-        .set(ctx.auth(richard))
-        .send({ status: 'dismissed' })
-        .expect(200)
-      const pending = await request(ctx.server)
-        .get('/listing-drafts')
-        .set(ctx.auth(richard))
-        .expect(200)
-      expect(pending.body).toHaveLength(0)
-      const dismissed = await request(ctx.server)
-        .get('/listing-drafts?status=dismissed')
-        .set(ctx.auth(richard))
-        .expect(200)
-      expect(dismissed.body).toHaveLength(1)
+    it('se garde ou s’écarte comme toute annonce', async () => {
+      const res = await post(ctx, workspaceId, ALERT).expect(202)
+      const [first, second] = res.body.draftIds as string[]
+      const decide = (id: string | undefined, body: object) =>
+        request(ctx.server)
+          .post('/decisions')
+          .set(ctx.auth(chloe))
+          .send({ target: { kind: 'listing', id }, ...body })
+      await decide(first, { choice: 'keep' }).expect(200)
+      await decide(second, { choice: 'discard' }).expect(400)
+      await decide(second, { choice: 'discard', reason: 'trop loin' }).expect(
+        200
+      )
+      const list = async (status: string) =>
+        (
+          await request(ctx.server)
+            .get(`/listing-drafts?status=${status}`)
+            .set(ctx.auth(richard))
+            .expect(200)
+        ).body as { id: string }[]
+      expect(await list('pending')).toHaveLength(0)
+      expect((await list('dismissed')).map(d => d.id)).toEqual([second])
+      expect((await list('accepted')).map(d => d.id)).toEqual([first])
+      // Une écartée n'est jamais reproposée.
+      const again = await post(ctx, workspaceId, ALERT).expect(202)
+      expect(again.body).toMatchObject({ created: 0, skipped: 2 })
     })
 
     it('un e-mail sans annonce reconnue ne crée rien ; un espace inconnu répond 404', async () => {

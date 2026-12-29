@@ -11,6 +11,7 @@ import type {
   VisitUpdate,
   VisitWriteResult,
 } from '@apart/contracts'
+import { taskLabelKey } from '@apart/domain'
 import { ApiError } from './api'
 import {
   opinionAlreadyApplied,
@@ -35,6 +36,7 @@ export interface OutboxApi {
       taskId: string,
       update: { done: boolean }
     ) => Promise<Task>
+    list: (listingId: string) => Promise<Pick<Task, 'id' | 'label'>[]>
   }
   visits: {
     list: (listingId: string) => Promise<Visit[]>
@@ -95,6 +97,10 @@ export class OutboxRefusal extends Error {
 const isStatus = (error: unknown, status: number): boolean =>
   error instanceof ApiError && error.status === status
 
+/** Un conflit sur la même chose ; une annonce fusionnée se règle dans la file. */
+const isConflict = (error: unknown): boolean =>
+  isStatus(error, 409) && !(error as ApiError).mergedIntoId
+
 const visitIdOf = (ctx: ExecuteContext, ref: string): string => {
   const id = resolveVisitRef(ctx.data, ref)
   if (!id) throw new OutboxRefusal('La visite n’est pas encore créée.')
@@ -108,8 +114,7 @@ export async function executeEntry(
   const { op } = entry
   switch (op.kind) {
     case 'task':
-      await ctx.api.tasks.update(op.listingId, op.taskId, { done: op.done })
-      return {}
+      return sendTask(op, ctx)
     case 'visit-create': {
       // Une reprise : la visite a peut-être été créée, la réponse perdue.
       if (entry.attempts > 0) {
@@ -131,7 +136,7 @@ export async function executeEntry(
         })
         return { visitUpdatedAt: saved.visit.updatedAt }
       } catch (error) {
-        if (!isStatus(error, 409)) throw error
+        if (!isConflict(error)) throw error
         const current = await ctx.api.visits.get(op.listingId, visitId)
         if (visitAlreadyApplied(op.changes, current)) {
           return { visitUpdatedAt: current.updatedAt }
@@ -156,7 +161,7 @@ export async function executeEntry(
         })
         return { opinionUpdatedAt: saved.updatedAt }
       } catch (error) {
-        if (!isStatus(error, 409) || !ctx.memberId) throw error
+        if (!isConflict(error) || !ctx.memberId) throw error
         const mine =
           (await ctx.api.opinions.list(op.listingId)).find(
             o => o.memberId === ctx.memberId
@@ -170,6 +175,26 @@ export async function executeEntry(
     case 'photo':
       return sendPhoto(entry, op, ctx)
   }
+}
+
+async function sendTask(
+  op: Extract<OutboxOp, { kind: 'task' }>,
+  ctx: ExecuteContext
+): Promise<OutboxSuccess> {
+  try {
+    await ctx.api.tasks.update(op.listingId, op.taskId, { done: op.done })
+  } catch (error) {
+    // Lot 36 : la fusion laisse une tâche que la fiche gardée a déjà ; c'est
+    // cette dernière qui se coche.
+    if (!op.mergedFrom || !isStatus(error, 404)) throw error
+    const key = taskLabelKey(op.label)
+    const same = (await ctx.api.tasks.list(op.listingId)).find(
+      task => taskLabelKey(task.label) === key
+    )
+    if (!same) throw error
+    await ctx.api.tasks.update(op.listingId, same.id, { done: op.done })
+  }
+  return {}
 }
 
 async function sendPhoto(
@@ -206,7 +231,7 @@ async function sendPhoto(
       return await complete(progress.photoId)
     } catch (error) {
       if (isStatus(error, 404)) progress = null
-      else if (!isStatus(error, 409)) throw error
+      else if (!isConflict(error)) throw error
     }
   }
   if (!progress) {

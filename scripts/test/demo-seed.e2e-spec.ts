@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createE2eDatabase } from '../../apps/api/test/e2e-database.js'
 import type { E2eDatabase } from '../../apps/api/test/e2e-database.js'
 import { buildDemoDataset } from '../lib/demo/dataset.js'
+import { duplicateGroupsOf } from '@apart/domain'
 import { DEMO_WORKSPACE_ID, demoId } from '../lib/demo/ids.js'
 import { DemoSeedConflict, writeDemoDataset } from '../lib/demo/write.js'
 
@@ -87,9 +88,11 @@ describe('seed de démonstration (e2e, PostGIS)', () => {
     const dataset = buildDemoDataset(NOW)
     const report = await writeDemoDataset(db.prisma, dataset, AUTH, NOW)
     const c = await counts()
+    // Lot 34 : six annonces à valider et une écartée à cette étape sont de
+    // vraies annonces, à côté des annonces suivies.
+    const found = 7
     expect(c).toMatchObject({
-      listings: dataset.listings.length,
-      located: dataset.listings.length,
+      listings: dataset.listings.length + found,
       members: 2,
       polygons: 1,
       other_listings: 1,
@@ -101,19 +104,33 @@ describe('seed de démonstration (e2e, PostGIS)', () => {
     // tram B : Talence Forum et Peixotto ; rive droite : le T3 de Cenon et sa
     // première annonce (lot 15, vendue ou retirée) à confirmer (au quartier,
     // sans adresse, dans la marge de 400 m).
-    expect(c.fits).toBe(dataset.listings.length * dataset.criteria.length)
-    expect(c.matches).toBe(7)
-    expect(report.criteriaMatches).toBe(7)
-    expect(report.criteriaFit).toMatchObject({ margin: 1, to_confirm: 2 })
+    expect(c.fits).toBe(
+      (dataset.listings.length + found) * dataset.criteria.length
+    )
+    expect(
+      await db.prisma.criteriaMatch.count({
+        where: { listing: { neverKept: false }, level: { not: 'out' } },
+      })
+    ).toBe(7)
+    // Lot 34 : les annonces trouvées sont comparées aussi, sans rien au
+    // journal ni aux notifications.
+    expect(c.matches).toBe(15)
+    expect(report.criteriaMatches).toBe(15)
+    expect(
+      await db.prisma.notification.count({
+        where: { listing: { neverKept: true }, type: 'criteria_matched' },
+      })
+    ).toBe(0)
+    expect(report.criteriaFit).toMatchObject({ margin: 2, to_confirm: 5 })
     expect(c.notifications).toBeGreaterThan(20)
     expect(c.unread).toBeGreaterThan(0)
     expect(c.visits).toBe(8)
-    // Lot 16 : deux explorations fictives, leurs lignes et leurs brouillons ;
+    // Lot 16 : deux explorations fictives, leurs lignes et leurs annonces ;
     // à valider : l'alerte e-mail et les cinq de la dernière exploration
-    // (lot 18 : dont un doublon par la référence ; un brouillon reconnu,
-    // rattaché d'office).
+    // (lot 18 : dont un doublon par la référence ; une reconnue,
+    // rattachée d'office).
     expect(report.explorations).toBe(2)
-    expect(report.drafts).toBe(8)
+    expect(report).toMatchObject({ toValidate: 6, foundDiscarded: 1 })
     expect(
       await db.prisma.exploration.count({
         where: { workspaceId: DEMO_WORKSPACE_ID },
@@ -124,15 +141,37 @@ describe('seed de démonstration (e2e, PostGIS)', () => {
         where: { exploration: { workspaceId: DEMO_WORKSPACE_ID } },
       })
     ).toBe(15)
-    expect(
-      await db.prisma.listingDraft.count({
-        where: { workspaceId: DEMO_WORKSPACE_ID, status: 'pending' },
-      })
-    ).toBe(6)
+    const toValidate = await db.prisma.listing.findMany({
+      where: { workspaceId: DEMO_WORKSPACE_ID, status: 'to_validate' },
+      include: { drafts: true, links: true, tasks: true },
+    })
+    expect(toValidate).toHaveLength(6)
+    for (const listing of toValidate) {
+      expect(listing.neverKept).toBe(true)
+      expect(listing.links).toHaveLength(1)
+      expect(listing.tasks).toHaveLength(0)
+      // Sa trace de découverte, sous le même identifiant.
+      expect(listing.drafts.map(d => [d.id, d.status])).toEqual([
+        [listing.id, 'accepted'],
+      ])
+    }
+    const pairs = await db.prisma.duplicatePair.findMany({
+      where: { workspaceId: DEMO_WORKSPACE_ID, verdict: 'pending' },
+    })
+    expect(pairs).toHaveLength(2)
+    // Lot 36 : les deux questions portent sur le même bien, un groupe de trois.
+    const groups = duplicateGroupsOf(
+      pairs.map(pair => ({
+        listingAId: pair.listingAId,
+        listingBId: pair.listingBId,
+        askedAt: pair.createdAt.toISOString(),
+      }))
+    )
+    expect(groups.map(group => group.ids.length)).toEqual([3])
     // Lot 18 : un lien d'origine par annonce et quatre liens ajoutés, chaque
     // vérification sur un lien, le lien rattaché d'office et son brouillon
     // reconnu ; le nom de l'agence est sur l'annonce, jamais dans le contact.
-    expect(report.links).toBe(dataset.listings.length + 4)
+    expect(report.links).toBe(dataset.listings.length + 4 + found)
     expect(
       await db.prisma.listingLink.count({
         where: { workspaceId: DEMO_WORKSPACE_ID },

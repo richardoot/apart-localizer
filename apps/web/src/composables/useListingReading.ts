@@ -6,6 +6,7 @@ import type {
   TargetPrice,
 } from '@apart/contracts'
 import {
+  knownMetrics,
   monthlyPaymentSplit,
   priceGauge,
   profitabilityChecks,
@@ -42,7 +43,7 @@ export function readingOf(
   const metrics = evaluation.metrics
   const atTarget = target?.atTarget ?? null
   return {
-    checks: profitabilityChecks(metrics, assumptions),
+    checks: profitabilityChecks(knownMetrics(metrics), assumptions),
     atTargetChecks: atTarget
       ? profitabilityChecks(atTarget, assumptions)
       : null,

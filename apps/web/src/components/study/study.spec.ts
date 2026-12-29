@@ -130,6 +130,24 @@ function mountPanel(panel: Panel) {
   }
 }
 
+describe('sans prix ou sans loyer', () => {
+  it('ni coût d’occupation, ni projection inventés', () => {
+    const without = (over: object) => ({
+      listingId: item.listing.id,
+      title: item.listing.title,
+      input: { ...input, financials: { ...input.financials, ...over } },
+      assumptions: A,
+    })
+    const occupancy = mount(OccupancyPanel, { props: without({ price: 0 }) })
+    expect(occupancy.text()).toContain('Prix à renseigner')
+    for (const over of [{ price: 0 }, { targetRent: 0 }]) {
+      const wrapper = mount(ProjectionPanel, { props: without(over) })
+      expect(wrapper.text()).toContain('la projection ne se calcule')
+      expect(wrapper.text()).not.toContain('TRI')
+    }
+  })
+})
+
 describe('panneaux de l’étude (lot 5, onglet Budget au lot 19)', () => {
   beforeEach(() => {
     vi.clearAllMocks()

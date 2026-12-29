@@ -215,7 +215,7 @@ describe('Doublons : contradictions et blocage (e2e)', () => {
       expect.objectContaining({
         listingId: trackedId,
         certain: false,
-        score: 0.8,
+        score: 0.77,
         reasons: [
           expect.objectContaining({ kind: 'same_commune_price_surface' }),
         ],
@@ -277,9 +277,10 @@ describe('Doublons : contradictions et blocage (e2e)', () => {
   it('create_listing (MCP) : un doublon probable devient une question (lot 30), ignoreDuplicates la déclare distincte', async () => {
     const listing = {
       title: '[Exemple] T3 Mérignac 61 m²',
-      price: 204_000,
+      price: 205_000,
       surface: 61,
       rooms: 3,
+      floor: 1,
       location: { commune: 'Mérignac' },
     }
     const asked = await callTool(richard, 'create_listing', {

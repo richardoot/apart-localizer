@@ -1,5 +1,9 @@
 import { z } from 'zod'
-import { ActivityChannelSchema, ListingStatusSchema } from './enums.js'
+import {
+  ActivityChannelSchema,
+  CatchingUpSchema,
+  ListingStatusSchema,
+} from './enums.js'
 import type { ListingStatus } from './enums.js'
 
 /**
@@ -26,7 +30,7 @@ export const WorkflowStageSchema = z
     'archives',
   ])
   .describe(
-    "Étape du suivi, identifiant d'URL (`?etape=`) : à valider (brouillons en attente), à étudier, à visiter, visitées, offres, archives"
+    "Étape du suivi, identifiant d'URL (`?etape=`) : à valider (annonces trouvées, pas encore suivies), à étudier, à visiter, visitées, offres, archives"
   )
 export type WorkflowStage = z.infer<typeof WorkflowStageSchema>
 
@@ -55,7 +59,7 @@ export const WORKFLOW_STAGE_QUESTIONS: Record<WorkflowStage, string> = {
 
 export const WORKFLOW_STAGE_INTROS: Record<WorkflowStage, string> = {
   'a-valider':
-    'Les brouillons de Claude et des alertes. Une annonce n’entre dans le suivi que si tout le monde est d’accord.',
+    'Ce que Claude et les alertes ont trouvé. Une annonce n’entre dans le suivi que si tout le monde est d’accord.',
   'a-etudier':
     'On regarde les chiffres et la fiche, puis on décide : on visite ou on écarte.',
   'a-visiter': 'Les annonces sans date d’abord, puis les visites dans l’ordre.',
@@ -65,11 +69,9 @@ export const WORKFLOW_STAGE_INTROS: Record<WorkflowStage, string> = {
   archives: 'Rien n’est perdu : une annonce écartée se repêche à tout moment.',
 }
 
-/** Les statuts de chaque étape d'annonces (« À valider » = les brouillons). */
-export const STAGE_STATUSES: Record<
-  Exclude<WorkflowStage, 'a-valider'>,
-  readonly ListingStatus[]
-> = {
+/** Les statuts de chaque étape. */
+export const STAGE_STATUSES: Record<WorkflowStage, readonly ListingStatus[]> = {
+  'a-valider': ['to_validate'],
   'a-etudier': ['to_study'],
   'a-visiter': ['to_visit'],
   visitees: ['visited'],
@@ -89,20 +91,22 @@ export const TRIAGE_STAGES: readonly WorkflowStage[] = [
 
 export const DecisionTargetKindSchema = z
   .enum(['listing', 'draft'])
-  .describe('Ce que la décision vise : une annonce suivie, ou un brouillon')
+  .describe(
+    'Ce que la décision vise : une annonce ; `draft` (avant le lot 34) reste accepté en entrée et désigne l’annonce à valider du même identifiant'
+  )
 export type DecisionTargetKind = z.infer<typeof DecisionTargetKindSchema>
 
 export const DecisionChoiceSchema = z
   .enum(['keep', 'to_visit', 'discard'])
   .describe(
-    'Le choix : keep (un brouillon devient une annonce à étudier ; une annonce reste où elle est), to_visit (passer À visiter), discard (écarter)'
+    'Le choix : keep (une annonce à valider passe à étudier ; une autre reste où elle est), to_visit (passer À visiter), discard (écarter)'
   )
 export type DecisionChoice = z.infer<typeof DecisionChoiceSchema>
 
 export const DecisionStateSchema = z
   .enum(['open', 'to_settle', 'applied', 'withdrawn', 'stale'])
   .describe(
-    'État d’une proposition : ouverte (en attente des autres membres), à trancher ensemble (les choix diffèrent), appliquée, retirée par son auteur, caduque (l’annonce ou le brouillon a changé entre-temps)'
+    'État d’une proposition : ouverte (en attente des autres membres), à trancher ensemble (les choix diffèrent), appliquée, retirée par son auteur, caduque (l’annonce a changé entre-temps)'
   )
 export type DecisionState = z.infer<typeof DecisionStateSchema>
 
@@ -157,9 +161,10 @@ const SessionIdSchema = z
   )
 
 /**
- * `POST /decisions` : garder ou écarter un brouillon, passer une annonce À
+ * `POST /decisions` : garder une annonce à valider, passer une annonce À
  * visiter, écarter une annonce. Une proposition si l'espace décide à
- * plusieurs, sinon appliqué tout de suite.
+ * plusieurs, sinon appliqué tout de suite. Le statut de l'annonce dit si le
+ * choix a un sens (`decisionChoiceRefusal`, `domain`).
  */
 export const DecisionInputSchema = z
   .object({
@@ -181,20 +186,6 @@ export const DecisionInputSchema = z
         code: 'custom',
         path: ['reason'],
         message: 'Écarter demande une raison',
-      })
-    }
-    if (value.target.kind === 'draft' && value.choice === 'to_visit') {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['choice'],
-        message: 'Un brouillon se garde ou s’écarte',
-      })
-    }
-    if (value.target.kind === 'listing' && value.choice === 'keep') {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['choice'],
-        message: 'Une annonce passe À visiter ou s’écarte',
       })
     }
   })
@@ -303,7 +294,7 @@ export const DecisionProposalSchema = z.object({
   target: DecisionTargetKindSchema,
   listingId: z.string().uuid().nullable(),
   draftId: z.string().uuid().nullable(),
-  title: z.string().describe('Le titre de l’annonce ou du brouillon'),
+  title: z.string().describe('Le titre de l’annonce'),
   choice: DecisionChoiceSchema,
   choiceLabel: z.string().describe('« À visiter », « Écarter »'),
   reason: z.string().nullable(),
@@ -311,7 +302,7 @@ export const DecisionProposalSchema = z.object({
   resolution: DecisionResolutionSchema.nullable(),
   appliedChoice: DecisionChoiceSchema.nullable(),
   fromStatus: ListingStatusSchema.nullable().describe(
-    'Le statut de l’annonce au moment de la proposition ; null pour un brouillon'
+    'Le statut de l’annonce au moment de la proposition ; null pour une proposition close d’avant le lot 34'
   ),
   fromStage: WorkflowStageSchema,
   author: MemberRefSchema.nullable(),
@@ -353,17 +344,8 @@ export const DecisionResultSchema = z.object({
   outcome: DecisionOutcomeSchema,
   message: z.string().describe('La phrase à montrer à l’écran'),
   proposal: DecisionProposalSchema.nullable(),
-  listingId: z
-    .string()
-    .uuid()
-    .nullable()
-    .describe('L’annonce concernée, ou celle que le brouillon vient de créer'),
+  listingId: z.string().uuid().nullable().describe('L’annonce concernée'),
   draftId: z.string().uuid().nullable(),
-  createdListing: z
-    .boolean()
-    .describe(
-      'Vrai si un brouillon vient de devenir une annonce : rien à annuler'
-    ),
   undoable: z.boolean().describe('Vrai si « Annuler » est offert'),
 })
 export type DecisionResult = z.infer<typeof DecisionResultSchema>
@@ -386,6 +368,7 @@ export const WorkflowStageCountSchema = z.object({
 export type WorkflowStageCount = z.infer<typeof WorkflowStageCountSchema>
 
 export const WorkflowAgendaKeySchema = z.enum([
+  'duplicates',
   'to_sort',
   'to_confirm',
   'to_settle',
@@ -409,6 +392,8 @@ export type WorkflowAgendaKey = z.infer<typeof WorkflowAgendaKeySchema>
  */
 export const STAGE_AGENDA_KEYS: readonly WorkflowAgendaKey[] = [
   'counter_offers',
+  // Lot 36 : une fiche en double fausse le tri, elle passe avant.
+  'duplicates',
   'to_sort',
   'to_confirm',
   'to_settle',
@@ -489,6 +474,7 @@ export const WorkflowOverviewSchema = z.object({
   }).describe(
     'Lot 23 : les tâches ouvertes et en retard (chiffres de l’accueil)'
   ),
+  catchingUp: CatchingUpSchema,
 })
 export type WorkflowOverview = z.infer<typeof WorkflowOverviewSchema>
 

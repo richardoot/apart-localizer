@@ -13,6 +13,7 @@ export type ListingSource = z.infer<typeof ListingSourceSchema>
 
 export const ListingStatusSchema = z
   .enum([
+    'to_validate',
     'to_study',
     'to_visit',
     'visited',
@@ -23,11 +24,12 @@ export const ListingStatusSchema = z
     'sold_or_withdrawn',
   ])
   .describe(
-    'Étape du suivi : à étudier, à visiter, visité, offre faite, offre acceptée, offre refusée, écarté, vendu ou retiré'
+    'Étape du suivi : à valider (trouvée par Claude ou reçue par une alerte e-mail, pas encore suivie : un membre la garde ou l’écarte), à étudier, à visiter, visité, offre faite, offre acceptée, offre refusée, écarté, vendu ou retiré'
   )
 export type ListingStatus = z.infer<typeof ListingStatusSchema>
 
 export const LISTING_STATUS_LABELS: Record<ListingStatus, string> = {
+  to_validate: 'À valider',
   to_study: 'À étudier',
   to_visit: 'À visiter',
   visited: 'Visité',
@@ -83,7 +85,7 @@ export type DpeClass = z.infer<typeof DpeClassSchema>
 export const FieldSourceSchema = z
   .enum(['listing', 'user', 'ai', 'open_data', 'estimated', 'agency'])
   .describe(
-    "Provenance d'une valeur : lue dans l'annonce, saisie par un membre, extraite par l'IA, issue de données ouvertes, estimée faute de saisie, ou donnée par l'annonceur en réponse à une question (agence ou vendeur, lot 17)"
+    "Provenance d'une valeur : lue dans l'annonce, saisie par un membre, extraite par l'IA, issue de données ouvertes, estimée faute de saisie, ou donnée par l'annonceur en réponse à une question (agence ou vendeur)"
   )
 export type FieldSource = z.infer<typeof FieldSourceSchema>
 
@@ -362,3 +364,11 @@ export const DpeSearchStatusSchema = z
     'Résultat d’une recherche de DPE à l’ADEME : vérifié (appliqué), un candidat, plusieurs candidats à départager, aucun, service indisponible'
   )
 export type DpeSearchStatus = z.infer<typeof DpeSearchStatusSchema>
+
+/** Lot 34 : la lecture ne montre pas encore tout, à relire bientôt ; absent d'habitude. */
+export const CatchingUpSchema = z
+  .literal(true)
+  .optional()
+  .describe(
+    'Présent quand des annonces d’avant sont encore en cours de reprise : ces chiffres sont à relire dans un instant'
+  )

@@ -65,6 +65,7 @@ import {
   toAgencyRequestDto,
   toListingContactDto,
 } from './agency-requests.mapper'
+import { assertListingOpen } from '../listings/merged-guard'
 
 type WriteChannel = Extract<ActivityChannel, 'web' | 'mcp'>
 
@@ -148,6 +149,7 @@ export class AgencyRequestsService {
     listingId: string,
     input: ListingContactInput
   ): Promise<ListingContactDto> {
+    await assertListingOpen(this.prisma, member, listingId)
     const listing = await this.loadListing(member, listingId)
     const before = listing.contact
     // Lot 18 : le nom de l'agence est celui de l'annonce (une seule source).
@@ -226,7 +228,12 @@ export class AgencyRequestsService {
     const listing = await this.loadListing(member, listingId)
     if (!listing.contact) return
     await this.prisma.$transaction(async tx => {
-      await tx.listingContact.delete({ where: { listingId } })
+      // Lot 36 : une fusion l'a peut-être complété ; l'original part aussi.
+      await tx.listingContact.deleteMany({
+        where: {
+          OR: [{ listingId }, { listing: { mergedIntoId: listingId } }],
+        },
+      })
       await this.activity.record(
         {
           workspaceId: member.workspaceId,
@@ -979,6 +986,7 @@ export class AgencyRequestsService {
     signature: string,
     earlier: readonly DraftPlan[]
   ): Promise<DraftPlan> {
+    await assertListingOpen(this.prisma, member, item.listingId)
     const listing = await this.loadListing(member, item.listingId)
     const tasks = listing.tasks.map(toTaskDto)
     const replaced = item.replaces

@@ -24,6 +24,7 @@ import type {
   PerimeterType,
   Verdict,
 } from '@apart/contracts'
+import { priceKnown } from './known-figures.js'
 import { formatEuros } from './format.js'
 import { normalizeCommune } from './rent-control.js'
 
@@ -86,6 +87,7 @@ export const NO_MEASURES: CriteriaFitMeasures = {
 
 /** Ce que les filtres d'un critère lisent d'une annonce évaluée. */
 export interface CriteriaFitCandidate {
+  /** Le prix affiché ; 0 s'il n'a pas été lu : « à confirmer ». */
   price: number
   surface: number | null
   rooms: number | null
@@ -512,6 +514,16 @@ function priceMaxCheck(
     share > 0
       ? `Marge jusqu’à ${formatEuros(max * (1 + share))}.`
       : 'Sans marge.'
+  if (!priceKnown({ price })) {
+    return check({
+      key: 'price_max',
+      level: 'to_confirm',
+      label,
+      value: 'inconnu',
+      detail,
+      reason: `prix inconnu (maximum ${formatEuros(max)})`,
+    })
+  }
   if (price <= max + EPSILON) {
     return check({ key: 'price_max', level: 'in', label, value, detail })
   }
@@ -538,6 +550,16 @@ function priceMinCheck(
     share > 0
       ? `Marge jusqu’à ${formatEuros(min * (1 - share))}.`
       : 'Sans marge.'
+  if (!priceKnown({ price })) {
+    return check({
+      key: 'price_min',
+      level: 'to_confirm',
+      label,
+      value: 'inconnu',
+      detail,
+      reason: `prix inconnu (minimum ${formatEuros(min)})`,
+    })
+  }
   if (price >= min - EPSILON) {
     return check({ key: 'price_min', level: 'in', label, value, detail })
   }
@@ -788,9 +810,12 @@ export function keptLabel(kept: CriteriaFitKept): string {
   return `Gardée dans la liste : ${CRITERIA_FIT_KEPT_LABELS[kept]}`
 }
 
+const NOT_COMPARED = 'pas encore comparée aux critères'
+
 /**
  * L'adéquation d'une annonce à partir de son détail par critère actif :
- * aucun critère actif = « dans les critères » (rien ne disparaît).
+ * aucun critère actif = « dans les critères » (rien ne disparaît) ; pas
+ * encore comparée = « à confirmer », jamais « dans les critères ».
  */
 export function listingCriteriaFit(input: {
   entries: readonly CriteriaFitEntry[]
@@ -798,9 +823,15 @@ export function listingCriteriaFit(input: {
   origin?: ListingCriteriaFit['origin']
   status: ListingStatus
   plannedVisits: number
+  /** Lot 34 : enregistrée, son adéquation n'est pas encore calculée. */
+  notCompared?: boolean
 }): ListingCriteriaFit {
   const best = bestFit(input.entries)
-  if (!best) return { ...NO_CRITERIA_FIT }
+  if (!best) {
+    return input.notCompared
+      ? { ...NO_CRITERIA_FIT, level: 'to_confirm', reasons: [NOT_COMPARED] }
+      : { ...NO_CRITERIA_FIT }
+  }
   return {
     level: best.level,
     activeCriteria: input.entries.length,
@@ -860,7 +891,12 @@ export function fitForCriteria(
   plannedVisits: number
 ): ListingCriteriaFit {
   const entry = fit.criteria.find(c => c.criteriaId === criteriaId)
-  if (!entry) return { ...fit, level: 'in', kept: null }
+  if (!entry) {
+    // Jamais comparée : son niveau reste « à confirmer », pas « dans ».
+    return fit.criteria.length === 0
+      ? { ...fit, kept: null }
+      : { ...fit, level: 'in', kept: null }
+  }
   return {
     ...fit,
     level: entry.level,
@@ -1086,7 +1122,10 @@ export function criteriaFitHistory(
 ): FitHistoryItem[] {
   const items: FitHistoryItem[] = []
   for (const event of events) {
-    if (event.action === 'listing.created') {
+    if (
+      event.action === 'listing.created' ||
+      event.action === 'listing.found'
+    ) {
       items.push({ at: event.createdAt, what: 'Enregistrée', why: '' })
       continue
     }

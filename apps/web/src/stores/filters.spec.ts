@@ -56,7 +56,7 @@ describe('filtres ⇄ URL', () => {
       status: ['offer_made', 'offer_accepted'],
       fit: ['in', 'to_confirm', 'margin', 'out'],
     })
-    expect(stageApiFilters('a-valider').status).toEqual([])
+    expect(stageApiFilters('a-valider').status).toEqual(['to_validate'])
   })
 
   it('écrit une URL courte : défauts omis, vue seulement hors liste', () => {

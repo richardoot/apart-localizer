@@ -17,8 +17,24 @@ export const ListingMergeResultSchema = z.object({
   merge: ListingMergeRecordSchema,
   listing: EvaluatedListingSchema.describe('La fiche gardée après l’écriture'),
   summary: z.string().describe('Ce qui a été fait, en une phrase'),
+  priceText: z
+    .string()
+    .nullable()
+    .describe('Lot 36 : le prix retenu, si les deux fiches différaient'),
 })
 export type ListingMergeResult = z.infer<typeof ListingMergeResultSchema>
+
+/** Lot 36 : ce que la fusion d'un groupe a fait, en une transaction. */
+export const ListingMergeGroupResultSchema = z.object({
+  merges: z
+    .array(ListingMergeRecordSchema)
+    .describe('Une fusion par fiche absorbée, dans l’ordre (pour « Annuler »)'),
+  listing: EvaluatedListingSchema.describe('La fiche gardée après l’écriture'),
+  summary: z.string().describe('Ce qui a été fait, en une phrase'),
+})
+export type ListingMergeGroupResult = z.infer<
+  typeof ListingMergeGroupResultSchema
+>
 
 /** Ce qu'un ajout ou un retrait d'agence a fait. */
 export const ListingSellerWriteResultSchema = z.object({

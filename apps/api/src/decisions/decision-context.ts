@@ -1,4 +1,4 @@
-import { ListingInputSchema } from '@apart/contracts'
+import { ListingInputSchema, withReadableUrl } from '@apart/contracts'
 import type { ActivityChannel, DecisionProposal } from '@apart/contracts'
 import { choiceLabel, decisionProposalView } from '@apart/domain'
 import type {
@@ -73,7 +73,7 @@ export async function loadDecisionContext(
 
 /** Le titre d'un brouillon, lu dans sa fiche pré-remplie. */
 export function draftTitleOf(input: unknown): string {
-  const parsed = ListingInputSchema.safeParse(input)
+  const parsed = ListingInputSchema.safeParse(withReadableUrl(input))
   return parsed.success ? parsed.data.title : 'Annonce reçue'
 }
 
@@ -155,10 +155,7 @@ export async function closeOpenDecisionsAsStale(
         action: 'decision.stale',
         after: {
           proposalId: row.id,
-          choiceLabel: choiceLabel(
-            row.listingId ? 'listing' : 'draft',
-            row.choice
-          ),
+          choiceLabel: choiceLabel(row.choice, row.fromStatus),
           why: input.why,
         },
       },
@@ -209,10 +206,7 @@ export async function withdrawDecisionsOf(
         action: 'decision.withdrawn',
         after: {
           proposalId: row.id,
-          choiceLabel: choiceLabel(
-            row.listingId ? 'listing' : 'draft',
-            row.choice
-          ),
+          choiceLabel: choiceLabel(row.choice, row.fromStatus),
           via: 'departure',
           notified: false,
         },

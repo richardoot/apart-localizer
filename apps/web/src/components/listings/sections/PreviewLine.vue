@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import { knownMetrics } from '@apart/domain'
   import { computed } from 'vue'
   import { useListingEditor } from '@/composables/useListingEditor'
   import { formatEuros, formatEurosPerMonth } from '@/lib/format'
@@ -10,9 +11,10 @@
    * `domain` (aucun appel réseau), comme à l'enregistrement.
    */
   const editor = useListingEditor()
-  const metrics = computed(
-    () => editor.preview.value.evaluation?.metrics ?? null
-  )
+  const metrics = computed(() => {
+    const raw = editor.preview.value.evaluation?.metrics
+    return raw ? knownMetrics(raw) : null
+  })
 </script>
 
 <template>

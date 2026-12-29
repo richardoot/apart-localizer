@@ -10,6 +10,7 @@ import type {
   TriState,
 } from '@apart/contracts'
 import { formatEuros, formatPercent } from './format.js'
+import { profitabilityKnown } from './known-figures.js'
 import { rentalStartYear } from './study-input.js'
 
 /**
@@ -239,7 +240,15 @@ export function rentalChecks(
   }
 
   // 8. Effort une fois loué
-  if (-metrics.effort > a.maxMonthlyEffort) {
+  if (!profitabilityKnown(metrics)) {
+    checks.push(
+      check(
+        'effort',
+        'unknown',
+        'Effort mensuel une fois loué à calculer : il manque le prix ou le loyer visé.'
+      )
+    )
+  } else if (-metrics.effort > a.maxMonthlyEffort) {
     checks.push(
       check(
         'effort',

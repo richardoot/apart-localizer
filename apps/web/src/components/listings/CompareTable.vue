@@ -21,10 +21,14 @@
     LISTING_STATUS_LABELS,
     RENTAL_VERDICT_LABELS,
     TARGET_CRITERION_LABELS,
-    VERDICT_LABELS,
   } from '@/lib/labels'
   import type { CostBasis } from '@/lib/labels'
-  import { bestCommonIndexes, precisionBadge } from '@apart/domain'
+  import {
+    bestCommonIndexes,
+    knownMetrics,
+    precisionBadge,
+    verdictLabel,
+  } from '@apart/domain'
   import {
     commonScoreText,
     compareCell,
@@ -55,6 +59,7 @@
     value: (item: CompareItem) => string
   }
 
+  const figures = (item: CompareItem) => knownMetrics(item.evaluation.metrics)
   const rows = computed<Row[]>(() => [
     {
       key: 'status',
@@ -79,7 +84,7 @@
       key: 'price',
       label: 'Prix',
       basis: 'price',
-      value: i => formatEuros(i.listing.price),
+      value: i => formatEuros(figures(i).price),
     },
     {
       key: 'surface',
@@ -91,32 +96,32 @@
       label: 'Prix au m²',
       best: 'pricePerM2',
       basis: 'price',
-      value: i => formatEurosPerM2(i.evaluation.metrics.pricePerM2),
+      value: i => formatEurosPerM2(figures(i).pricePerM2),
     },
     { key: 'dpe', label: 'DPE', value: i => i.listing.dpeClass ?? '—' },
     {
       key: 'rent',
       label: 'Loyer retenu',
-      value: i => formatEurosPerMonth(i.evaluation.metrics.rent),
+      value: i => formatEurosPerMonth(figures(i).rent),
     },
     {
       key: 'totalCost',
       label: 'Coût tout compris',
       basis: 'all_in',
-      value: i => formatEuros(i.evaluation.metrics.totalCost),
+      value: i => formatEuros(figures(i).totalCost),
     },
     {
       key: 'monthlyPayment',
       label: 'Mensualité',
       basis: 'all_in',
-      value: i => formatEurosPerMonth(i.evaluation.metrics.monthlyPayment),
+      value: i => formatEurosPerMonth(figures(i).monthlyPayment),
     },
     {
       key: 'grossYield',
       label: 'Rendement brut',
       best: 'grossYield',
       basis: 'all_in',
-      value: i => formatPercent(i.evaluation.metrics.grossYield),
+      value: i => formatPercent(figures(i).grossYield),
     },
     {
       key: 'netYield',
@@ -124,21 +129,21 @@
       best: 'netYield',
       basis: 'all_in',
       value: i =>
-        `${i.evaluation.metrics.propertyTaxEstimated ? '≈ ' : ''}${formatPercent(i.evaluation.metrics.netYield)}`,
+        `${figures(i).propertyTaxEstimated && Number.isFinite(figures(i).netYield) ? '≈ ' : ''}${formatPercent(figures(i).netYield)}`,
     },
     {
       key: 'effort',
       label: 'Effort mensuel',
       best: 'effort',
       basis: 'all_in',
-      value: i => formatEurosPerMonth(i.evaluation.metrics.effort),
+      value: i => formatEurosPerMonth(figures(i).effort),
     },
     // Lot 25 : les trois jugements, étiquetés et dans leur ordre.
     {
       key: 'verdict',
       label: JUDGEMENT_LABELS.profitability,
       best: 'score',
-      value: i => VERDICT_LABELS[i.evaluation.metrics.verdict],
+      value: i => verdictLabel(figures(i).verdict),
     },
     {
       key: 'fit',
@@ -288,7 +293,7 @@
       role="region"
       aria-label="Comparaison des annonces"
       tabindex="0"
-      class="relative overflow-x-auto overscroll-x-contain rounded-2xl border border-line bg-surface focus-visible:outline-2 focus-visible:outline-accent"
+      class="relative isolate overflow-x-auto overscroll-x-contain rounded-2xl border border-line bg-surface focus-visible:outline-2 focus-visible:outline-accent"
     >
       <table class="w-full text-sm" data-testid="compare-table">
         <thead class="bg-surface-2 text-left text-xs text-muted">

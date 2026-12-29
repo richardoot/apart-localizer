@@ -97,7 +97,6 @@ const card = (over: Partial<DecisionCard> = {}): DecisionCard => ({
     title: '[Exemple] T3 Mérignac',
     status: 'to_study',
   }),
-  draft: null,
   ...over,
 })
 
@@ -130,7 +129,6 @@ describe('À trancher ensemble', () => {
     actions.resolve.mockResolvedValue({
       outcome: 'applied',
       message: 'C’est appliqué.',
-      createdListing: false,
     })
     actions.undo.mockResolvedValue({ outcome: 'waiting' })
     const wrapper = mount(SettlePage, { global: { stubs } })
@@ -164,11 +162,10 @@ describe('À trancher ensemble', () => {
     expect(wrapper.find('[data-action="later"]').exists()).toBe(true)
   })
 
-  it('caduque : l’interface le dit ; un brouillon créé n’offre pas Annuler', async () => {
+  it('caduque : l’interface le dit, sans Annuler', async () => {
     actions.resolve.mockResolvedValueOnce({
       outcome: 'stale',
       message: 'Cette proposition est caduque.',
-      createdListing: false,
     })
     const wrapper = mount(SettlePage, { global: { stubs } })
     await wrapper.get('[data-settle-choice="discard"]').trigger('click')

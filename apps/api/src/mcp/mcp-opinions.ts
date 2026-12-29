@@ -15,6 +15,8 @@ import {
   joinFrench,
   resolveOpinionCriterion,
   visibleOpinionCriteria,
+  externalText,
+  composedText,
 } from '@apart/domain'
 import type { Member } from '../generated/prisma'
 import type { ListingsService } from '../listings/listings.service'
@@ -156,7 +158,7 @@ export async function addOpinion(
     criteria.length === 0
   ) {
     return refusal(
-      'Rien à enregistrer : donnez une note globale (`rating`), une phrase (`text`) ou des notes par critère (`criteria`) dictées par le membre.'
+      'Rien à enregistrer : donne une note globale (`rating`), une phrase (`text`) ou des notes par critère (`criteria`) dictées par le membre.'
     )
   }
   const opinionContext = await ctx.opinions.context(me.workspaceId)
@@ -203,20 +205,23 @@ export async function addOpinion(
   const unrated = shown.filter(
     c => !opinion.scores.some(s => s.key === c.key && s.score !== null)
   )
+  const text = input.text ? externalText(input.text) : input.text
   const summary = [
-    `C'est noté pour ${me.displayName} (notes dictées)${said.length ? ` : ${said.join(', ')}` : ''}.`,
+    `C'est noté pour ${me.displayName} (notes dictées)${said.length ? ` : ${externalText(said.join(', '), 1500)}` : ''}.`,
     input.rating !== undefined
       ? `Note globale : ${input.rating > 0 ? `${input.rating}/5` : 'aucune'}.`
       : null,
     input.text !== undefined
       ? input.text
-        ? `Phrase : « ${input.text} ».`
+        ? `Phrase : « ${text} ».`
         : 'Phrase effacée.'
       : null,
     unrated.length
-      ? `Sans avis : ${unrated.map(c => criterionLower(c.label)).join(', ')}.`
+      ? `Sans avis : ${externalText(unrated.map(c => criterionLower(c.label)).join(', '))}.`
       : null,
-    item.opinionSummary ? `Bilan : ${item.opinionSummary.sentence}` : null,
+    item.opinionSummary
+      ? `Bilan : ${composedText(item.opinionSummary.sentence)}`
+      : null,
   ]
     .filter(Boolean)
     .join(' ')

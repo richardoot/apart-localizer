@@ -1,12 +1,14 @@
-import { LISTING_FIELD_LABELS } from '@apart/contracts'
+import { LISTING_FIELD_LABELS, LISTING_STATUS_LABELS } from '@apart/contracts'
 import type {
   FieldProvenanceMap,
   FieldSource,
   ListingInput,
   ListingLocationInput,
+  ListingStatus,
   ListingUpdate,
   RentalPlanInput,
 } from '@apart/contracts'
+import { maskContacts } from './listing-checks.js'
 import { REFERENCE_RENT_KEY } from './rent-reference.js'
 
 /**
@@ -69,6 +71,18 @@ export function describeUnsupportedEstimates(
   const labels = keys.map(key => LISTING_FIELD_LABELS[key] ?? key).join(', ')
   return `Non gardé${keys.length > 1 ? 's' : ''} : ${labels}. Une valeur lue dans l’annonce porte son extrait (fieldSources.<champ>.evidence) ; une valeur dictée par le membre a la provenance « user ». Sans valeur, l’application l’estime et le dit ; ne l’estime pas toi-même.`
 }
+
+/**
+ * La phrase qui dit, au connecteur, qu'un statut envoyé à la création n'est
+ * pas pris : une étape se change par une décision du membre (lot 21).
+ */
+export function describeIgnoredStatus(status: ListingStatus): string | null {
+  if (status === 'to_study') return null
+  return `Statut « ${LISTING_STATUS_LABELS[status]} » ignoré : une annonce créée commence « ${LISTING_STATUS_LABELS.to_study} ». Si le membre veut une autre étape, demande-lui puis set_listing_status.`
+}
+
+/** Les textes de la page gardés en entier : sans téléphone ni e-mail (confidentialité). */
+const MASKED_TEXT_KEYS = ['description', 'sourceText'] as const
 
 /** Les clés de provenance que la règle touche. */
 const IGNORED_PROVENANCE_KEYS: readonly string[] = [
@@ -146,6 +160,9 @@ export function connectorListingCreate(
   return {
     ...input,
     ...estimates,
+    status: 'to_study',
+    description: maskContacts(input.description),
+    sourceText: maskContacts(input.sourceText),
     location,
     fieldSources,
     rentalPlan: input.rentalPlan
@@ -185,6 +202,10 @@ export function connectorListingUpdate(
     provenance
   )
   for (const key of ignoredEstimates) delete next[key]
+  for (const key of MASKED_TEXT_KEYS) {
+    const text = patch[key]
+    if (text) next[key] = maskContacts(text)
+  }
   if (patch.rentalPlan) {
     next.rentalPlan = {
       ...patch.rentalPlan,

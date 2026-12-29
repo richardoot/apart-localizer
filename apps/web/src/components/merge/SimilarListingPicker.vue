@@ -20,8 +20,8 @@
    * comprises) qui ressemblent à celle qu'on regarde, la plus ressemblante
    * d'abord, avec ce qui concorde et ce qui diffère ; un champ pour chercher
    * par titre, lieu, agence, référence ou prix, sans perdre le classement.
-   * Le parent décide ce que « C'est la même » fait (rattacher un brouillon,
-   * fusionner deux fiches). Aucune règle ici : le classement vient de l'API.
+   * Le parent décide ce que « C'est la même » fait (fusionner les
+   * deux fiches). Aucune règle ici : le classement vient de l'API.
    */
   const props = withDefaults(
     defineProps<{

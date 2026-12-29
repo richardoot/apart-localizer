@@ -108,13 +108,14 @@ describe('Lot 21 : décisions au connecteur MCP (e2e)', () => {
 
   it('reste à 42 outils (lot 27 compris)', async () => {
     const res = await rpc(richard, 'tools/list')
-    expect(res.body.result.tools).toHaveLength(49)
-    expect(MCP_TOOL_NAMES).toHaveLength(49)
+    expect(res.body.result.tools).toHaveLength(51)
+    expect(MCP_TOOL_NAMES).toHaveLength(51)
   })
 
   it('propose en son nom : l’annonce ne bouge pas tant que l’autre n’a pas confirmé', async () => {
     const result = await callTool(richard, 'set_listing_status', {
       listingId: id,
+      confirmedInChat: true,
       status: 'to_visit',
     })
     expect(result.isError).toBeUndefined()
@@ -140,11 +141,13 @@ describe('Lot 21 : décisions au connecteur MCP (e2e)', () => {
   it('écarter sans raison reste refusé ; avec raison, une proposition', async () => {
     const refused = await callTool(richard, 'set_listing_status', {
       listingId: id,
+      confirmedInChat: true,
       status: 'discarded',
     })
     expect(refused.isError).toBe(true)
     const proposed = await callTool(richard, 'set_listing_status', {
       listingId: id,
+      confirmedInChat: true,
       status: 'discarded',
       reason: 'Trop de travaux',
     })
@@ -155,6 +158,7 @@ describe('Lot 21 : décisions au connecteur MCP (e2e)', () => {
   it('le garde-fou expectedStatus reste valable', async () => {
     const result = await callTool(richard, 'set_listing_status', {
       listingId: id,
+      confirmedInChat: true,
       status: 'to_visit',
       expectedStatus: 'visited',
     })
@@ -166,10 +170,12 @@ describe('Lot 21 : décisions au connecteur MCP (e2e)', () => {
   it('Claude ne confirme jamais pour l’autre : refus, renvoi vers l’application', async () => {
     await callTool(richard, 'set_listing_status', {
       listingId: id,
+      confirmedInChat: true,
       status: 'to_visit',
     })
     const refused = await callTool(chloe, 'set_listing_status', {
       listingId: id,
+      confirmedInChat: true,
       status: 'to_visit',
     })
     expect(refused.isError).toBe(true)
@@ -180,6 +186,7 @@ describe('Lot 21 : décisions au connecteur MCP (e2e)', () => {
     expect(await ctx.prisma.decisionResponse.count()).toBe(0)
     const other = await callTool(chloe, 'set_listing_status', {
       listingId: id,
+      confirmedInChat: true,
       status: 'discarded',
       reason: 'Quartier',
     })
@@ -189,6 +196,7 @@ describe('Lot 21 : décisions au connecteur MCP (e2e)', () => {
   it('« À trancher ensemble » : Claude ne tranche pas', async () => {
     const proposed = await callTool(richard, 'set_listing_status', {
       listingId: id,
+      confirmedInChat: true,
       status: 'to_visit',
     })
     const data = fenced<{ proposal: { id: string } }>(proposed)
@@ -199,6 +207,7 @@ describe('Lot 21 : décisions au connecteur MCP (e2e)', () => {
       .expect(200)
     const refused = await callTool(richard, 'set_listing_status', {
       listingId: id,
+      confirmedInChat: true,
       status: 'discarded',
       reason: 'Quartier',
     })
@@ -210,10 +219,12 @@ describe('Lot 21 : décisions au connecteur MCP (e2e)', () => {
   it('sa propre proposition, redemandée : rien de plus, le même message', async () => {
     await callTool(richard, 'set_listing_status', {
       listingId: id,
+      confirmedInChat: true,
       status: 'to_visit',
     })
     const again = await callTool(richard, 'set_listing_status', {
       listingId: id,
+      confirmedInChat: true,
       status: 'to_visit',
     })
     expect(again.isError).toBeUndefined()
@@ -224,6 +235,7 @@ describe('Lot 21 : décisions au connecteur MCP (e2e)', () => {
   it('les lectures indiquent la proposition en cours', async () => {
     await callTool(richard, 'set_listing_status', {
       listingId: id,
+      confirmedInChat: true,
       status: 'to_visit',
     })
     const got = await callTool(chloe, 'get_listing', { listingId: id })
@@ -242,10 +254,12 @@ describe('Lot 21 : décisions au connecteur MCP (e2e)', () => {
   it('un fait s’applique tout de suite et rend la proposition caduque', async () => {
     await callTool(richard, 'set_listing_status', {
       listingId: id,
+      confirmedInChat: true,
       status: 'to_visit',
     })
     const sold = await callTool(chloe, 'set_listing_status', {
       listingId: id,
+      confirmedInChat: true,
       status: 'sold_or_withdrawn',
     })
     expect(sold.isError).toBeUndefined()
@@ -259,6 +273,7 @@ describe('Lot 21 : décisions au connecteur MCP (e2e)', () => {
     await ctx.prisma.workspace.updateMany({ data: { decideTogether: false } })
     const result = await callTool(richard, 'set_listing_status', {
       listingId: id,
+      confirmedInChat: true,
       status: 'to_visit',
     })
     expect(text(result)).toContain('Statut : À visiter')

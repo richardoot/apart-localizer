@@ -25,7 +25,7 @@ import { ActivityService } from '../activity/activity.service'
 import type { Member } from '../generated/prisma'
 import { PrismaService } from '../prisma/prisma.service'
 import { DuplicatesService } from './duplicates.service'
-import type { Tx } from './link-writes'
+import { createListingSeller } from './link-writes'
 import { ListingsService } from './listings.service'
 
 export interface SellerAddInput {
@@ -57,32 +57,6 @@ export function sellersOf(item: EvaluatedListing): {
       sellerReference: seller.sellerReference,
     })),
   }
-}
-
-/** Écrit une autre agence sur une annonce, dans une transaction (ajout, lien, fusion). */
-export async function createListingSeller(
-  tx: Tx,
-  input: {
-    workspaceId: string
-    listingId: string
-    seller: NormalizedSeller
-    origin: ListingSellerOrigin
-    addedById: string | null
-  }
-): Promise<{ id: string }> {
-  return tx.listingSeller.create({
-    data: {
-      workspaceId: input.workspaceId,
-      listingId: input.listingId,
-      sellerType: input.seller.sellerType,
-      sellerName: input.seller.sellerName,
-      sellerReference: input.seller.sellerReference,
-      sellerReferenceKey: input.seller.sellerReferenceKey,
-      origin: input.origin,
-      addedById: input.addedById,
-    },
-    select: { id: true },
-  })
 }
 
 /**

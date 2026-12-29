@@ -77,8 +77,8 @@ const me: WorkspaceMe = {
 }
 
 describe('MCP lot 8', () => {
-  it('déclare list_members à la suite des outils du lot 6 (quarante-neuf outils avec les lots 15, 16, 17, 18, 27 et 31)', () => {
-    expect(MCP_TOOL_NAMES).toHaveLength(49)
+  it('déclare list_members à la suite des outils du lot 6 (cinquante et un outils avec les lots 15, 16, 17, 18, 27, 31 et 38)', () => {
+    expect(MCP_TOOL_NAMES).toHaveLength(51)
     expect(MCP_TOOL_NAMES[28]).toBe('list_members')
   })
 
@@ -87,7 +87,7 @@ describe('MCP lot 8', () => {
     expect(text).toBe(
       [
         'Espace « Appartement » : 2 membre(s).',
-        '- Richard (« richard », propriétaire) — vous',
+        '- Richard (« richard », propriétaire) — membre connecté',
         '- Chloé (« chloe », membre, pas encore connecté)',
         'Anciens membres (historique conservé) : Paul.',
         "Invitations en attente : 1 (gérées dans l'application, page Espace).",
@@ -103,7 +103,7 @@ describe('MCP lot 8', () => {
       workspace: { ...me.workspace, members: [richard], invitations: [] },
     })
     expect(alone).toBe(
-      'Espace « Appartement » : 1 membre(s).\n- Richard (« richard », propriétaire) — vous'
+      'Espace « Appartement » : 1 membre(s).\n- Richard (« richard », propriétaire) — membre connecté'
     )
   })
 })

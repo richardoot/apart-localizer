@@ -8,6 +8,7 @@ import type {
 import { STUDY_DISCLAIMER } from '@apart/contracts'
 import { compute, mergeAssumptions } from './compute.js'
 import { yearOf } from './dates.js'
+import { priceKnown, profitabilityKnown, rentKnown } from './known-figures.js'
 import { occupancyReport } from './occupancy.js'
 import { projection } from './projection.js'
 import { rentalChecks } from './rental-checks.js'
@@ -245,10 +246,37 @@ export const SCENARIO_DELTAS: readonly {
   },
 ]
 
+const PRICE_KEYS: ReadonlySet<DeltaKey> = new Set([
+  'totalCost',
+  'loanAmount',
+  'monthlyPayment',
+  'occupancyMonthly',
+  'occupancyRealCostMonthly',
+  'gapToCurrentRent',
+])
+
+/**
+ * Un côté de la comparaison sans les chiffres qui ne veulent rien dire
+ * (ADR 0055) : sans prix, aucun coût ; sans loyer, aucun rendement ni
+ * projection. Un scénario qui donne la valeur manquante garde les siens.
+ */
+function knownOutcome(outcome: ScenarioOutcome, price: number) {
+  const basis = { price, rent: outcome.rent }
+  const known = (key: DeltaKey): boolean =>
+    PRICE_KEYS.has(key)
+      ? priceKnown(basis)
+      : key === 'rent'
+        ? rentKnown(basis)
+        : profitabilityKnown(basis)
+  return Object.fromEntries(
+    SCENARIO_DELTAS.map(({ key }) => [key, known(key) ? outcome[key] : null])
+  ) as Record<DeltaKey, number | null>
+}
+
 /** Les écarts indicateur par indicateur ; `better` vaut null sans écart ou sans valeur. */
 export function scenarioDeltas(
-  base: ScenarioOutcome,
-  scenario: ScenarioOutcome
+  base: Record<DeltaKey, number | null>,
+  scenario: Record<DeltaKey, number | null>
 ): ScenarioDelta[] {
   return SCENARIO_DELTAS.map(({ key, label, unit, higherIsBetter }) => {
     const b = base[key]
@@ -298,7 +326,10 @@ export function compareScenario(
     },
     base,
     result,
-    deltas: scenarioDeltas(base, result),
+    deltas: scenarioDeltas(
+      knownOutcome(base, input.financials.price),
+      knownOutcome(result, applied.input.financials.price)
+    ),
     verdictChanged: base.verdict !== result.verdict,
     rentalVerdictChanged: base.rentalVerdict !== result.rentalVerdict,
     persisted: false,

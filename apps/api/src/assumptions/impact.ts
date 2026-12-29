@@ -1,3 +1,4 @@
+import { profitabilityKnown } from '@apart/domain'
 import type { Assumptions, AssumptionsImpact, Verdict } from '@apart/contracts'
 import { evaluateListing } from '../listings/evaluate'
 import type { EvaluableListing } from '../listings/evaluate'
@@ -31,6 +32,8 @@ export function assumptionsImpact(
   for (const listing of listings) {
     const previous = evaluateListing(listing, before)
     const next = evaluateListing(listing, after)
+    // Sans prix ou sans loyer, aucun verdict à compter ni à voir changer.
+    if (!profitabilityKnown(next.metrics)) continue
     byVerdictBefore[previous.metrics.verdict] += 1
     byVerdictAfter[next.metrics.verdict] += 1
     if (previous.metrics.verdict !== next.metrics.verdict) {

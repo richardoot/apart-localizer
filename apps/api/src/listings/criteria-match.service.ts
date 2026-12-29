@@ -24,6 +24,7 @@ import {
   criteriaFit,
   criteriaFitHistory,
   fitTransition,
+  knownVerdict,
 } from '@apart/domain'
 import type {
   CriteriaFitCandidate,
@@ -66,7 +67,7 @@ export function criteriaCandidateOf(
     rooms: item.listing.rooms,
     dpeClass: item.listing.dpeClass,
     commune: item.listing.location.commune,
-    verdict: item.evaluation.metrics.verdict,
+    verdict: knownVerdict(item.evaluation.metrics),
   }
 }
 
@@ -169,6 +170,7 @@ export interface FitRefreshResult {
 /** Les actions du journal lues par l'historique de l'adéquation. */
 export const CRITERIA_FIT_HISTORY_ACTIONS = [
   'listing.created',
+  'listing.found',
   'criteria.matched',
   'criteria.unmatched',
   'criteria.fit_changed',

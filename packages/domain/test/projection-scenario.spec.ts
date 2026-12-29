@@ -313,6 +313,29 @@ describe('scénarios « et si » (E4)', () => {
     expect(none.assumptions).toEqual(A)
   })
 
+  it.each([
+    ['prix', { price: 0 }, { price: 140_000 }],
+    ['loyer', { targetRent: 0 }, { targetRent: 800 }],
+  ])(
+    'sans %s : la base ne chiffre rien de faux, le scénario qui le donne garde ses chiffres',
+    (missing, financials, overrides) => {
+      const input = {
+        ...INPUT,
+        financials: { ...INPUT.financials, ...financials },
+      }
+      const { deltas } = compareScenario(input, A, overrides, { at: AT })
+      const of = (key: string) => deltas.find(d => d.key === key)
+      for (const key of ['effort', 'irrAfterTax', 'npvAfterTax', 'netYield']) {
+        expect(of(key), key).toMatchObject({ base: null, delta: null })
+        expect(of(key)?.scenario, key).toBeTypeOf('number')
+      }
+      for (const key of ['totalCost', 'occupancyMonthly', 'gapToCurrentRent']) {
+        if (missing === 'prix') expect(of(key)?.base, key).toBeNull()
+        else expect(of(key)?.base, key).toBeTypeOf('number')
+      }
+    }
+  )
+
   it('compare la base et le scénario : écarts, sens, changements de verdict', () => {
     const comparison = compareScenario(
       INPUT,

@@ -9,34 +9,23 @@ import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
-/** Lot 14 : l'adéquation renvoyée par la liste, réglée par test ; lot 16 : les brouillons ; lot 21 : les compteurs. */
+/** Lot 14 : l'adéquation renvoyée par la liste, réglée par test  ; lot 21 : les compteurs. */
 const listState = vi.hoisted(() => ({
   fit: null as unknown,
-  drafts: [] as unknown[],
   items: [] as unknown[],
   overview: null as unknown,
   listCalls: [] as unknown[],
-  dismissed: [] as unknown[],
-  decide: vi.fn(),
+  setStatus: vi.fn(),
   listError: null as Error | null,
   overviewError: null as Error | null,
   refetch: vi.fn(),
 }))
 
-vi.mock('@/composables/useDrafts', async () => {
-  const { computed } = await import('vue')
-  return {
-    useDrafts: () => ({
-      data: computed(() => listState.drafts),
-      decide: { mutateAsync: listState.decide },
-    }),
-    useDismissedDrafts: () => ({ data: computed(() => listState.dismissed) }),
-  }
-})
-
 vi.mock('@/composables/useListings', () => ({
   useListingAreas: () => ({ data: ref(null) }),
-  useListingMutations: () => ({ setStatus: { mutateAsync: vi.fn() } }),
+  useListingMutations: () => ({
+    setStatus: { mutateAsync: listState.setStatus },
+  }),
   useListingList: (filters: unknown) => {
     listState.listCalls.push(filters)
     return {
@@ -86,7 +75,6 @@ vi.mock('@/composables/useWorkspace', () => ({
 import ListingsPage from './ListingsPage.vue'
 import { NO_CRITERIA_FIT } from '@apart/contracts'
 import { fakeEvaluated } from '@/test/fixtures'
-import { fakeDraft } from '@/test/exploration-fixtures'
 import { useFiltersStore } from '@/stores/filters'
 import { useFeedbackStore } from '@/stores/feedback'
 
@@ -134,6 +122,7 @@ function makeRouter() {
         ],
       },
       { path: '/comparer', name: 'compare', component: Empty },
+      { path: '/annonces/doublons', name: 'duplicates', component: Empty },
       { path: '/criteres', name: 'criteria', component: Empty },
     ],
   })
@@ -158,8 +147,8 @@ async function mountAt(path: string, attach = false) {
         ExportMenu: Empty,
         ListingCreatePanel: Empty,
         ViewSwitch: Empty,
-        DraftsTab: {
-          render: () => h('div', { 'data-testid': 'drafts-tab-stub' }),
+        FoundPanel: {
+          render: () => h('div', { 'data-testid': 'found-panel-stub' }),
         },
       },
     },
@@ -172,48 +161,76 @@ describe('ListingsPage : onglet de la fiche dans l’URL', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     listState.fit = null
-    listState.drafts = []
     listState.items = []
     listState.overview = overviewOf([])
     listState.listCalls = []
-    listState.dismissed = []
-    listState.decide.mockReset()
+    listState.setStatus.mockReset()
     listState.listError = null
     listState.overviewError = null
     listState.refetch.mockReset()
   })
 
-  it('lot 21 : un brouillon écarté se retrouve aux archives et se repêche', async () => {
-    listState.dismissed = [
-      fakeDraft({
-        status: 'dismissed',
-        dismissReason: 'Trop cher',
-        decidedAt: '2026-11-08T10:00:00.000Z',
-      }),
+  it('lot 34 : une annonce jamais gardée, écartée, se repêche À valider ; Annuler la remet aux archives', async () => {
+    listState.items = [
+      fakeEvaluated(
+        { id: ID, status: 'discarded', discardReason: 'Trop cher' },
+        { neverKept: true }
+      ),
     ]
+    listState.setStatus.mockResolvedValue({
+      decision: null,
+      listing: { status: 'discarded' },
+    })
     const { wrapper } = await mountAt('/annonces?etape=archives')
     const row = wrapper.get('[data-testid="stage-rows"]')
     expect(row.text()).toContain('Écartée')
     expect(row.text()).toContain('Trop cher')
-    await wrapper.get('[data-testid="row-title"]').trigger('click')
-    expect(wrapper.find('[data-testid="property-facts"]').exists()).toBe(true)
     await wrapper.get('[data-action="rescue"]').trigger('click')
     await flushPromises()
-    expect(listState.decide).toHaveBeenCalledWith({
-      id: 'dddddddd-dddd-4ddd-8ddd-dddddddddd01',
-      decision: { status: 'pending' },
+    expect(listState.setStatus).toHaveBeenCalledWith({
+      id: ID,
+      change: { status: 'to_validate', reason: null },
     })
-    // Lot 22 : le retour part dans la zone commune, avec « Annuler » qui le
-    // remet aux archives comme il était (même raison).
+    // Lot 22 : le retour part dans la zone commune, avec « Annuler » qui la
+    // remet aux archives comme elle était (même raison).
     const feedback = useFeedbackStore()
     const message = feedback.messages.at(-1)
     expect(message?.text).toContain('revient À valider')
     expect(message?.action?.label).toBe('Annuler')
     await feedback.act(message?.id ?? 0)
-    expect(listState.decide).toHaveBeenLastCalledWith({
-      id: 'dddddddd-dddd-4ddd-8ddd-dddddddddd01',
-      decision: { status: 'dismissed', reason: 'Trop cher' },
+    expect(listState.setStatus).toHaveBeenLastCalledWith({
+      id: ID,
+      change: {
+        status: 'discarded',
+        reason: 'Trop cher',
+        expectedStatus: 'to_validate',
+      },
     })
+  })
+
+  it('lot 34 : À valider a les vues des autres étapes, chaque ligne ouvre sa fiche', async () => {
+    listState.items = [
+      fakeEvaluated({
+        id: ID,
+        title: '[Exemple] À valider',
+        status: 'to_validate',
+      }),
+    ]
+    const { wrapper } = await mountAt('/annonces?etape=a-valider')
+    const row = wrapper.get(`[data-row="${ID}"]`)
+    expect(row.text()).toContain('Trier')
+    expect(row.find('[data-testid="row-compare"]').exists()).toBe(true)
+    const link = wrapper
+      .findAllComponents(RouterLinkStub)
+      .find(l => l.attributes('data-testid') === 'row-title')
+    expect(link?.props('to')).toMatchObject({
+      name: 'listing',
+      params: { id: ID },
+    })
+    expect(
+      (listState.listCalls.at(-1) as { value: { status: string[] } }).value
+        .status
+    ).toEqual(['to_validate'])
   })
 
   it('lot 22 : une liste qui échoue dit l’erreur et « Réessayer » ; des compteurs illisibles aussi', async () => {
@@ -253,7 +270,7 @@ describe('ListingsPage : onglet de la fiche dans l’URL', () => {
     const buttons = wrapper.findAll('[data-testid="stage-bar"] button')
     expect(buttons).toHaveLength(6)
     expect(buttons[0]?.attributes('aria-current')).toBe('step')
-    expect(wrapper.find('[data-testid="drafts-tab-stub"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="found-panel-stub"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="stage-question"]').text()).toBe(
       'On la garde ?'
     )
@@ -263,7 +280,9 @@ describe('ListingsPage : onglet de la fiche dans l’URL', () => {
       dpe: 'C',
       etape: 'a-etudier',
     })
-    expect(wrapper.find('[data-testid="drafts-tab-stub"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="found-panel-stub"]').exists()).toBe(
+      false
+    )
     expect(wrapper.get('[data-testid="stage-question"]').text()).toBe(
       'Ça vaut une visite ?'
     )
@@ -290,9 +309,9 @@ describe('ListingsPage : onglet de la fiche dans l’URL', () => {
     expect(first.router.currentRoute.value.query).toEqual({
       etape: 'a-valider',
     })
-    expect(first.wrapper.find('[data-testid="drafts-tab-stub"]').exists()).toBe(
-      true
-    )
+    expect(
+      first.wrapper.find('[data-testid="found-panel-stub"]').exists()
+    ).toBe(true)
     const second = await mountAt('/annonces?fit=out')
     expect(second.router.currentRoute.value.query).toEqual({
       etape: 'a-etudier',
@@ -571,8 +590,6 @@ describe('ListingsPage : lot 26, filtres visibles, comparer, vrais liens', () =>
   beforeEach(() => {
     setActivePinia(createPinia())
     listState.fit = null
-    listState.drafts = []
-    listState.dismissed = []
     listState.listCalls = []
     listState.listError = null
     listState.overviewError = null
@@ -648,6 +665,23 @@ describe('ListingsPage : lot 26, filtres visibles, comparer, vrais liens', () =>
     expect(router.currentRoute.value.name).toBe('compare')
     expect(router.currentRoute.value.query).toMatchObject({
       ids: `${ID},${VISIT}`,
+      etape: 'a-visiter',
+    })
+  })
+
+  it('lot 36 : « Fusionner » emporte les annonces cochées et l’étape', async () => {
+    listState.items = [
+      fakeEvaluated({ id: ID, title: '[Exemple] Un', status: 'to_visit' }),
+      fakeEvaluated({ id: VISIT, title: '[Exemple] Deux', status: 'to_visit' }),
+    ]
+    const { router, wrapper } = await mountAt(
+      `/annonces?etape=a-visiter&comparer=${ID},${VISIT}`
+    )
+    await wrapper.get('[data-testid="compare-merge"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('duplicates')
+    expect(router.currentRoute.value.query).toEqual({
+      fiches: `${ID},${VISIT}`,
       etape: 'a-visiter',
     })
   })

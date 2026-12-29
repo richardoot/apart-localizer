@@ -1,7 +1,8 @@
 <script setup lang="ts">
-  import { ref } from 'vue'
+  import { computed, ref } from 'vue'
   import { DISCARD_QUICK_REASONS, ListingStatusSchema } from '@apart/contracts'
   import type { ListingStatus } from '@apart/contracts'
+  import { statusChangeRefusal } from '@apart/domain'
   import { LISTING_STATUS_LABELS } from '@/lib/labels'
   import UiAlert from '@/components/ui/UiAlert.vue'
   import UiButton from '@/components/ui/UiButton.vue'
@@ -10,6 +11,8 @@
 
   const props = defineProps<{
     status: ListingStatus
+    /** Lot 34 : jamais gardée (à valider, ou écartée à cette étape). */
+    neverKept?: boolean
     busy?: boolean
     /** Lot 22 : le refus du dernier changement, dit sous le menu. */
     error?: string | null
@@ -20,7 +23,17 @@
     change: [change: { status: ListingStatus; reason: string | null }]
   }>()
 
-  const statuses = ListingStatusSchema.options
+  /** Lot 34 : seuls les statuts où l'annonce peut aller (`statusChangeRefusal`). */
+  const statuses = computed(() =>
+    ListingStatusSchema.options.filter(
+      next =>
+        statusChangeRefusal({
+          current: props.status,
+          next,
+          neverKept: props.neverKept ?? false,
+        }) === null
+    )
+  )
   const pending = ref<ListingStatus | null>(null)
   const reason = ref('')
   const reasonError = ref<string | null>(null)

@@ -18,14 +18,8 @@
    * `query` prend un résultat de TanStack Query (ou plusieurs) ; à défaut,
    * `pending` et `error` disent l'état, et `retry` est émis.
    */
-  interface QueryLike {
-    isPending: MaybeRef<boolean>
-    isError: MaybeRef<boolean>
-    error: MaybeRef<unknown>
-    isFetching?: MaybeRef<boolean>
-    data?: MaybeRef<unknown>
-    refetch?: () => unknown
-  }
+  // Les attributs (`data-testid`…) vont au bloc d'état ; le contenu n'a pas de racine.
+  defineOptions({ inheritAttrs: false })
 
   const props = withDefaults(
     defineProps<{
@@ -58,7 +52,17 @@
       errorFallback: 'La lecture a échoué.',
     }
   )
+
   const emit = defineEmits<{ retry: []; clearFilters: [] }>()
+
+  interface QueryLike {
+    isPending: MaybeRef<boolean>
+    isError: MaybeRef<boolean>
+    error: MaybeRef<unknown>
+    isFetching?: MaybeRef<boolean>
+    data?: MaybeRef<unknown>
+    refetch?: () => unknown
+  }
 
   const queries = computed<readonly QueryLike[]>(() =>
     props.query === undefined
@@ -99,12 +103,18 @@
 </script>
 
 <template>
-  <div v-if="blocking" data-state="error">
+  <div v-if="blocking" v-bind="$attrs" data-state="error">
     <UiAlert retry :retrying="retrying" @retry="retry">
       {{ message }}
     </UiAlert>
   </div>
-  <div v-else-if="loading" role="status" aria-busy="true" data-state="loading">
+  <div
+    v-else-if="loading"
+    v-bind="$attrs"
+    role="status"
+    aria-busy="true"
+    data-state="loading"
+  >
     <span class="sr-only">{{
       loadingLabel ? `Chargement de ${loadingLabel}…` : 'Chargement…'
     }}</span>
@@ -112,7 +122,7 @@
       <UiSkeleton :variant="skeleton" :count="skeletonCount" />
     </slot>
   </div>
-  <div v-else-if="empty" data-state="empty">
+  <div v-else-if="empty" v-bind="$attrs" data-state="empty">
     <slot name="empty">
       <div
         class="grid justify-items-start gap-2 rounded-2xl border border-dashed border-line bg-surface px-4 py-5 text-sm"

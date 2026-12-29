@@ -16,7 +16,7 @@
     "verify": "pnpm --silent --filter @apart/scripts verify",
     "build": "pnpm -r build",
     "build:packages": "pnpm --filter './packages/*' build",
-    "lint": "eslint .",
+    "lint": "NODE_OPTIONS=--max-old-space-size=8192 eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -40,6 +40,7 @@
     "refresh:surroundings": "pnpm --filter @apart/scripts refresh:surroundings",
     "import:places": "pnpm --filter @apart/scripts import:places",
     "relocate:listings": "pnpm --filter @apart/scripts relocate:listings",
+    "refresh:duplicates": "pnpm --filter @apart/scripts refresh:duplicates",
     "refresh:criteria-fit": "pnpm --filter @apart/scripts refresh:criteria-fit",
     "refresh:target-rent": "pnpm --filter @apart/scripts refresh:target-rent"
   },

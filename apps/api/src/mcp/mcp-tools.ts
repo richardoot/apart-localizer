@@ -95,10 +95,18 @@ import {
   checkFreshness,
   describeReadingGaps,
   describeUnsupportedEstimates,
+  knownMetrics,
   readingGaps,
+  verdictLabel,
   sellerText,
   formatCheckDay,
   describeListingFit,
+  describePendingDuplicates,
+  duplicateQuestionSteps,
+  listingWrittenSteps,
+  readLinkSteps,
+  step,
+  validateSteps,
   fitReasonsText,
   formatEuros,
   formatPercent,
@@ -111,6 +119,10 @@ import {
   targetRentIsEstimated,
   toleranceSummary,
   unsupportedEstimates,
+  shown,
+  composedText,
+  externalText,
+  describeIgnoredStatus,
 } from '@apart/domain'
 import type { Member } from '../generated/prisma'
 import type { DuplicatesService } from '../listings/duplicates.service'
@@ -136,6 +148,8 @@ import type { ExplorationsService } from '../exploration/explorations.service'
 import type { ListingLinksService } from '../listings/listing-links.service'
 import type { DecisionsService } from '../decisions/decisions.service'
 import type { DraftsService } from '../inbound/drafts.service'
+import type { ListingLookupService } from '../listings/listing-lookup.service'
+import type { UpdateWorklistService } from '../listings/update-worklist.service'
 import type { ListingMergeService } from '../listings/listing-merge.service'
 import type { ListingSellersService } from '../listings/listing-sellers.service'
 import type { SimilarListingsService } from '../listings/similar-listings.service'
@@ -146,6 +160,8 @@ import {
   describeOpinions,
   describeOpinionsShort,
 } from './mcp-opinions'
+import { toolConfig } from './mcp-catalog'
+import { compactListing, writtenListing, listingDetail } from './mcp-compact'
 import { answer, dataResult, refusal, writeRefusal } from './tool-results'
 
 /** Ce dont les outils ont besoin : le membre, ses portées, les services métier. */
@@ -183,11 +199,17 @@ export interface McpToolContext {
   similar: SimilarListingsService
   sellers: ListingSellersService
   merges: ListingMergeService
-  /** Lot 31 : les brouillons (lecture, correction, décision, fusion). */
+  /** Lot 31 : les annonces à valider sous leurs anciens noms. */
   drafts: DraftsService
+  /** Lot 38 : la liste de travail d'une mise à jour, une adresse de page, les questions en attente. */
+  worklist: UpdateWorklistService
+  lookup: ListingLookupService
 }
 
 const CHANNEL = 'mcp' as const
+
+/** Questions « même bien ? » rendues par appel. */
+const PENDING_QUESTIONS_MAX = 10
 
 /**
  * Les noms des outils, dans l'ordre de la feuille de route : lot 1, lot 2
@@ -199,8 +221,9 @@ const CHANNEL = 'mcp' as const
  * (exploration des portails par les critères, `mcp-exploration.ts`), lot 17
  * (questions aux agences, `mcp-agency.ts`), lot 18 (une annonce, plusieurs
  * portails, `mcp-links.ts`), lot 27 (annonces ressemblantes, fusion des
- * doublons, autres agences, `mcp-merge.ts`), lot 31 (les brouillons,
- * `mcp-drafts.ts`).
+ * doublons, autres agences, `mcp-merge.ts`), lot 31 (les annonces à valider
+ * sous leurs anciens noms, `mcp-drafts.ts`), lot 38 (la liste de travail et
+ * « voici une adresse », `mcp-checks.ts`). Leurs textes : `mcp-catalog.ts`.
  */
 export const MCP_TOOL_NAMES = [
   'list_listings',
@@ -232,6 +255,8 @@ export const MCP_TOOL_NAMES = [
   'list_visits',
   'whats_new',
   'list_members',
+  'get_update_worklist',
+  'lookup_listing_url',
   'check_listing',
   'apply_listing_check',
   'get_search_brief',
@@ -275,12 +300,15 @@ export const MCP_RESOURCE_URIS = [
 
 /** Une ligne lisible par annonce : titre, prix, surface, brut, effort, verdict. */
 export function describeListing(item: EvaluatedListing): string {
-  const m = item.evaluation.metrics
+  const m = knownMetrics(item.evaluation.metrics)
   const surface = item.listing.surface
     ? `${item.listing.surface} m²`
     : 'surface inconnue'
-  const effort =
-    m.effort < 0 ? `effort ${formatEuros(-m.effort)}/mois` : 'aucun effort'
+  const effort = Number.isNaN(m.effort)
+    ? 'effort inconnu'
+    : m.effort < 0
+      ? `effort ${formatEuros(-m.effort)}/mois`
+      : 'aucun effort'
   // ADR 0046 : le loyer visé, dit « estimé » quand l'application l'a posé.
   const targetRent = item.listing.rentalPlan?.targetRent ?? null
   const rent =
@@ -289,12 +317,12 @@ export function describeListing(item: EvaluatedListing): string {
       : `loyer visé ${formatEuros(targetRent)}/mois${targetRentIsEstimated(item.listing.fieldSources) ? ' (estimé d’après l’observatoire des loyers, à confirmer avec le membre)' : ''}`
   const parts = [
     `${item.listing.title} (${LISTING_STATUS_LABELS[item.listing.status]})`,
-    formatEuros(item.listing.price),
+    item.listing.price > 0 ? formatEuros(item.listing.price) : 'prix inconnu',
     surface,
     rent,
     `brut ${formatPercent(m.grossYield)}`,
     effort,
-    `verdict ${VERDICT_LABELS[m.verdict]}`,
+    `verdict ${verdictLabel(m.verdict)}`,
     `location ${RENTAL_VERDICT_LABELS[item.evaluation.rental.verdict]}`,
   ]
   parts.push(`repère : ${precisionBadge(item.listing.location).label}`)
@@ -320,7 +348,7 @@ export function describeListing(item: EvaluatedListing): string {
   // Lot 20 : nos avis (ce que le membre voit, avis à l'aveugle compris).
   const opinions = describeOpinionsShort(item.opinionSummary)
   if (opinions) parts.push(opinions)
-  if (item.isNewForMe) parts.push('nouvelle pour vous')
+  if (item.isNewForMe) parts.push('nouvelle pour le membre')
   if (item.distanceMeters !== null)
     parts.push(`à ${Math.round(item.distanceMeters)} m`)
   return parts.join(' · ')
@@ -353,15 +381,15 @@ export function describePlacement(item: EvaluatedListing): string {
 }
 
 export function describeEvaluation(evaluation: ListingEvaluation): string {
-  const m = evaluation.metrics
+  const m = knownMetrics(evaluation.metrics)
   const target = evaluation.targetPrice.targetPrice
   return [
     `coût tout compris ${formatEuros(m.totalCost)}`,
     `mensualité ${formatEuros(m.monthlyPayment)}`,
     `brut ${formatPercent(m.grossYield)}`,
     `net ${formatPercent(m.netYield)}`,
-    `effort ${m.effort < 0 ? formatEuros(-m.effort) + '/mois' : 'aucun'}`,
-    `verdict ${VERDICT_LABELS[m.verdict]}`,
+    `effort ${Number.isNaN(m.effort) ? 'inconnu' : m.effort < 0 ? formatEuros(-m.effort) + '/mois' : 'aucun'}`,
+    `verdict ${verdictLabel(m.verdict)}`,
     `location ${RENTAL_VERDICT_LABELS[evaluation.rental.verdict]}`,
     target !== null
       ? `prix cible ${formatEuros(target)}`
@@ -380,7 +408,7 @@ export function describeDuplicates(duplicates: DuplicateCandidate[]): string {
           .map(r => DUPLICATE_REASON_LABELS[r.kind])
           .join(
             ', '
-          )} (score ${d.score})${d.differences.length ? ` ; diffère : ${d.differences.join(', ')}` : ''}${d.certain ? ' — certain : c’est la même annonce ; ajoutez ce lien à sa fiche (add_listing_link) plutôt que de créer une annonce' : ''}`
+          )} (score ${d.score})${d.differences.length ? ` ; diffère : ${d.differences.join(', ')}` : ''}${d.certain ? ' — certain : c’est la même annonce, ne la recrée pas' : ''}`
     ),
   ].join('\n')
 }
@@ -396,7 +424,7 @@ export function describeDuplicateQuestions(
   const titles = item.duplicateQuestions
     .map(question => `« ${question.otherTitle} » [id ${question.otherId}]`)
     .join(', ')
-  return `Créée malgré la ressemblance avec ${titles} : l’application demandera au membre, sur les deux fiches, si c’est le même bien (oui : il les fusionne ; non : la paire n’est plus signalée). Dites-le au membre.`
+  return `Peut-être le même bien que ${titles} : l’application demandera au membre, sur les deux fiches, si c’est le cas. Dis-le-lui.`
 }
 
 /** Les champs indispensables manquants ou douteux, en une ligne. */
@@ -461,7 +489,7 @@ export function describeOffer(result: OfferWriteResult): string {
   ]
   if (result.suggestedStatus) {
     parts.push(
-      `statut proposé : « ${LISTING_STATUS_LABELS[result.suggestedStatus]} » (non appliqué : demandez au membre, puis set_listing_status avec expectedStatus « ${result.currentStatus} »)`
+      `statut proposé : « ${LISTING_STATUS_LABELS[result.suggestedStatus]} » (non appliqué : demande au membre, puis set_listing_status avec confirmedInChat: true et expectedStatus « ${result.currentStatus} »)`
     )
   }
   return parts.join(' · ')
@@ -769,11 +797,17 @@ export function describeScenario(comparison: ScenarioComparison): string {
   const name = comparison.scenario.name
     ? ` « ${comparison.scenario.name} »`
     : ''
+  // Sans prix ou sans loyer, l'effort est inconnu et le verdict aussi.
+  const effort = comparison.deltas.find(d => d.key === 'effort')
+  const verdictOf = (side: 'base' | 'result'): string => {
+    const value = side === 'base' ? effort?.base : effort?.scenario
+    return verdictLabel(value === null ? null : comparison[side].verdict)
+  }
   const changed = comparison.deltas.filter(
     d => d.delta !== null && Math.abs(d.delta) > 1e-9
   )
   return [
-    `Scénario${name} sur ${comparison.title} (non enregistré) : verdict ${VERDICT_LABELS[comparison.base.verdict]} → ${VERDICT_LABELS[comparison.result.verdict]}, location ${RENTAL_VERDICT_LABELS[comparison.base.rentalVerdict]} → ${RENTAL_VERDICT_LABELS[comparison.result.rentalVerdict]}.`,
+    `Scénario${name} sur ${comparison.title} (non enregistré) : verdict ${verdictOf('base')} → ${verdictOf('result')}, location ${RENTAL_VERDICT_LABELS[comparison.base.rentalVerdict]} → ${RENTAL_VERDICT_LABELS[comparison.result.rentalVerdict]}.`,
     changed.length
       ? `Écarts :\n${changed
           .map(
@@ -908,7 +942,7 @@ export function describeMembers(me: WorkspaceMe): string {
     `Espace « ${data.workspace.name} » : ${data.members.length} membre(s).`,
     ...data.members.map(
       m =>
-        `- ${m.displayName} (« ${m.handle} », ${MEMBER_ROLE_LABELS[m.role as keyof typeof MEMBER_ROLE_LABELS].toLowerCase()}${m.connected ? '' : ', pas encore connecté'})${m.you ? ' — vous' : ''}`
+        `- ${m.displayName} (« ${m.handle} », ${MEMBER_ROLE_LABELS[m.role as keyof typeof MEMBER_ROLE_LABELS].toLowerCase()}${m.connected ? '' : ', pas encore connecté'})${m.you ? ' — membre connecté' : ''}`
     ),
     data.formerMembers.length
       ? `Anciens membres (historique conservé) : ${data.formerMembers.map(m => m.displayName).join(', ')}.`
@@ -966,67 +1000,62 @@ export function glossaryMarkdown(): string {
  * travers les services ; chaque écriture est journalisée avec le canal `mcp`.
  * Aucun outil de suppression.
  */
+/** Les filtres vraiment demandés, sans les valeurs par défaut vides. */
+function given(filters: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(filters).filter(
+      ([, value]) =>
+        value !== undefined &&
+        value !== null &&
+        !(Array.isArray(value) && value.length === 0)
+    )
+  )
+}
+
 export function registerTools(server: McpServer, ctx: McpToolContext): void {
   server.registerTool(
     'list_listings',
-    {
-      title: 'Lister les annonces',
-      description:
-        "Annonces de l'espace, filtrées (statut, commune, DPE, verdict, prix, surface, pièces, « nouvelles pour moi », recherche texte, point et rayon en mètres, critère enregistré `criteriaId` : son périmètre et ses filtres, exactement comme dans l'application), " +
-        'triées et paginées (50 par page par défaut), chacune avec ses indicateurs calculés (coût, mensualité, rendements, effort, verdict, prix cible), ' +
-        'son verdict de louabilité, ses avis et ses tâches. Sans filtre de statut : les annonces actives (à étudier, à visiter, visité, offre faite, offre acceptée). ' +
-        'Avec `near`, chaque annonce porte sa distance au point. ' +
-        'Lot 12 : chaque annonce porte la précision de son repère (`location.precision` : exact au numéro, street à la rue, district au centre du quartier, commune au centre de la commune) et son placement (`location.placement` : méthode, quartier retenu, texte reconnu, « à vérifier ») ; le filtre `precision` (exact, street, district, commune, none) sépare les annonces exactement localisées des génériques. ' +
-        'Lot 15 : chaque annonce porte `listing.lastCheckedAt` (dernière vérification sur le portail), `listing.lastSeenOnlineAt` (dernière fois vue en ligne) et `lastCheck` (date, résultat, résumé) ; `staleDays: 7` ne garde que les annonces à revérifier (actives, sans vérification depuis plus de N jours, à défaut depuis leur ajout) et `sort: "lastCheckedAt"`, `order: "asc"` les range de la plus ancienne vérification à la plus récente : la file de la tournée de mise à jour (prompt review_listings). ' +
-        'Lot 14 : chaque annonce porte son adéquation aux critères actifs (`criteriaFit` : meilleur niveau in « dans les critères », to_confirm « à confirmer » (adresse au quartier ou à la commune dont le contour touche le périmètre, ou donnée manquante), margin « à la marge » (dépassement dans la marge de tolérance), out « hors critères » ; raisons chiffrées ; détail par critère ; `kept` quand une annonce hors critères reste dans la liste pour une offre en cours ou une visite prévue). ' +
-        'Lot 18 : chaque annonce porte ses liens (`links` : un par portail, prix affiché, en ligne ou non, lien principal d’abord) et son vendeur (`listing.sellerType` agency, mandatary, private, unknown ; `sellerName` agence ou réseau ; `sellerReference`) ; filtres `sellerType` (unknown = à relever), `multiPortal: true` (deux liens ou plus) et `reference` (la référence de l’agence, espaces et tirets ignorés) ; `search` trouve aussi une référence. ' +
-        'Sans filtre `fit`, la réponse est l’onglet « Dans les critères » de l’application (in, to_confirm, margin, plus les hors critères gardées) ; `fit: ["out"]` donne l’onglet « Hors critères » (rien n’est perdu), `fit` liste exactement les niveaux voulus. Sans critère actif, tout est « dans les critères ». `fit` de la réponse compte les annonces par niveau. ' +
-        'Lot 21 : chaque annonce porte la proposition en cours (`decision` : auteur, choix, raison, qui on attend, à trancher ou non) ; le statut affiché reste le statut réel tant que l’accord n’est pas complet. ' +
-        'Lot 20 : chaque annonce porte les avis visibles par le membre connecté et leur confrontation (`opinionSummary` : note commune, désaccords à partir de 2 points, en attente) ; filtre `opinions` (to_discuss : « À rediscuter », un désaccord ; pending : « Avis en attente », un avis manque ou est masqué) ; tris `commonScore` (note commune) et `disagreement` (plus gros désaccord). À l’aveugle, l’avis d’un autre membre reste masqué tant que le membre connecté n’a pas noté.',
-      inputSchema: McpListListingsInputSchema,
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
+    toolConfig('list_listings', McpListListingsInputSchema),
     async filters =>
       answer(async () => {
         const page = await ctx.listings.list(ctx.member, filters)
-        const lines = page.items.map(
+        const lines = shown(page.items).map(
           item =>
             `- ${describeListing(item)} · ${describeCheckState(item)} [id ${item.listing.id}]`
         )
         const summary =
-          `${page.total} annonce(s), page ${page.page}/${Math.max(page.pageCount, 1)}\n${describeListFit(page.fit)}` +
+          `${page.total} annonce(s), page ${page.page}/${Math.max(page.pageCount, 1)}\n${describeListFit(shown(page.fit))}` +
           (lines.length ? `\n${lines.join('\n')}` : '')
-        return dataResult(summary, page)
+        return dataResult(
+          summary,
+          { ...page, items: page.items.map(compactListing) },
+          page.page < page.pageCount
+            ? [
+                step(`Page suivante (${page.page + 1}/${page.pageCount}).`, {
+                  tool: 'list_listings',
+                  arguments: { ...given(filters), page: page.page + 1 },
+                  when: 'il faut les autres annonces',
+                }),
+              ]
+            : []
+        )
       })
   )
 
   server.registerTool(
     'get_listing',
-    {
-      title: 'Lire une annonce',
-      description:
-        'Une annonce complète : tous ses champs et leur provenance, ses indicateurs calculés, le détail des contrôles de louabilité (phase 2), ' +
-        "le prix cible par critère, les avis des membres, les tâches (avec leurs identifiants), l'historique des prix, les critères de recherche dans lesquels elle est entrée, " +
-        "et son contexte de données ouvertes (`context`) : arrêt de tram le plus proche (distance, ligne), plafond d'encadrement (Bordeaux), DPE vérifié auprès de l'ADEME et sa validité, comparables DVF datés ; " +
-        'et (lot 11) son quartier (quartier officiel, IRIS ou commune, avec sa source), la piste d’athlétisme, le drive le plus proche de chaque enseigne préférée (Carrefour, Auchan, Intermarché) et toutes enseignes, et la salle Fitness Park les plus proches, distances à vol d’oiseau (« non disponible » si la source n’est pas importée). ' +
-        'Lot 12 : la précision du repère et son placement (`listing.location.placement` : adresse, quartier reconnu dans `district` avec sa zone et son texte, lieu-dit OpenStreetMap, centre de la commune ou point saisi) ; `context.approximation` dit quand les distances partent du centre du quartier ou de la commune (à lire « ≈ »). Dites-le au membre et proposez de préciser l’adresse. ' +
-        'Lot 14 : `criteriaFit`, l’adéquation aux critères actifs : meilleur niveau, raisons, « depuis », et pour chaque critère le niveau, les raisons et le détail filtre par filtre (`checks` : valeur de l’annonce, seuil, marge appliquée). Une annonce « à confirmer » à cause de l’adresse (`locationPending`) sera tranchée en précisant l’adresse (update_listing). ' +
-        'Lot 18 : « Où la trouver » (`links` : chaque portail avec son prix affiché, l’écart au plus bas, en ligne ou non, l’origine du lien et son identifiant `id` à passer en `linkId` à check_listing et apply_listing_check) et « Qui la vend » (`listing.sellerType`, `sellerName`, `sellerReference` : la référence à chercher sur les autres portails). Le prix de la fiche est le plus bas des liens en ligne. ' +
-        'Lot 21 : `decision`, la proposition en cours sur cette annonce (auteur, choix, raison, `waitingFor`, état `open` ou `to_settle`) ; répondre, trancher ou décider sans attendre se fait dans l’application, jamais par Claude. ' +
-        'Lot 20 : « Nos avis », critère par critère : les avis visibles par le membre connecté (`opinions` : note globale, phrase, `scores` par critère de 1 rédhibitoire à 5 excellent avec un mot, `afterVisit`, `seenBefore`, `updatedAt` à repasser en `expectedUpdatedAt` à add_opinion) et leur confrontation (`opinionSummary` : moyenne par personne, écart et accord par critère, désaccords à partir de 2 points, note commune, bilan). À l’aveugle, l’avis d’un autre membre est masqué tant que le membre connecté n’a pas noté : seuls son prénom et son nombre de critères sont donnés ; ne cherchez pas à le deviner. Le verdict ne dépend pas des avis.',
-      inputSchema: McpGetListingInputSchema,
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
+    toolConfig('get_listing', McpGetListingInputSchema),
     async ({ listingId }) =>
       answer(async () => {
         const item = await ctx.listings.get(ctx.member, listingId)
         const context = await ctx.enrichment.context(ctx.member, listingId)
-        const checks = item.evaluation.rental.checks
+        const safe = shown(item)
+        const checks = safe.evaluation.rental.checks
           .map(c => `  - [${c.level}] ${c.message}`)
           .join('\n')
         return dataResult(
-          `${describeListing(item)}\n${describeLinksAndSeller(item)}\n${[
-            describeSellersAndMerges(item),
+          `${describeListing(safe)}\n${describeLinksAndSeller(safe)}\n${[
+            describeSellersAndMerges(safe),
             // Lot 32 : ce que la page donnerait et que la fiche n'a pas.
             describeReadingGaps(readingGaps(item.listing)),
           ]
@@ -1034,27 +1063,22 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
             .map(text => `${text}\n`)
             .join(
               ''
-            )}${describeFitDetail(item)}\n${describeOpinions(item)}\n${describePlacement(item)}\nContrôles de louabilité :\n${checks}\n${describeContext(context)}`,
-          { ...item, context }
+            )}${describeFitDetail(safe)}\n${describeOpinions(safe)}\n${describePlacement(safe)}\nContrôles de louabilité :\n${checks}\n${describeContext(shown(context))}`,
+          { ...listingDetail(item), context },
+          validateSteps(item.listing)
         )
       })
   )
 
   server.registerTool(
     'get_assumptions',
-    {
-      title: 'Lire les hypothèses',
-      description:
-        "Hypothèses de financement et d'exploitation en vigueur dans l'espace : apport, taux, durée, assurance, notaire, vacance, frais fixes, seuils de rendement et d'effort, marges, année de mise en location. Les taux sont des fractions (0,0365 = 3,65 %).",
-      inputSchema: undefined,
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
+    toolConfig('get_assumptions', undefined),
     async () =>
       answer(async () => {
         const version = await ctx.assumptions.current(ctx.member.workspaceId)
         const v = version.values
         return dataResult(
-          `Hypothèses « ${version.label ?? 'sans libellé'} » : apport ${formatEuros(v.downPayment)}, taux ${formatPercent(v.interestRate)}, ${v.durationYears} ans, seuil brut ${formatPercent(v.grossYieldThreshold)}, effort max ${formatEuros(v.maxMonthlyEffort)}/mois`,
+          `Hypothèses « ${externalText(version.label ?? 'sans libellé')} » : apport ${formatEuros(v.downPayment)}, taux ${formatPercent(v.interestRate)}, ${v.durationYears} ans, seuil brut ${formatPercent(v.grossYieldThreshold)}, effort max ${formatEuros(v.maxMonthlyEffort)}/mois`,
           version
         )
       })
@@ -1062,19 +1086,12 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
 
   server.registerTool(
     'evaluate_listing',
-    {
-      title: 'Évaluer sans enregistrer',
-      description:
-        "Calcule les indicateurs d'une annonce hypothétique (`listing` : prix, surface, loyer visé, DPE, commune, travaux...) ou d'une annonce enregistrée (`listingId`) avec des champs surchargés (`overrides` : prix négocié, loyer...), " +
-        'avec un scénario d’hypothèses facultatif (`assumptions` : taux, apport, durée...). Rien n’est enregistré. Répond : « à quel prix ce bien entre-t-il dans la cible ? », « et si le taux descend à 3,2 % ? ».',
-      inputSchema: McpEvaluateListingInputSchema,
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
+    toolConfig('evaluate_listing', McpEvaluateListingInputSchema),
     async request =>
       answer(async () => {
         const result = await ctx.listings.evaluate(ctx.member, request)
         return dataResult(
-          `Évaluation (non enregistrée) : ${describeEvaluation(result.evaluation)}`,
+          `Évaluation (non enregistrée) : ${describeEvaluation(shown(result.evaluation))}`,
           result
         )
       })
@@ -1082,16 +1099,7 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
 
   server.registerTool(
     'extract_listing',
-    {
-      title: 'Extraire une annonce (IA, sans enregistrer)',
-      description:
-        "Lit le texte d'une annonce (page lue dans le navigateur, mail d'agence) et/ou des captures d'écran (base64) par le modèle d'extraction côté serveur, et rend une fiche normalisée pré-remplie : " +
-        'pour chaque champ la valeur, la provenance « ai », la confiance (0 à 1) et l’extrait justificatif dans `listing.fieldSources` ; les champs indispensables manquants ou douteux ; les doublons probables déjà dans l’espace ; l’adresse géocodée si possible ; le coût de l’appel. ' +
-        'Lot 18 : le vendeur (`sellerType` agence, mandataire, particulier ; jamais deviné), l’agence ou le réseau (`sellerName`, jamais le nom d’une personne) et la référence de l’annonce (`sellerReference`, « Réf. », « Mandat n° ») sont lus ; un doublon `certain` (même lien, ou même agence et même référence) est la même annonce sur un autre portail : proposez add_listing_link sur cette fiche plutôt que create_listing. ' +
-        "Rien n'est enregistré : présentez la fiche au membre, laissez-le corriger, puis appelez create_listing avec `listing` tel que rendu (fieldSources compris). Lot 32 : le texte ne porte pas les photos : ajoutez `portalPhotos` (liens https des images de la page) avant create_listing. Répond 503 si l'IA n'est pas configurée côté serveur.",
-      inputSchema: McpExtractListingInputSchema,
-      annotations: { readOnlyHint: true, openWorldHint: true },
-    },
+    toolConfig('extract_listing', McpExtractListingInputSchema),
     async request =>
       answer(async () => {
         const result = await ctx.extraction.extract(
@@ -1099,13 +1107,13 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
           request,
           CHANNEL
         )
-        const l = result.listing
+        const l = shown(result.listing)
         const summary = [
           `Fiche extraite (non enregistrée) : ${l.title}, ${formatEuros(l.price)}, ${l.surface ? `${l.surface} m²` : 'surface inconnue'}, ${l.location.commune ?? 'commune inconnue'}${result.geocoded ? ', adresse géocodée' : ''}.`,
-          describeMissing(result.missingFields),
-          describeDuplicates(result.duplicates),
+          describeMissing(shown(result.missingFields)),
+          describeDuplicates(shown(result.duplicates)),
           result.warnings.length
-            ? `Remarques : ${result.warnings.join(' ')}`
+            ? `Remarques : ${shown(result.warnings).join(' ')}`
             : null,
           `Coût : ${result.usage.model}, ${result.usage.inputTokens} jetons en entrée, ${result.usage.outputTokens} en sortie${result.usage.estimatedCostUsd !== null ? `, ≈ ${result.usage.estimatedCostUsd} $` : ''}.`,
         ]
@@ -1117,48 +1125,44 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
 
   server.registerTool(
     'find_duplicates',
-    {
-      title: 'Chercher des doublons',
-      description:
-        "Annonces de l'espace qui ressemblent à une annonce donnée par son lien (`url`), son adresse au numéro (`address`), son point GeoJSON (`point`, à moins de 50 m, seulement entre deux repères à l'adresse), le trio `commune` + `price` + `surface` (surface à ±3 %, prix à ±5 %), ou par l'identifiant d'une annonce enregistrée (`listingId`, exclue des résultats ; ses faits complètent la sonde). " +
-        'Donnez aussi ce que la page dit (`rooms`, `floor`, `dpeClass`, `constructionYear`, agence et référence) : un fait contraire (autre nombre de pièces, autre étage, surface à plus de 5 %, DPE à deux classes, construction à plus de trois ans, même agence avec une autre référence, deux lieux à plus de 500 m) écarte un doublon probable ; un DPE voisin ou un prix à plus de 5 % baissent le score (`differences`). ' +
-        'Chaque candidat porte ses motifs et un score de 0 à 1. Toutes les étapes sont comparées, y compris les annonces écartées.',
-      inputSchema: McpFindDuplicatesInputSchema,
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
-    async probe =>
+    toolConfig('find_duplicates', McpFindDuplicatesInputSchema),
+    async ({ pending, skip, ...probe }) =>
       answer(async () => {
+        if (pending) {
+          const { total, questions } = await ctx.lookup.pendingDuplicates(
+            ctx.member,
+            PENDING_QUESTIONS_MAX,
+            skip
+          )
+          return dataResult(
+            describePendingDuplicates(total, shown(questions), skip.length),
+            { total, questions },
+            duplicateQuestionSteps(questions, skip)
+          )
+        }
         const duplicates = await ctx.duplicates.find(ctx.member, probe)
-        return dataResult(describeDuplicates(duplicates), { duplicates })
+        const same = duplicates.find(d => d.certain)
+        return dataResult(
+          describeDuplicates(shown(duplicates)),
+          { duplicates },
+          same
+            ? (
+                await ctx.worklist.list(ctx.member, {
+                  listingIds: [same.listingId],
+                  retryBlocked: true,
+                })
+              ).items.flatMap(item => {
+                const link = item.links.find(l => l.open)
+                return link ? readLinkSteps(item, link) : []
+              })
+            : []
+        )
       })
   )
 
   server.registerTool(
     'create_listing',
-    {
-      title: 'Créer une annonce',
-      description:
-        "Enregistre une annonce normalisée dans l'espace, avec la checklist par défaut et un premier événement de prix. Elle apparaît « nouvelle » pour les autres membres. " +
-        "Donnez tout ce que l'annonce dit (prix FAI, surface Carrez, pièces, étage, DPE, charges annuelles, taxe foncière, adresse, commune, quartier, loyer visé dans rentalPlan, point GeoJSON [lng, lat] si connu) ; sans point, l'adresse est géocodée côté serveur. " +
-        'Lot 32 : ouvrez la page de l’annonce et dépliez ses sections (« Voir plus », « Copropriété », « Diagnostics ») avant d’appeler : le membre doit pouvoir la juger sans retourner sur le portail. Charges de copropriété ANNUELLES (`annualCharges` : « 120 €/mois » → 1 440), taxe foncière avec la phrase lue en extrait, honoraires, chauffage, lots, description entière, et `portalPhotos` (liens https des photos de l’annonce, dans l’ordre de la page, trente au plus ; l’application les affiche depuis le portail, le serveur ne les télécharge pas). La réponse dit ce qui n’a pas été relevé (« Non relevé : … ») : relisez la page pour ces champs et complétez avec update_listing, ou dites au membre ce qui manque. ' +
-        'Loyer visé (`rentalPlan.targetRent`) : seulement si l’annonce ou le membre le donne ; absent, le serveur l’estime d’après l’observatoire des loyers (médiane au m² de la zone et du nombre de pièces × surface, provenance « estimated ») : zone de l’adresse, sinon du centre du quartier, sinon moyenne des zones de la commune ; la réponse le dit « estimé » : dites-le au membre comme une estimation à confirmer. ' +
-        'Le serveur pose seul le plafond d’encadrement (`rentalPlan.referenceRentPerM2`, d’après l’arrêté), l’adresse normalisée, l’identifiant BAN et le code INSEE (`location.addressNormalized`, `banId`, `inseeCode`, d’après le géocodeur) ; le loyer de marché (`rentalPlan.marketRent`) se retient dans l’application à partir des loyers comparables (add_rent_comparable) : ces clés envoyées sont ignorées. ' +
-        'La taxe foncière et la part non récupérable des charges ne s’estiment pas ici : envoyées avec la provenance « ai », elles ne sont gardées qu’avec leur extrait (`fieldSources.<champ>.evidence`) ; dictées par le membre, passez `user`. Absentes, l’application les estime et le dit. ' +
-        'Placement du repère (lot 12) : mettez dans `location.addressRaw` l’adresse la plus précise que l’annonce ou le membre donne (numéro et rue : repère « exact ») ; et dans `location.district` le quartier ou secteur cité, du plus large au plus fin (« Bordeaux Sud, Victoire »), sans la commune ni les mentions de tram : sans numéro, le repère est placé au centre du quartier reconnu (précision `district`), sinon au centre de la commune (`commune`) ; les distances sont alors approchées. Ne passez un point que s’il est sûr (lu sur une carte de l’annonce) : il prime sur le géocodage. ' +
-        'Passez la fiche rendue par extract_listing telle quelle (fieldSources : provenance, confiance et extrait par champ ; mettez `user` sur les champs que le membre a corrigés). ' +
-        'La réponse liste les doublons probables (avec ce qui diffère), les tâches créées pour les champs indispensables manquants, ' +
-        'Lot 30 : un doublon probable à 70 % ou plus sans rien qui le contredise (pièces, étage, surface, DPE, année, lieux à plus de 500 m, référence de la même agence) ne bloque pas : l’annonce est créée et l’application demande au membre, sur les deux fiches, si c’est le même bien (oui : il les fusionne ; non : la paire n’est plus signalée). Dites-le au membre. `ignoreDuplicates: true` seulement s’il a déjà dit que c’est une autre annonce (aucune question n’est alors posée). ' +
-        'Lot 18 : vendeur (`sellerType`, `sellerName`, `sellerReference`) comme l’annonce le dit. Refus rendu en réponse si le lien est déjà celui d’une autre annonce (son nom est donné : ouvrez-la), ou si une annonce a la même agence et la même référence (c’est la même annonce sur un autre portail : ajoutez ce lien à sa fiche avec add_listing_link ; `ignoreDuplicates: true` seulement si le membre confirme que c’est une autre annonce). ' +
-        'les critères de recherche dans lesquels l’annonce entre (`criteriaChanges`), et les enrichissements open data faits côté serveur (arrêt de tram, plafond d’encadrement, prix médian DVF, DPE vérifié à l’ADEME). ' +
-        '`provenance` : « ai » si Claude a lu la page, « user » si le membre a dicté les valeurs. Portée listings:write.',
-      inputSchema: McpCreateListingInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
-    },
+    toolConfig('create_listing', McpCreateListingInputSchema),
     async ({ listing, provenance }) =>
       answer(async () => {
         const denied = writeRefusal(ctx.scopes)
@@ -1179,42 +1183,54 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
           connector: true,
         })
         const lines = [
-          `Annonce créée : ${describeListing(item)} [id ${item.listing.id}]`,
-          describeCriteriaChanges(item.criteriaChanges),
-          describeDuplicates(item.duplicates),
-          describeDuplicateQuestions(item),
-          describeUnsupportedEstimates(ignored),
+          `Annonce créée : ${describeListing(shown(item))} [id ${item.listing.id}]`,
+          describeIgnoredStatus(input.status),
+          describeCriteriaChanges(shown(item.criteriaChanges)),
+          describeDuplicates(shown(item.duplicates)),
+          describeDuplicateQuestions(shown(item)),
+          describeUnsupportedEstimates(shown(ignored)),
           // Lot 32 : ce qui n'a pas été relevé sur la page.
           describeReadingGaps(readingGaps(item.listing)),
           item.createdTasks.length
-            ? `Tâches créées pour les champs manquants : ${item.createdTasks.map(t => t.label).join(' ; ')}.`
+            ? `Tâches créées pour les champs manquants : ${shown(
+                item.createdTasks
+              )
+                .map(t => t.label)
+                .join(' ; ')}.`
             : null,
         ].filter(Boolean)
-        return dataResult(lines.join('\n'), item)
+        return dataResult(
+          lines.join('\n'),
+          {
+            ...writtenListing(item),
+            duplicates: item.duplicates,
+            createdTasks: item.createdTasks,
+          },
+          [
+            ...(readingGaps(item.listing).length
+              ? [
+                  step('Complète la fiche.', {
+                    tool: 'update_listing',
+                    arguments: {
+                      listingId: item.listing.id,
+                      expectedUpdatedAt: item.listing.updatedAt,
+                    },
+                    complete: ['patch'],
+                    when: 'la page affiche un champ « non relevé »',
+                  }),
+                ]
+              : []),
+            step(
+              'Dis au membre ce qui est enregistré, ce qui manque et les doublons probables. Rien d’autre à appeler.'
+            ),
+          ]
+        )
       })
   )
 
   server.registerTool(
     'update_listing',
-    {
-      title: 'Modifier une annonce',
-      description:
-        'Mise à jour partielle : seuls les champs de `patch` changent ; un sous-objet fourni (travaux, phase 2, localisation) remplace l’existant. ' +
-        'Garde-fous optimistes : `expectedUpdatedAt` (le `updatedAt` lu) et `expectedPrice` ; si l’annonce a changé entre-temps, rien n’est écrit et la réponse l’explique. ' +
-        'Un nouveau prix ajoute une ligne à l’historique. ' +
-        'Lot 32 : `portalPhotos` remplace la liste des photos du portail (liens https, trente au plus) ; complétez ici les champs que la réponse de create_listing disait « Non relevé » quand la page les affiche. ' +
-        'Un loyer visé estimé (provenance « estimated », ADR 0046) se remplace en passant `rentalPlan` avec le loyer donné par le membre ou l’annonce ; renvoyé inchangé, il reste estimé. ' +
-        'Le plafond d’encadrement, le loyer de marché, l’adresse normalisée, l’identifiant BAN et le code INSEE ne s’écrivent pas ici : la fiche garde les siens, même quand `rentalPlan` ou `location` est remplacé. Taxe foncière et charges non récupérables de provenance « ai » : gardées seulement avec leur extrait (`fieldSources.<champ>.evidence`). ' +
-        'Pour préciser la localisation (lot 12), passez `location` entier (adresse au numéro dans `addressRaw`, commune, quartier cité dans `district`, sans `point`) : le repère est replacé côté serveur (adresse, sinon quartier reconnu, sinon commune) et les distances recalculées ; changer seulement le quartier ne touche pas un repère déjà à l’adresse (numéro ou rue). ' +
-        'Lot 18 : le vendeur (`sellerType`, `sellerName`, `sellerReference` ; un particulier n’a ni agence ni référence) ; `url` remplace le lien principal (refusé s’il est déjà celui d’une autre annonce) : pour un autre portail, utilisez add_listing_link. Portée listings:write.',
-      inputSchema: McpUpdateListingInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
+    toolConfig('update_listing', McpUpdateListingInputSchema),
     async ({
       listingId,
       patch,
@@ -1251,38 +1267,32 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
         )
         return dataResult(
           [
-            `Annonce modifiée (${written.join(', ')}) : ${describeListing(item)}`,
-            describeUnsupportedEstimates(ignored),
+            `Annonce modifiée (${written.join(', ')}) : ${describeListing(shown(item))}`,
+            describeUnsupportedEstimates(shown(ignored)),
             describeReadingGaps(readingGaps(item.listing)),
-            describeCriteriaChanges(item.criteriaChanges),
+            describeCriteriaChanges(shown(item.criteriaChanges)),
           ]
             .filter(Boolean)
             .join('\n'),
-          item
+          writtenListing(item),
+          listingWrittenSteps()
         )
       })
   )
 
   server.registerTool(
     'set_listing_status',
-    {
-      title: 'Changer le statut',
-      description:
-        'Statuts : to_study, to_visit, visited, offer_made, offer_accepted, offer_refused, discarded (raison obligatoire), sold_or_withdrawn. ' +
-        '`expectedStatus` est le garde-fou optimiste : refus si le statut actuel diffère. ' +
-        'Lot 21 : dans un espace à plusieurs où « Décider à plusieurs » est activé, passer en to_visit ou discarded ne change pas le statut : l’appel crée une proposition au nom du membre connecté, l’annonce ne bouge pas tant que les autres membres n’ont pas confirmé dans l’application. S’il existe déjà une proposition d’un autre membre, l’appel est refusé : Claude ne confirme jamais à la place d’un autre, ne tranche pas et ne décide pas sans attendre. Les autres statuts (visite faite, offre, vendue, retour à étudier) s’appliquent tout de suite et rendent caduque une proposition ouverte. Portée listings:write.',
-      inputSchema: McpSetListingStatusInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    async ({ listingId, status, reason, expectedStatus }) =>
+    toolConfig('set_listing_status', McpSetListingStatusInputSchema),
+    async ({ listingId, status, reason, expectedStatus, confirmedInChat }) =>
       answer(async () => {
         const denied = writeRefusal(ctx.scopes)
         if (denied) return denied
+        // Lot 38 : l'étape d'une annonce est une décision du membre, toujours.
+        if (!confirmedInChat) {
+          return refusal(
+            'Refusé : changer le statut d’une annonce demande l’accord du membre. Demande-lui, attends sa réponse, puis rappelle set_listing_status avec confirmedInChat: true. Rien n’a été modifié.'
+          )
+        }
         const { item, proposal, outcome, message } =
           await ctx.decisions.changeStatus(
             ctx.member,
@@ -1292,38 +1302,29 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
           )
         // Lot 21 : une décision à deux devient une proposition en son nom.
         if (outcome === 'proposed') {
-          return dataResult(`${message} — ${describeListing(item)}`, {
-            ...item,
-            proposal,
-          })
+          return dataResult(
+            `${composedText(message)} — ${describeListing(shown(item))}`,
+            {
+              ...writtenListing(item),
+              proposal,
+            }
+          )
         }
         return dataResult(
           [
-            `Statut : ${LISTING_STATUS_LABELS[item.listing.status]}${reason ? ` (${reason})` : ''} — ${describeListing(item)}`,
-            describeCriteriaChanges(item.criteriaChanges),
+            `Statut : ${LISTING_STATUS_LABELS[item.listing.status]}${reason ? ` (${externalText(reason)})` : ''} — ${describeListing(shown(item))}`,
+            describeCriteriaChanges(shown(item.criteriaChanges)),
           ]
             .filter(Boolean)
             .join('\n'),
-          item
+          writtenListing(item)
         )
       })
   )
 
   server.registerTool(
     'add_opinion',
-    {
-      title: 'Donner mon avis',
-      description:
-        'Enregistre l’avis du membre connecté sur une annonce, tel qu’il le dicte : note globale sur 5 (`rating`, 0 = pas de note ; son ressenti d’ensemble, jamais la moyenne des critères), phrase (`text`) et, lot 20, notes par critère de l’espace (`criteria` : le critère par sa clé ou son libellé — luminosité, agencement, état, calme, extérieur et vue, immeuble, rue et ambiance, on s’y voit, et ceux ajoutés par l’espace —, une note de 1 rédhibitoire, 2 bof, 3 correct, 4 bien à 5 excellent, null pour l’effacer, un mot facultatif). Seuls les champs et les critères donnés changent ; les autres restent tels quels. ' +
-        'Claude n’enregistre que des notes dictées par le membre, pour lui seul : il ne note jamais à sa place, ne déduit aucune note d’une annonce, d’une photo ou d’une conversation, et n’écrit jamais l’avis d’un autre membre (`member`, s’il est donné, doit être le membre connecté ; sinon refus). Un critère inconnu ou masqué est refusé. Garde-fou `expectedUpdatedAt` : la date de mise à jour de l’avis lue dans get_listing (null s’il n’y en a pas encore). L’avis de l’autre membre n’est pas touché ; il est prévenu. Le verdict ne change pas. Portée listings:write.',
-      inputSchema: McpAddOpinionInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
+    toolConfig('add_opinion', McpAddOpinionInputSchema),
     async input =>
       answer(async () => {
         const denied = writeRefusal(ctx.scopes)
@@ -1334,18 +1335,7 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
 
   server.registerTool(
     'add_task',
-    {
-      title: 'Ajouter une tâche',
-      description:
-        "Ajoute une tâche à la checklist d'une annonce (« demander la taxe foncière », « appeler l'agence »), assignable à un membre par son identifiant court. Portée listings:write.",
-      inputSchema: McpAddTaskInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
-    },
+    toolConfig('add_task', McpAddTaskInputSchema),
     async ({ listingId, label, assigneeHandle }) =>
       answer(async () => {
         const denied = writeRefusal(ctx.scopes)
@@ -1369,26 +1359,18 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
           { label, assigneeId, origin: 'manual', field: null, details: null },
           CHANNEL
         )
-        return dataResult(`Tâche ajoutée : ${task.label} [id ${task.id}]`, {
-          task,
-        })
+        return dataResult(
+          `Tâche ajoutée : ${externalText(task.label)} [id ${task.id}]`,
+          {
+            task,
+          }
+        )
       })
   )
 
   server.registerTool(
     'complete_task',
-    {
-      title: 'Cocher une tâche',
-      description:
-        'Coche (ou décoche avec `done: false`) une tâche d’une annonce. Les identifiants des tâches viennent de get_listing. Aucune suppression possible par le MCP. Portée listings:write.',
-      inputSchema: McpCompleteTaskInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
+    toolConfig('complete_task', McpCompleteTaskInputSchema),
     async ({ listingId, taskId, done }) =>
       answer(async () => {
         const denied = writeRefusal(ctx.scopes)
@@ -1401,7 +1383,7 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
           CHANNEL
         )
         return dataResult(
-          `Tâche ${done ? 'cochée' : 'décochée'} : ${task.label}`,
+          `Tâche ${done ? 'cochée' : 'décochée'} : ${externalText(task.label)}`,
           { task }
         )
       })
@@ -1409,15 +1391,7 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
 
   server.registerTool(
     'get_target_price',
-    {
-      title: 'À partir de quel prix ?',
-      description:
-        "Prix cible d'une annonce enregistrée (`listingId`) ou hypothétique (`listing`) : prix maximal pour chaque critère (rendement brut, rendement net, effort, repère 220 × loyer), critère liant, décote nécessaire et sa classe (dans la cible, négociable, tendu, hors de portée), " +
-        "rang parmi les annonces actives de l'espace, brief de négociation (offre suggérée au millier inférieur, marge, durée en ligne, baisses passées, dernière offre, arguments factuels) et détail des frais de notaire. " +
-        '`assumptions` : scénario (taux, apport…) pour ce calcul seulement (le rang est alors omis). `sensitivity` : ajoute un tableau à deux entrées (axes prix, loyer, taux, apport, durée). Rien n’est enregistré.',
-      inputSchema: McpGetTargetPriceInputSchema,
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
+    toolConfig('get_target_price', McpGetTargetPriceInputSchema),
     async ({ listingId, listing, assumptions, sensitivity }) =>
       answer(async () => {
         const report = listingId
@@ -1431,40 +1405,23 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
               assumptions,
               sensitivity
             )
-        return dataResult(describeTargetPrice(report), report)
+        return dataResult(describeTargetPrice(shown(report)), report)
       })
   )
 
   server.registerTool(
     'compare_listings',
-    {
-      title: 'Comparer des annonces',
-      description:
-        "Compare 2 à 6 annonces de l'espace côte à côte : indicateurs (coût, mensualité, rendements, effort, prix au m²), verdicts, prix cibles et décotes, rang de chacune par indicateur (1 = meilleure) et meilleure annonce par indicateur ; lot 20 : nos avis côte à côte (`opinionSummary` de chaque annonce : notes par critère de chacun, note commune, désaccords), tels que le membre connecté les voit (avis à l'aveugle compris). Répond : « laquelle visiter en premier ? ».",
-      inputSchema: McpCompareListingsInputSchema,
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
+    toolConfig('compare_listings', McpCompareListingsInputSchema),
     async ({ listingIds }) =>
       answer(async () => {
         const result = await ctx.targetPrice.compare(ctx.member, listingIds)
-        return dataResult(describeCompare(result), result)
+        return dataResult(describeCompare(shown(result)), result)
       })
   )
 
   server.registerTool(
     'record_price_change',
-    {
-      title: 'Enregistrer un changement de prix',
-      description:
-        "Baisse ou hausse constatée sur l'annonce source : met le prix affiché à jour, ajoute une ligne à l'historique des prix (levier de négociation) et journalise. `expectedPrice` est le garde-fou optimiste : refus si le prix actuel diffère. `source` : « listing » quand le portail affiche le nouveau prix, « user » si le membre le dicte. Portée listings:write.",
-      inputSchema: McpRecordPriceChangeInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
-    },
+    toolConfig('record_price_change', McpRecordPriceChangeInputSchema),
     async ({ listingId, newPrice, occurredAt, source, expectedPrice }) =>
       answer(async () => {
         const denied = writeRefusal(ctx.scopes)
@@ -1487,31 +1444,19 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
             : ''
         return dataResult(
           [
-            `Prix ${previous !== null ? `${formatEuros(previous)} → ` : ''}${formatEuros(newPrice)}${delta} enregistré · ${describeListing(item)}`,
-            describeCriteriaChanges(item.criteriaChanges),
+            `Prix ${previous !== null ? `${formatEuros(previous)} → ` : ''}${formatEuros(newPrice)}${delta} enregistré · ${describeListing(shown(item))}`,
+            describeCriteriaChanges(shown(item.criteriaChanges)),
           ]
             .filter(Boolean)
             .join('\n'),
-          item
+          writtenListing(item)
         )
       })
   )
 
   server.registerTool(
     'record_offer',
-    {
-      title: 'Enregistrer une offre',
-      description:
-        "Nouvelle offre d'achat (`amount`, `madeAt`, `channel`, `response` si déjà connue, `counterAmount`, `notes`) ou réponse du vendeur à une offre existante (`offerId` avec `response`, `counterAmount`, `notes` ; garde-fou `expectedResponse`). " +
-        "La réponse indique le statut que l'offre suggère pour l'annonce (offre faite, acceptée, refusée) : il n'est jamais appliqué d'office, proposez-le au membre puis utilisez set_listing_status. Aucune suppression. Portée listings:write.",
-      inputSchema: McpRecordOfferInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
-    },
+    toolConfig('record_offer', McpRecordOfferInputSchema),
     async ({
       listingId,
       offerId,
@@ -1530,7 +1475,7 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
         if (offerId) {
           if (amount !== undefined) {
             return refusal(
-              "Refusé : le montant d'une offre existante ne se modifie pas ; enregistrez une nouvelle offre (sans offerId)."
+              "Refusé : le montant d'une offre existante ne se modifie pas ; enregistre une nouvelle offre (sans offerId)."
             )
           }
           result = await ctx.offers.update(
@@ -1561,7 +1506,7 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
           )
         }
         return dataResult(
-          `${offerId ? 'Réponse enregistrée' : 'Offre enregistrée'} · ${describeOffer(result)}`,
+          `${offerId ? 'Réponse enregistrée' : 'Offre enregistrée'} · ${describeOffer(shown(result))}`,
           result
         )
       })
@@ -1569,19 +1514,7 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
 
   server.registerTool(
     'set_assumptions',
-    {
-      title: 'Modifier les hypothèses',
-      description:
-        "Enregistre une nouvelle version des hypothèses de l'espace à partir des champs modifiés seulement (`values` : taux en fractions, apport en euros, seuils, marges, critères du prix cible, seuils de décote, mode et barème des frais de notaire, année `rentalYear` et type `leaseType` de la mise en location…) ; les autres champs gardent leur valeur en vigueur. Toutes les annonces se calculent avec ces hypothèses (lot 19 : plus d'hypothèses propres à une annonce, ni d'année ou de type de location par annonce). " +
-        '`expectedVersion` (identifiant rendu par get_assumptions) est le garde-fou optimiste : refus si une autre version a été enregistrée depuis. La réponse donne l’impact : annonces actives dont le verdict change, et (lot 14) l’adéquation aux critères recalculée quand un critère filtre le verdict (`criteriaFit`). Journalisé. Portée listings:write.',
-      inputSchema: McpSetAssumptionsInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
-    },
+    toolConfig('set_assumptions', McpSetAssumptionsInputSchema),
     async ({ values, label, expectedVersion }) =>
       answer(async () => {
         const denied = writeRefusal(ctx.scopes)
@@ -1609,9 +1542,9 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
         )
         return dataResult(
           [
-            `Hypothèses enregistrées (version ${result.id}${result.label ? `, « ${result.label} »` : ''}) : ${changed.join(', ')}.`,
-            describeImpact(result.impact),
-            describeFitRefresh(result.criteriaFit),
+            `Hypothèses enregistrées (version ${result.id}${result.label ? `, « ${externalText(result.label)} »` : ''}) : ${changed.join(', ')}.`,
+            describeImpact(shown(result.impact)),
+            describeFitRefresh(shown(result.criteriaFit)),
           ]
             .filter(Boolean)
             .join('\n'),
@@ -1621,21 +1554,16 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
   )
   server.registerTool(
     'list_search_criteria',
-    {
-      title: 'Lister les critères de recherche',
-      description:
-        "Critères de recherche enregistrés et partagés dans l'espace : nom, filtres (prix, surface, pièces, DPE, verdict, statuts, distance au tram), périmètre (point et rayon, polygone, isochrone), marge de tolérance (`tolerance`, lot 14), " +
-        "nombre d'annonces gardées (dans les critères, à confirmer, à la marge) et compteurs par niveau (`fitCounts`, hors critères compris), nouveautés pour le membre connecté, annonces à confirmer faute d'adresse. Les identifiants servent à list_listings (`criteriaId`) et à update_search_criteria.",
-      inputSchema: McpListSearchCriteriaInputSchema,
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
+    toolConfig('list_search_criteria', McpListSearchCriteriaInputSchema),
     async ({ includeArchived }) =>
       answer(async () => {
         const criteria = await ctx.criteria.list(ctx.member, {
           includeArchived,
         })
         const summary = criteria.length
-          ? `${criteria.length} critère(s) :\n${criteria.map(c => `- ${describeCriteria(c)}`).join('\n')}`
+          ? `${criteria.length} critère(s) :\n${shown(criteria)
+              .map(c => `- ${describeCriteria(c)}`)
+              .join('\n')}`
           : 'Aucun critère de recherche enregistré.'
         return dataResult(summary, { criteria })
       })
@@ -1643,37 +1571,17 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
 
   server.registerTool(
     'get_market_context',
-    {
-      title: 'Contexte de marché',
-      description:
-        "Pour une annonce (`listingId`), une adresse (`address`, géocodée) ou un point GeoJSON : ventes DVF d'appartements comparables (500 m, élargi à 1 000 puis 2 000 m faute de ventes, surface ±25 % si `surface`, trois dernières années) avec prix médian au m², quartiles, dispersion et liste datée ; tendance des prix du même secteur, année par année depuis 2014 (médiane de toutes les ventes d'appartements, écarts sur un, cinq et dix ans, année du pic), un indicateur en euros courants ; " +
-        "plafond d'encadrement des loyers (Bordeaux seulement : zone, loyer de référence majoré selon `rooms`, `constructionYear`, `furnished`) ; arrêt de tram et arrêt le plus proches. Données ouvertes importées (DVF, TBM, arrêté préfectoral), rien n'est inventé : un doute rend « à vérifier ».",
-      inputSchema: McpGetMarketContextInputSchema,
-      annotations: { readOnlyHint: true, openWorldHint: true },
-    },
+    toolConfig('get_market_context', McpGetMarketContextInputSchema),
     async request =>
       answer(async () => {
         const report = await ctx.enrichment.marketReport(ctx.member, request)
-        return dataResult(describeMarketReport(report), report)
+        return dataResult(describeMarketReport(shown(report)), report)
       })
   )
 
   server.registerTool(
     'create_search_criteria',
-    {
-      title: 'Créer un critère de recherche',
-      description:
-        "Enregistre un critère partagé dans l'espace : `name`, `filters` (priceMax, priceMin, surfaceMin, roomsMin, dpeMax, verdicts, statuses, communes, maxTramDistanceMeters), `tolerance` (lot 14, marge de tolérance : perimeterMeters, priceMaxShare et priceMinShare en fractions, surfaceMinShare, roomsMin, dpeClasses, tramMeters ; défaut 300 m, +5 %, −5 %, −5 %, 0 pièce, une classe, +100 m ; 0 = strict) et `perimeter` : " +
-        "{ type: 'point_radius', longitude, latitude, radiusMeters }, { type: 'polygon', polygon: GeoJSON [lng, lat] fermé }, ou { type: 'isochrone', origin (point) ou address, mode : walking, cycling (approché), driving, durationMinutes } calculée par la Géoplateforme et figée en polygone. " +
-        'La réponse donne le nombre d’annonces gardées, les compteurs par niveau d’adéquation et les changements d’adéquation des annonces (`fitChanges`, journalisés sans alerte) ; les annonces créées ensuite y sont confrontées (alerte « entre dans le critère »). Portée listings:write.',
-      inputSchema: McpCreateSearchCriteriaInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: true,
-      },
-    },
+    toolConfig('create_search_criteria', McpCreateSearchCriteriaInputSchema),
     async input =>
       answer(() =>
         openDataAnswer(async () => {
@@ -1682,8 +1590,8 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
           const created = await ctx.criteria.create(ctx.member, input, CHANNEL)
           return dataResult(
             [
-              `Critère créé : ${describeCriteria(created)}`,
-              describeFitRefresh(created.fitChanges),
+              `Critère créé : ${describeCriteria(shown(created))}`,
+              describeFitRefresh(shown(created.fitChanges)),
             ]
               .filter(Boolean)
               .join('\n'),
@@ -1695,19 +1603,7 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
 
   server.registerTool(
     'update_search_criteria',
-    {
-      title: 'Modifier un critère de recherche',
-      description:
-        'Modifie un critère : `name`, `filters` (fusionnés avec les filtres enregistrés), `tolerance` (marges fusionnées ; 0 = strict, lot 14), `perimeter` (remplacé ; null = aucun), `active: false` pour l’archiver (aucune suppression par le MCP). La réponse donne les changements d’adéquation des annonces (`fitChanges`). ' +
-        '`expectedUpdatedAt` (le `updatedAt` lu avec list_search_criteria) est le garde-fou optimiste : refus si le critère a changé depuis. Portée listings:write.',
-      inputSchema: McpUpdateSearchCriteriaInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
-    },
+    toolConfig('update_search_criteria', McpUpdateSearchCriteriaInputSchema),
     async ({ criteriaId, ...patch }) =>
       answer(() =>
         openDataAnswer(async () => {
@@ -1721,8 +1617,8 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
           )
           return dataResult(
             [
-              `Critère modifié : ${describeCriteria(updated)}`,
-              describeFitRefresh(updated.fitChanges),
+              `Critère modifié : ${describeCriteria(shown(updated))}`,
+              describeFitRefresh(shown(updated.fitChanges)),
             ]
               .filter(Boolean)
               .join('\n'),
@@ -1734,19 +1630,7 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
 
   server.registerTool(
     'evaluate_scenario',
-    {
-      title: 'Scénario « et si »',
-      description:
-        'Compare une annonce enregistrée sous un scénario à sa base : `overrides` (price, targetRent, renovationTotal, furnitureValue, propertyTax, annualCharges, leaseType, assumptions : interestRate, downPayment, durationYears, vacancyMonths, rentalStartDate, marginalTaxRate, taxRegime, horizonYears, appreciationRate…) ou `scenarioId` (scénario enregistré, complété des overrides). ' +
-        'La réponse donne les deux côtés (coût, mensualité, rendements, effort, verdicts, coût d’occupation en phase 1, TRI, VAN, enrichissement net) et les écarts indicateur par indicateur. Rien n’est enregistré, sauf avec `saveAs` (nom, portée annonce ou espace) qui enregistre les overrides comme scénario (portée listings:write, journalisé). Aucune suppression. Estimation, pas un conseil fiscal.',
-      inputSchema: McpEvaluateScenarioInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
-    },
+    toolConfig('evaluate_scenario', McpEvaluateScenarioInputSchema),
     async ({ listingId, scenarioId, overrides, saveAs }) =>
       answer(async () => {
         let savedId: string | undefined
@@ -1765,7 +1649,7 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
             CHANNEL
           )
           savedId = saved.id
-          savedLine = `Scénario « ${saved.name} » enregistré${saved.listingId ? '' : ' pour tout l’espace'} [id ${saved.id}].`
+          savedLine = `Scénario « ${externalText(saved.name)} » enregistré${saved.listingId ? '' : ' pour tout l’espace'} [id ${saved.id}].`
         }
         const comparison = await ctx.scenarios.evaluate(ctx.member, listingId, {
           ...(savedId
@@ -1776,7 +1660,9 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
           ...(savedId ? {} : overrides ? { overrides } : {}),
         })
         return dataResult(
-          [savedLine, describeScenario(comparison)].filter(Boolean).join('\n'),
+          [savedLine, describeScenario(shown(comparison))]
+            .filter(Boolean)
+            .join('\n'),
           { ...comparison, savedScenarioId: savedId ?? null }
         )
       })
@@ -1784,14 +1670,7 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
 
   server.registerTool(
     'get_projection',
-    {
-      title: 'Projection, fiscalité, TRI',
-      description:
-        "Projection annuelle d'une annonce enregistrée sur l'horizon de détention (`horizonYears`, sinon celui des hypothèses) : phase 1 (loyer actuel évité, charges, taxe foncière, entretien), phase 2 (loyers indexés par l'IRL, vacance, charges, impôt estimé du régime `regime` : micro_foncier, reel_foncier, micro_bic, lmnp_reel), mensualités et capital restant dû, revente au terme (revalorisation, frais, impôt sur la plus-value, exonération si résidence principale), TRI et VAN avant et après impôt, enrichissement net, comparaison des régimes possibles pour le bail. " +
-        '`assumptions` : scénario pour ce calcul seulement (TMI, revalorisation, date de mise en location…). Sans TMI renseignée, l’impôt sur le revenu n’est pas estimé. Paramètres fiscaux datés dans les hypothèses ; estimation, pas un conseil fiscal. Rien n’est enregistré.',
-      inputSchema: McpGetProjectionInputSchema,
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
+    toolConfig('get_projection', McpGetProjectionInputSchema),
     async ({ listingId, horizonYears, regime, assumptions }) =>
       answer(async () => {
         const report = await ctx.study.projection(ctx.member, listingId, {
@@ -1799,42 +1678,23 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
           ...(regime ? { regime } : {}),
           ...(assumptions ? { assumptions } : {}),
         })
-        return dataResult(describeProjection(report), report)
+        return dataResult(describeProjection(shown(report)), report)
       })
   )
 
   server.registerTool(
     'get_compliance',
-    {
-      title: 'Conformité réglementaire et risques',
-      description:
-        "Checklist réglementaire datée d'une annonce enregistrée, évaluée à sa date de mise en location prévue : calendrier d'interdiction selon le DPE (G 2025, F 2028, E 2034) et gel des loyers, validité du DPE, encadrement des loyers et sa date de fin, permis de louer, diagnostics du bail (plomb, amiante, électricité, gaz, état des risques, bruit), décence, copropriété, mobilier d'un meublé ; " +
-        "et les risques Géorisques à l'adresse (inondation, argiles, radon, séisme, industriels…, libellés à l'adresse et dans la commune). Chaque point : ok, attention, bloquant ou à vérifier, avec sa date et sa source. Rien n'est inventé : un doute rend « à vérifier ».",
-      inputSchema: McpGetComplianceInputSchema,
-      annotations: { readOnlyHint: true, openWorldHint: true },
-    },
+    toolConfig('get_compliance', McpGetComplianceInputSchema),
     async ({ listingId }) =>
       answer(async () => {
         const report = await ctx.compliance.compliance(ctx.member, listingId)
-        return dataResult(describeCompliance(report), report)
+        return dataResult(describeCompliance(shown(report)), report)
       })
   )
 
   server.registerTool(
     'add_rent_comparable',
-    {
-      title: 'Ajouter un loyer comparable',
-      description:
-        "Ajoute à une annonce une annonce de location comparable lue par le membre (loyer hors charges `rent` en euros par mois, `surface` en m², `furnished`, `rooms`, `observedAt` date de l'annonce, `source`, `url`, `address`, `note`) : la matière du loyer de marché (5 à 10 comparables, médiane au m²). " +
-        'La réponse donne la synthèse à jour : médiane et quartiles au m², loyer estimé, écart du loyer visé et du plafond. Aucune collecte automatique sur les portails. Journalisé ; aucune suppression par le MCP. Portée listings:write.',
-      inputSchema: McpAddRentComparableInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
-    },
+    toolConfig('add_rent_comparable', McpAddRentComparableInputSchema),
     async ({ listingId, ...input }) =>
       answer(async () => {
         const denied = writeRefusal(ctx.scopes)
@@ -1846,7 +1706,7 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
           CHANNEL
         )
         return dataResult(
-          `Comparable ajouté : ${formatEuros(result.comparable.rent)}/mois pour ${result.comparable.surface} m²${result.comparable.furnished ? ', meublé' : ''} [id ${result.comparable.id}].\n${describeRentMarket(result.market)}`,
+          `Comparable ajouté : ${formatEuros(result.comparable.rent)}/mois pour ${result.comparable.surface} m²${result.comparable.furnished ? ', meublé' : ''} [id ${result.comparable.id}].\n${describeRentMarket(shown(result.market))}`,
           result
         )
       })
@@ -1854,19 +1714,7 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
 
   server.registerTool(
     'add_visit',
-    {
-      title: 'Ajouter une visite',
-      description:
-        'Enregistre une visite d\'une annonce, faite (`status: "done"`, compte rendu `report`, points positifs `pros` et négatifs `cons`, note `rating` sur 5) ou planifiée (`status: "planned"`, `createPrepTask: true` ajoute la tâche « Préparer la visite »). `visitedAt` en ISO 8601, participants par identifiant court (`participantHandles`). ' +
-        "Sans photo : les photos se téléversent depuis l'application. La réponse propose un statut (« visité » après une visite faite, « à visiter » pour une visite planifiée) sans l'appliquer : demandez au membre, puis set_listing_status. Aucune suppression par le MCP. Portée listings:write.",
-      inputSchema: McpAddVisitInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
-    },
+    toolConfig('add_visit', McpAddVisitInputSchema),
     async ({ listingId, participantHandles, ...input }) =>
       answer(async () => {
         const denied = writeRefusal(ctx.scopes)
@@ -1893,12 +1741,12 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
         const names = new Map(members.map(m => [m.id, m.displayName]))
         return dataResult(
           [
-            `Visite enregistrée :\n${describeVisits([result.visit], names)}`,
+            `Visite enregistrée :\n${describeVisits(shown([result.visit]), shown(names))}`,
             result.createdTask
-              ? `Tâche ajoutée : ${result.createdTask.label} [id ${result.createdTask.id}]`
+              ? `Tâche ajoutée : ${externalText(result.createdTask.label)} [id ${result.createdTask.id}]`
               : null,
             result.suggestedStatus
-              ? `Statut proposé : « ${LISTING_STATUS_LABELS[result.suggestedStatus]} » (actuel : « ${LISTING_STATUS_LABELS[result.currentStatus]} ») ; demandez au membre avant set_listing_status.`
+              ? `Statut proposé : « ${LISTING_STATUS_LABELS[result.suggestedStatus]} » (actuel : « ${LISTING_STATUS_LABELS[result.currentStatus]} ») ; demande au membre, puis set_listing_status avec confirmedInChat: true.`
               : null,
           ]
             .filter(Boolean)
@@ -1910,13 +1758,7 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
 
   server.registerTool(
     'list_visits',
-    {
-      title: 'Lister les visites',
-      description:
-        "Les visites d'une annonce, de la plus récente à la plus ancienne : date, état (faite, planifiée), participants, compte rendu, points positifs et négatifs, note, nombre de photos (les photos elles-mêmes restent privées dans l'application).",
-      inputSchema: McpListVisitsInputSchema,
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
+    toolConfig('list_visits', McpListVisitsInputSchema),
     async ({ listingId }) =>
       answer(async () => {
         const [visits, members] = await Promise.all([
@@ -1924,41 +1766,29 @@ export function registerTools(server: McpServer, ctx: McpToolContext): void {
           ctx.workspace.roster(ctx.member.workspaceId),
         ])
         const names = new Map(members.map(m => [m.id, m.displayName]))
-        return dataResult(describeVisits(visits, names), { visits })
+        return dataResult(describeVisits(shown(visits), shown(names)), {
+          visits,
+        })
       })
   )
 
   server.registerTool(
     'whats_new',
-    {
-      title: 'Ce qui a changé',
-      description:
-        "Ce qui a changé pour le membre connecté depuis sa dernière visite de l'application (ou depuis `since`, ISO 8601) et, annonce par annonce, depuis sa dernière ouverture de la fiche : nouvelles annonces, changements de prix et de statut, avis et tâches de l'autre membre, annonces entrées dans un critère et (lot 14) annonces passées hors critères, quand c'est l'annonce qui a bougé (pas quand un membre a modifié un critère ou les hypothèses). " +
-        "Ce que le membre a fait lui-même dans l'application n'y figure pas ; ce que Claude a fait pour lui au MCP, si. Même calcul que le bandeau de la synthèse. Lecture seule : rien n'est marqué vu.",
-      inputSchema: McpWhatsNewInputSchema,
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
+    toolConfig('whats_new', McpWhatsNewInputSchema),
     async query =>
       answer(async () => {
         const report = await ctx.whatsNew.report(ctx.member, query)
-        return dataResult(describeWhatsNew(report), report)
+        return dataResult(describeWhatsNew(shown(report)), report)
       })
   )
 
   server.registerTool(
     'list_members',
-    {
-      title: "Lister les membres de l'espace",
-      description:
-        "Les membres de l'espace : nom, identifiant court (pour assigneeHandle d'add_task et participantHandles d'add_visit), rôle (propriétaire ou membre), connecté ou non ; puis les anciens membres (leur historique reste à leur nom) et le nombre d'invitations en attente. " +
-        "Lecture seule : inviter, annuler une invitation, changer un rôle ou retirer un membre ne se fait que dans l'application (page Espace), jamais par le connecteur. Aucune adresse e-mail n'est rendue.",
-      inputSchema: McpListMembersInputSchema,
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
+    toolConfig('list_members', McpListMembersInputSchema),
     async () =>
       answer(async () => {
         const me = await ctx.workspace.me(ctx.member)
-        return dataResult(describeMembers(me), membersPayload(me))
+        return dataResult(describeMembers(shown(me)), membersPayload(me))
       })
   )
 }
@@ -2040,13 +1870,18 @@ export function analyzeListingPrompt(args: {
   notes?: string | undefined
 }): string {
   return [
-    "Analyse cette annonce immobilière pour l'espace apart-localizer, en suivant ces étapes dans l'ordre :",
+    'Analyse cette annonce immobilière pour l’espace apart-localizer, dans cet ordre :',
     '',
-    `1. Appelle l'outil extract_listing avec le texte ci-dessous dans \`text\`${args.url ? `, l'URL \`${args.url}\` dans \`url\`` : ''} et, si des captures d'écran sont jointes à la conversation, chacune dans \`images\` (base64, type MIME). N'invente aucune valeur toi-même : c'est le modèle d'extraction côté serveur qui lit.`,
-    "2. Présente la fiche rendue au membre en français : prix, surface, pièces, étage, DPE, charges, taxe foncière, adresse et commune, travaux évoqués, vendeur (agence, mandataire ou particulier, jamais deviné), agence ou réseau et référence de l'annonce ; pour chaque valeur, sa confiance et l'extrait justificatif (listing.fieldSources) ; la liste des champs indispensables manquants ou douteux ; les doublons probables avec leur motif.",
-    "3. S'il y a un doublon `certain` (même lien, ou même agence et même référence : la même annonce sur un autre portail), ne crée rien : propose au membre d'ajouter ce lien à la fiche existante avec add_listing_link (prix affiché, vendeur et référence lus). S'il y a un doublon probable, signale-le au membre : s'il dit tout de suite que c'est la même annonce, n'enregistre rien et propose add_listing_link ou update_listing sur l'existante (si c'est le même bien vendu par une autre agence, enregistre d'abord cette agence et sa référence avec add_listing_seller, après son accord, puis ajoute le lien) ; s'il dit que c'est une autre annonce, crée-la avec ignoreDuplicates: true ; s'il ne sait pas, crée-la normalement : l'application lui demandera, sur les deux fiches, si c'est le même bien, et il pourra les fusionner en un clic. Pour retrouver une annonce « déjà vue » sans motif de doublon, find_similar_listings classe les annonces de l'espace par ressemblance.",
-    "4. Attends la confirmation explicite du membre avant d'écrire. Applique ses corrections dans la fiche et marque chaque champ corrigé avec la provenance « user » dans fieldSources.",
-    "5. Après confirmation seulement, appelle create_listing avec « listing » = la fiche rendue par extract_listing (corrections comprises, fieldSources conservé, sourceText conservé) et « provenance: ai ». Rapporte l'identifiant, les indicateurs (coût tout compris, mensualité, rendement brut, effort, verdict), le verdict de louabilité et les tâches créées pour les champs manquants.",
+    ...(args.url
+      ? [
+          `1. Appelle lookup_listing_url avec \`${args.url}\`. Si l’annonce est déjà connue, suis sa réponse et ne crée rien.`,
+        ]
+      : ['1. Aucune adresse n’est donnée : passe à la suite.']),
+    `2. Appelle extract_listing avec le texte ci-dessous dans \`text\`${args.url ? `, l’adresse dans \`url\`` : ''} et les captures jointes dans \`images\` (base64). N’invente aucune valeur : c’est le modèle du serveur qui lit.`,
+    '3. Présente la fiche au membre : prix, surface, pièces, étage, DPE, charges, taxe foncière, adresse, travaux, vendeur et référence ; pour chaque valeur sa confiance et son extrait ; les champs manquants ou douteux ; les doublons probables avec leur motif.',
+    '4. Doublon `certain` (même lien, ou même agence et même référence) : ne crée rien, propose d’ajouter ce lien à la fiche avec add_listing_link. Doublon probable : demande au membre. C’est le même bien : complète la fiche existante (add_listing_link ; une autre agence passe d’abord par add_listing_seller, après son accord). C’en est un autre : `ignoreDuplicates: true`. Il ne sait pas : crée-la, l’application lui posera la question. S’il pense l’avoir déjà vue sans doublon trouvé : find_similar_listings.',
+    '5. Attends sa confirmation explicite avant d’écrire ; un champ qu’il corrige porte la provenance « user » dans `fieldSources`.',
+    '6. Appelle create_listing avec `listing` = la fiche rendue (corrections, `fieldSources` et `sourceText` conservés) et `provenance: "ai"`, puis suis sa réponse. Rapporte les indicateurs (coût tout compris, mensualité, rendement brut, effort, verdict), la louabilité et ce qui manque.',
     '',
     args.notes ? `Consignes du membre : ${args.notes}\n` : null,
     '<annonce_source>',

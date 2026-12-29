@@ -18,6 +18,7 @@ import type {
   ExplorationRecord,
   ExplorationRecordResult,
   ExplorationSummary,
+  PlannedSearch,
   SearchBrief,
   TriageRequest,
   TriageResult,
@@ -29,20 +30,27 @@ import {
   candidateExcerpt,
   explorationCounts,
   explorationSummaryText,
+  isHeldCheck,
   knownLineText,
   outDigest,
   perimeterLabel,
+  plannedSearches,
   searchBrief,
+  portalRunsOf,
 } from '@apart/domain'
 import { ActivityService } from '../activity/activity.service'
 import { GeoService } from '../geo/geo.service'
 import { countedStatuses, fitRuleOf } from '../listings/criteria-match.service'
+import { FoundListingsService } from '../listings/found-listings.service'
+import type { FoundListing } from '../listings/found-listings.service'
+import { LegacyDraftsService } from '../listings/legacy-drafts.service'
 import { ListingChecksService } from '../listings/listing-checks.service'
 import { ListingLinksService } from '../listings/listing-links.service'
 import type { LinkAddInput } from '../listings/listing-links.service'
 import { PrismaService } from '../prisma/prisma.service'
 import { perimeterOf } from '../search-criteria/search-criteria.mapper'
 import { isUniqueViolation } from '../workspace/workspace.service'
+import { mapLimit } from '../common/map-limit'
 import { Prisma } from '../generated/prisma'
 import type {
   Member,
@@ -59,12 +67,19 @@ import { ExplorationTriageService } from './exploration-triage.service'
 /** Les explorations rendues au brief (bandeau, « dernières explorations »). */
 const BRIEF_EXPLORATIONS = 5
 
+/** Les explorations lues pour savoir où reprendre : une par portail et par critère. */
+const PLAN_EXPLORATIONS = 40
+
+/** Trente annonces écrites d'un coup, à quelques requêtes chacune. */
+const RECORD_TX_OPTIONS = { maxWait: 10_000, timeout: 25_000 } as const
+
 /**
  * L'exploration par les critères (lot 16, ADR 0026) : le brief (ce que
  * Claude cherche), le tri à blanc des annonces lues, l'enregistrement d'une
  * exploration (le serveur retrie chaque annonce : il ne fait pas confiance
- * au client), son compte rendu. Claude n'ajoute jamais une annonce : toute
- * annonce gardée devient un brouillon « À valider » ; une annonce déjà
+ * au client), son compte rendu. Claude ne garde jamais une annonce : toute
+ * annonce retenue est enregistrée « À valider » (lot 34 : une vraie annonce,
+ * qu'un membre garde ou écarte) ; une annonce déjà
  * suivie revue au même lien devient une vérification du lot 15 ; une
  * annonce hors critères n'est qu'une ligne du compte rendu. Journalisé ;
  * aucune page de portail n'est téléchargée.
@@ -77,7 +92,9 @@ export class ExplorationsService {
     private readonly geo: GeoService,
     private readonly triageService: ExplorationTriageService,
     private readonly checks: ListingChecksService,
-    private readonly links: ListingLinksService
+    private readonly links: ListingLinksService,
+    private readonly found: FoundListingsService,
+    private readonly legacy: LegacyDraftsService
   ) {}
 
   async list(
@@ -126,6 +143,7 @@ export class ExplorationsService {
    */
   async brief(member: Member, criteriaId?: string): Promise<SearchBrief> {
     const workspaceId = member.workspaceId
+    await this.legacy.ensure(workspaceId)
     const rows = await this.prisma.searchCriteria.findMany({
       where: criteriaId
         ? { id: criteriaId, workspaceId }
@@ -136,32 +154,47 @@ export class ExplorationsService {
       throw new NotFoundException('Critère introuvable')
     }
     const criteria = await Promise.all(rows.map(row => this.briefInput(row)))
-    const [tracked, discarded, dismissedDrafts, pending, explorations] =
-      await Promise.all([
-        this.prisma.listing.count({
-          where: { workspaceId, status: { not: 'discarded' } },
-        }),
-        this.prisma.listing.count({
-          where: { workspaceId, status: 'discarded', mergedIntoId: null },
-        }),
-        this.prisma.listingDraft.count({
-          // Lot 31 : un brouillon absorbé ne compte pas à part.
-          where: { workspaceId, status: 'dismissed', mergedIntoDraftId: null },
-        }),
-        this.prisma.listingDraft.count({
-          where: { workspaceId, status: 'pending' },
-        }),
-        this.list(member, {
-          limit: BRIEF_EXPLORATIONS,
-          ...(criteriaId ? { criteriaId } : {}),
-        }),
-      ])
+    const [tracked, discarded, pending, explorations] = await Promise.all([
+      this.prisma.listing.count({
+        where: {
+          workspaceId,
+          status: { notIn: ['discarded', 'to_validate'] },
+        },
+      }),
+      this.prisma.listing.count({
+        where: { workspaceId, status: 'discarded', mergedIntoId: null },
+      }),
+      this.prisma.listing.count({
+        where: { workspaceId, status: 'to_validate', mergedIntoId: null },
+      }),
+      this.list(member, {
+        limit: BRIEF_EXPLORATIONS,
+        ...(criteriaId ? { criteriaId } : {}),
+      }),
+    ])
     return searchBrief({
       criteria,
-      known: { tracked, dismissed: discarded + dismissedDrafts, pending },
+      known: { tracked, dismissed: discarded, pending },
       explorations,
       now: new Date().toISOString(),
     })
+  }
+
+  /**
+   * Lot 38 (ADR 0056) : les recherches à lire et leur état, d'après les
+   * dernières explorations : ce qui permet de reprendre après une
+   * interruption.
+   */
+  async plan(
+    member: Member,
+    criteriaId?: string,
+    known?: SearchBrief
+  ): Promise<{ brief: SearchBrief; searches: PlannedSearch[] }> {
+    const [brief, explorations] = await Promise.all([
+      known ?? this.brief(member, criteriaId),
+      this.list(member, { limit: PLAN_EXPLORATIONS }),
+    ])
+    return { brief, searches: plannedSearches(brief, explorations, new Date()) }
   }
 
   /** Ce que le brief lit d'un critère : règle, zones, portails, annonces gardées. */
@@ -228,7 +261,7 @@ export class ExplorationsService {
 
   /**
    * `record_exploration` : retrie chaque annonce, crée l'exploration, les
-   * lignes du compte rendu et les brouillons « À valider » en une
+   * lignes du compte rendu et les annonces « À valider » en une
    * transaction (journal `exploration.recorded`, notification de l'autre
    * membre), puis applique la vérification (lot 15) de chaque annonce déjà
    * suivie revue au même lien. Un second envoi du même `runKey` n'écrit rien
@@ -258,6 +291,36 @@ export class ExplorationsService {
       p => EXPLORATION_PORTAL_LABELS[p.portal]
     )
 
+    // Lot 34 : chaque annonce retenue est une vraie annonce, à valider ; son
+    // repère hors ligne est lu avant la transaction.
+    const foundAt = async (
+      item: (typeof run.items)[number],
+      read: { input: FoundListing['input']; warnings: readonly string[] } & {
+        placement: FoundListing['placement']
+        duplicates: FoundListing['duplicates']
+      }
+    ) =>
+      this.found.prepare({
+        input: read.input,
+        placement: read.placement,
+        duplicates: read.duplicates,
+        warnings: read.warnings,
+        url: item.candidate.url,
+        origin: 'exploration',
+        extractedBy: 'claude',
+        receivedAt: finishedAt,
+        portal: item.candidate.portal,
+        excerpt: candidateExcerpt(item.candidate),
+      })
+    const prepared = await mapLimit(run.items, 4, async item =>
+      item.draft
+        ? foundAt(item, {
+            ...item.draft,
+            duplicates: item.triage.duplicates,
+          })
+        : null
+    )
+
     let written: {
       explorationId: string
       drafts: { id: string; title: string; index: number }[]
@@ -274,7 +337,10 @@ export class ExplorationsService {
             startedAt,
             finishedAt,
             criteria: criteria as unknown as Prisma.InputJsonValue,
-            portals: input.portals as unknown as Prisma.InputJsonValue,
+            portals: portalRunsOf(
+              input.portals,
+              input.candidates.length
+            ) as unknown as Prisma.InputJsonValue,
             counts: counts as unknown as Prisma.InputJsonValue,
             summary,
             outDigest: outDigest(triaged),
@@ -283,33 +349,18 @@ export class ExplorationsService {
           select: { id: true },
         })
         const drafts: { id: string; title: string; index: number }[] = []
-        for (const [index, item] of run.items.entries()) {
-          if (!item.draft) continue
-          const draft = await tx.listingDraft.create({
-            data: {
-              workspaceId: member.workspaceId,
-              origin: 'exploration',
-              status: 'pending',
-              extractedBy: 'claude',
-              input: item.draft.input as unknown as Prisma.InputJsonValue,
-              duplicates: item.triage
-                .duplicates as unknown as Prisma.InputJsonValue,
-              warnings: item.draft.warnings,
-              url: item.candidate.url,
-              receivedAt: finishedAt,
-              explorationId: exploration.id,
-              portal: item.candidate.portal,
-              excerpt: candidateExcerpt(item.candidate),
-              locationPlacement: item.draft.placement
-                ? (item.draft.placement as unknown as Prisma.InputJsonValue)
-                : Prisma.DbNull,
-            },
-            select: { id: true },
-          })
-          drafts.push({ id: draft.id, title: item.draft.input.title, index })
+        for (const [index, found] of prepared.entries()) {
+          if (!found) continue
+          const created = await this.found.create(
+            tx,
+            member,
+            { ...found, explorationId: exploration.id },
+            { channel }
+          )
+          drafts.push({ ...created, index })
         }
-        // Lot 18 : même agence et même référence qu'une annonce suivie : un
-        // brouillon reconnu (merged), son lien rattaché d'office ensuite.
+        // Lot 18 : même agence et même référence qu'une annonce suivie : une
+        // trace reconnue (merged), son lien rattaché d'office ensuite.
         const attachedDrafts = new Map<number, string>()
         for (const [index, item] of run.items.entries()) {
           if (!item.attach) continue
@@ -340,6 +391,7 @@ export class ExplorationsService {
           })
           attachedDrafts.set(index, draft.id)
         }
+        const createdAt = new Map(drafts.map(d => [d.index, d.id]))
         const draftAt = new Map([
           ...drafts.map(d => [d.index, d.id] as const),
           ...attachedDrafts.entries(),
@@ -361,7 +413,8 @@ export class ExplorationsService {
             why: item.triage.why,
             reasons: item.triage.reasons,
             level: item.triage.fit?.level ?? null,
-            listingId: item.triage.listing?.id ?? null,
+            listingId:
+              item.triage.listing?.id ?? createdAt.get(position) ?? null,
             draftId: draftAt.get(position) ?? item.triage.draftId,
             excerpt: candidateExcerpt(item.candidate),
           })),
@@ -389,7 +442,7 @@ export class ExplorationsService {
           tx
         )
         return { explorationId: exploration.id, drafts, attachedDrafts }
-      })
+      }, RECORD_TX_OPTIONS)
     } catch (error) {
       // Deux envois simultanés du même runKey : le second rend le premier.
       if (isUniqueViolation(error)) {
@@ -414,6 +467,7 @@ export class ExplorationsService {
         continue
       }
       let applied = false
+      let held = false
       let problem = check.problem
       let outcome = check.outcome
       let summaryText = check.summary
@@ -429,9 +483,12 @@ export class ExplorationsService {
               expectedUpdatedAt: item.expectedUpdatedAt,
               ...(item.linkId ? { linkId: item.linkId } : {}),
             }),
-            channel
+            channel,
+            { holdContradictions: true }
           )
-          applied = true
+          // Une page qui contredit la fiche : notée, à confirmer.
+          held = isHeldCheck(result.check)
+          applied = !held
           outcome = result.check.outcome
           summaryText = result.check.summary
         } catch (error) {
@@ -442,13 +499,13 @@ export class ExplorationsService {
       checks.push({
         listingId: listing.id,
         title: listing.title,
-        outcome: applied ? outcome : null,
+        outcome: applied || held ? outcome : null,
         summary: summaryText,
         applied,
         problem,
       })
       const why = knownLineText(
-        { ...check, problem: applied ? null : problem },
+        { ...check, problem: applied || held ? null : problem },
         applied
       )
       await this.prisma.explorationCandidate.updateMany({
@@ -458,8 +515,9 @@ export class ExplorationsService {
     }
     // Lot 18 : les liens rattachés d'office (même agence, même référence),
     // chacun dans sa transaction ; un rattachement refusé (vendeur qui
-    // contredit, lien pris) laisse le brouillon « à valider ».
+    // contredit, lien pris) laisse l'annonce « à valider ».
     const attached: ExplorationRecordResult['attached'] = []
+    const created = written.drafts.map(d => d.id)
     for (const [position, item] of run.items.entries()) {
       const draftId = written.attachedDrafts.get(position)
       if (!item.attach || !draftId) continue
@@ -514,16 +572,21 @@ export class ExplorationsService {
       } catch (error) {
         const problem =
           error instanceof Error ? error.message : 'rattachement refusé'
-        await this.prisma.listingDraft.update({
-          where: { id: draftId },
-          data: {
-            status: 'pending',
-            listingId: null,
-            attachedAt: null,
-            decidedAt: null,
-            decidedById: null,
-          },
+        // Refusé : une annonce à valider, avec la question posée.
+        const found = await foundAt(item, item.attach)
+        await this.prisma.$transaction(async tx => {
+          await tx.listingDraft.update({
+            where: { id: draftId },
+            data: { attachedAt: null, decidedAt: null, decidedById: null },
+          })
+          await this.found.create(
+            tx,
+            member,
+            { ...found, id: draftId, explorationId: written.explorationId },
+            { channel, existingTrace: true }
+          )
         })
+        created.push(draftId)
         attached.push({
           listingId: item.attach.listingId,
           title,
@@ -542,6 +605,9 @@ export class ExplorationsService {
         })
       }
     }
+    // Lot 34 : tram, quartier, plafond, marché et loyer estimé depuis les
+    // données importées, puis l'adéquation ; rien d'externe ici.
+    await this.found.complete(member, created, channel)
     const refused = attached.filter(a => !a.applied).length
     const checksChanged = checks.filter(
       c =>

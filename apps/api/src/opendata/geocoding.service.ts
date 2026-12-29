@@ -109,6 +109,29 @@ export class GeocodingService {
     },
     options: { fresh?: boolean; at?: Date } = {}
   ): Promise<LocatedAddress | null> {
+    return (await this.locateOrTell(location, options)).located
+  }
+
+  /**
+   * Comme `locate`, en disant si le géocodeur n'a pas répondu : le repère
+   * rendu (quartier hors ligne, ou rien) est alors provisoire.
+   */
+  async locateOrTell(
+    location: Parameters<GeocodingService['locate']>[0],
+    options: { fresh?: boolean; at?: Date } = {}
+  ): Promise<{ located: LocatedAddress | null; unavailable: boolean }> {
+    let unavailable = false
+    const located = await this.search(location, options, () => {
+      unavailable = true
+    })
+    return { located, unavailable }
+  }
+
+  private async search(
+    location: Parameters<GeocodingService['locate']>[0],
+    options: { fresh?: boolean; at?: Date },
+    onFailure: () => void
+  ): Promise<LocatedAddress | null> {
     const at = options.at ?? new Date()
     const computedAt = at.toISOString()
     let insee = location.inseeCode ?? null
@@ -136,6 +159,7 @@ export class GeocodingService {
         insee = insee ?? result?.citycode ?? null
       }
     } catch (error) {
+      onFailure()
       this.warn(error)
     }
     const district = await this.locateDistrict(location, insee, at)
@@ -179,6 +203,7 @@ export class GeocodingService {
           : null,
       }
     } catch (error) {
+      onFailure()
       this.warn(error)
       return null
     }

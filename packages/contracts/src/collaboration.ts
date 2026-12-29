@@ -250,6 +250,20 @@ export const PriceEventSchema = z.object({
 export type PriceEvent = z.infer<typeof PriceEventSchema>
 
 /**
+ * Lot 36 (ADR 0054) : un changement de prix venu d'une fiche fusionnée. Il
+ * garde sa source ; il ne compte pas dans l'historique de la fiche gardée.
+ */
+export const SourcePriceEventSchema = PriceEventSchema.extend({
+  mergedFrom: z.string().describe('Le titre de la fiche fusionnée'),
+  linkId: z
+    .string()
+    .uuid()
+    .nullable()
+    .describe('Le lien concerné, quand la fiche fusionnée n’en avait qu’un'),
+})
+export type SourcePriceEvent = z.infer<typeof SourcePriceEventSchema>
+
+/**
  * Baisse ou hausse constatée sur l'annonce source : met le prix affiché à
  * jour et ajoute une ligne à l'historique.
  */

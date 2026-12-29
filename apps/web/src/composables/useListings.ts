@@ -6,6 +6,7 @@ import type {
   EvaluatedListing,
   ListingCreateRaw,
   ListingFiltersInput,
+  ListingList,
   ListingPatch,
   ListingStatusChange,
   OfferInputRaw,
@@ -17,6 +18,7 @@ import type {
   TaskUpdate,
 } from '@apart/contracts'
 import { api } from '@/lib/api'
+import { catchUpInterval } from '@/lib/query'
 import { withTaskDone, withoutOpenTask } from '@/lib/optimistic'
 
 /** Lot 23 : toutes les tâches ouvertes (accueil). */
@@ -91,14 +93,29 @@ export function useCompare(ids: MaybeRef<string[]>) {
   })
 }
 
-/** La liste filtrée ; une page de 200 suffit à deux personnes et quelques dizaines d'annonces. */
+/**
+ * Toutes les annonces des filtres : la page demandée, puis les suivantes. Lot
+ * 34 : les annonces trouvées et écartées sont des annonces, une page de 200
+ * ne suffit plus toujours (archives, filtres sur toutes les étapes).
+ */
+async function listAll(filters: ListingFiltersInput): Promise<ListingList> {
+  const first = await api.listings.list(filters)
+  const items = [...first.items]
+  for (let page = first.page + 1; page <= first.pageCount; page++) {
+    items.push(...(await api.listings.list({ ...filters, page })).items)
+  }
+  return { ...first, items }
+}
+
+/** La liste filtrée, entière. */
 export function useListingList(
   filters: MaybeRef<ListingFiltersInput>,
   enabled: MaybeRef<boolean> = true
 ) {
   return useQuery({
     queryKey: computed(() => listingKeys.list(unref(filters))),
-    queryFn: () => api.listings.list(unref(filters)),
+    queryFn: () => listAll(unref(filters)),
+    refetchInterval: catchUpInterval,
     placeholderData: previous => previous,
     enabled: computed(() => unref(enabled)),
   })

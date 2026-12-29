@@ -48,6 +48,7 @@ import { PHOTO_STORAGE } from '../src/visits/photo-storage'
 import { PUSH_SENDER } from '../src/notifications/push-sender'
 import { EMAIL_SENDER } from '../src/notifications/email-sender'
 import { createE2eDatabase } from './e2e-database'
+import type { BeforeMigration } from './e2e-database'
 import {
   FakeEmailSender,
   FakePhotoStorage,
@@ -136,6 +137,8 @@ export interface E2eContext {
 export interface E2eOptions {
   /** False builds the app without an AI client, as when ANTHROPIC_API_KEY is unset. */
   ai?: boolean
+  /** Data inserted just before one migration, to test it on a lived-in database. */
+  before?: BeforeMigration
 }
 
 /** The ADEME answer with no DPE: the default for every spec. */
@@ -173,7 +176,7 @@ export async function createE2eApp(
   const byToken = new Map(
     identities.map(identity => [identity.token, identity])
   )
-  const database = await createE2eDatabase()
+  const database = await createE2eDatabase(options.before)
   const ai: FakeAnthropic = { messages: { parse: vi.fn() } }
   const storage = new FakePhotoStorage()
   const push = new FakePushSender()

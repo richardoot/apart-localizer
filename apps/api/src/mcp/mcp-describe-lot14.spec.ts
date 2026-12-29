@@ -45,8 +45,8 @@ const item = (criteriaFit: ListingCriteriaFit) =>
   ({ criteriaFit }) as unknown as EvaluatedListing
 
 describe('MCP lot 14', () => {
-  it('aucun outil nouveau au lot 14 : quarante-neuf outils avec les lots 15, 16, 17, 18, 27 et 31, aucun de suppression', () => {
-    expect(MCP_TOOL_NAMES).toHaveLength(49)
+  it('aucun outil nouveau au lot 14 : cinquante et un outils avec les lots 15, 16, 17, 18, 27, 31 et 38, aucun de suppression', () => {
+    expect(MCP_TOOL_NAMES).toHaveLength(51)
     expect(MCP_TOOL_NAMES.some(n => n.startsWith('delete'))).toBe(false)
   })
 

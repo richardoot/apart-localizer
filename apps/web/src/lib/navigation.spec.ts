@@ -75,6 +75,7 @@ describe('les entrées allumées', () => {
       '/criteres',
       '/hypotheses',
       '/claude',
+      '/annonces/doublons',
       '/activite',
       '/espace',
       '/espace/criteres-des-avis',

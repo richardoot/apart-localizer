@@ -31,7 +31,6 @@ import type {
   StageRowListing,
   StageRowKind,
   WorkflowListingFact,
-  WorkflowDraftFact,
 } from '../src/index.js'
 
 const RICHARD = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -130,18 +129,9 @@ const listingFact = (
   ...over,
 })
 
-const draftFact = (
-  over: Partial<WorkflowDraftFact> = {}
-): WorkflowDraftFact => ({
-  id: 'd1',
-  fit: { level: 'in', kept: null },
-  decision: null,
-  ...over,
-})
-
 describe('les étapes', () => {
-  it('chaque étape a ses statuts ; À valider, les brouillons', () => {
-    expect(statusesOfStage('a-valider')).toEqual([])
+  it('chaque étape a ses statuts, À valider compris', () => {
+    expect(statusesOfStage('a-valider')).toEqual(['to_validate'])
     expect(statusesOfStage('a-etudier')).toEqual(['to_study'])
     expect(statusesOfStage('a-visiter')).toEqual(['to_visit'])
     expect(statusesOfStage('visitees')).toEqual(['visited'])
@@ -422,20 +412,16 @@ describe('qui a rangé une annonce aux archives', () => {
 describe('les compteurs et « Ce qui t’attend »', () => {
   const overview = (input: {
     listings?: WorkflowListingFact[]
-    drafts?: WorkflowDraftFact[]
     proposals?: DecisionProposal[]
     decideTogether?: boolean
     activeMembers?: typeof members
-    dismissedDrafts?: number
   }) =>
     workflowOverview({
       viewerId: RICHARD,
       decideTogether: input.decideTogether ?? true,
       activeMembers: input.activeMembers ?? members,
       listings: input.listings ?? [],
-      drafts: input.drafts ?? [],
       proposals: input.proposals ?? [],
-      dismissedDrafts: input.dismissedDrafts ?? 0,
     })
 
   const count = (o: ReturnType<typeof overview>, stage: string) =>
@@ -450,11 +436,6 @@ describe('les compteurs et « Ce qui t’attend »', () => {
     expect(overview({}).others).toEqual([members[1]])
   })
 
-  it('les brouillons écartés comptent dans les archives', () => {
-    expect(count(overview({ dismissedDrafts: 3 }), 'archives')?.count).toBe(3)
-    expect(count(overview({}), 'archives')?.count).toBe(0)
-  })
-
   it('un point est dans le rayon, ou non', () => {
     const near = { longitude: -0.58, latitude: 44.84, radiusMeters: 500 }
     expect(isWithinRadius({ coordinates: [-0.58, 44.843] }, near)).toBe(true)
@@ -463,13 +444,15 @@ describe('les compteurs et « Ce qui t’attend »', () => {
 
   it('compte chaque étape, les hors critères à part', () => {
     const o = overview({
-      drafts: [
-        draftFact(),
-        draftFact({ id: 'd2', decision: decision() }),
-        draftFact({ id: 'd3', fit: { level: 'out', kept: null } }),
-        draftFact({ id: 'd4', fit: null }),
-      ],
       listings: [
+        listingFact({ id: 'd1', status: 'to_validate' }),
+        listingFact({ id: 'd2', status: 'to_validate', decision: decision() }),
+        listingFact({
+          id: 'd3',
+          status: 'to_validate',
+          fit: { level: 'out', kept: null },
+        }),
+        listingFact({ id: 'd4', status: 'to_validate' }),
         listingFact(),
         listingFact({ id: 'l2', decision: decision() }),
         listingFact({ id: 'l3', fit: { level: 'out', kept: null } }),
@@ -549,8 +532,8 @@ describe('les compteurs et « Ce qui t’attend »', () => {
       viewer: viewer({ canSettle: true, canDecideNow: false }),
     })
     const o = overview({
-      drafts: [draftFact()],
       listings: [
+        listingFact({ id: 'v', status: 'to_validate' }),
         listingFact({ id: 'a' }),
         listingFact({ id: 'b', status: 'to_visit' }),
         listingFact({ id: 'c', status: 'to_visit' }),

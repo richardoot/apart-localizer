@@ -57,16 +57,15 @@ const draft = (
 describe('MCP lot 32 : tout relever sur la page', () => {
   it('le prompt d’exploration ouvre la page des annonces gardées, après le tri', () => {
     const text = exploreListingsPrompt({})
-    const triage = text.indexOf('5. Appelle triage_candidates')
-    const open = text.indexOf('6. Ouvre ensuite')
-    const record = text.indexOf('7. Appelle record_exploration')
+    const triage = text.indexOf('triage_candidates')
+    const open = text.indexOf('ouvrir la page de chaque annonce retenue')
+    const record = text.indexOf('record_exploration')
     expect(triage).toBeGreaterThan(0)
     expect(open).toBeGreaterThan(triage)
     expect(record).toBeGreaterThan(open)
     expect(text).toContain(PAGE_READING_SUMMARY)
     expect(text).toContain('`opened: true`')
-    expect(text).toContain('9. À la fin')
-    expect(text).toContain('charges ou taxe foncière inconnus')
+    expect(text).toContain('7. Bilan en français')
   })
 
   it('un brouillon à valider dit ce qui manque, à compléter par update_draft', () => {

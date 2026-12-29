@@ -1,6 +1,11 @@
 import { z } from 'zod'
+import { ExternalUrlSchema } from './external-url.js'
 import { ExtractionRequestSchema } from './ai.js'
 import { AssumptionsOverrideSchema } from './assumptions.js'
+import {
+  DuplicatePairKeySchema,
+  UpdateWorklistQuerySchema,
+} from './connector.js'
 import { PriceEventInputSchema } from './collaboration.js'
 import {
   DRAFT_DISMISS_REASON_MAX,
@@ -13,7 +18,7 @@ import {
   OfferChannelSchema,
   OfferResponseSchema,
 } from './enums.js'
-import { ListingFiltersSchema } from './filters.js'
+import { LISTING_PAGE_MAX, ListingFiltersSchema } from './filters.js'
 import {
   ListingCreateSchema,
   ListingStatusChangeSchema,
@@ -90,13 +95,70 @@ const listingId = z
   .uuid()
   .describe("Identifiant de l'annonce (uuid, voir list_listings)")
 
-export const McpListListingsInputSchema = ListingFiltersSchema
+/**
+ * Lot 38 : un objet validé par `schema`, annoncé au client par sa seule
+ * description. Le même détail (barèmes fiscaux, fiche hypothétique) répété
+ * dans sept outils faisait plus de la moitié de `tools/list` ; les clés
+ * acceptées et leur validation ne changent pas.
+ */
+const described = <T extends z.ZodType>(schema: T, description: string) =>
+  z
+    .record(z.string(), z.unknown())
+    .describe(description)
+    .pipe(schema as unknown as z.ZodType<z.output<T>, Record<string, unknown>>)
+
+/** Les hypothèses d'une simulation : les champs courants, les barèmes sans leur détail. */
+const LIGHT_ASSUMPTIONS = {
+  taxParameters: described(
+    AssumptionsOverrideSchema.shape.taxParameters.unwrap(),
+    'Paramètres fiscaux datés, à remplacer en entier (forme : get_assumptions)'
+  ).optional(),
+  notaryScale: described(
+    AssumptionsOverrideSchema.shape.notaryScale.unwrap(),
+    'Barème des frais de notaire, à remplacer en entier (forme : get_assumptions)'
+  ).optional(),
+}
+
+const scenarioAssumptions = described(
+  AssumptionsOverrideSchema,
+  'Hypothèses remplacées pour ce calcul seulement, taux en fractions : interestRate (0,032), downPayment, durationYears, vacancyMonths, rentalYear, leaseType, marginalTaxRate, taxRegime, horizonYears, appreciationRate… (toutes les clés : get_assumptions)'
+)
+
+/** Taille de page par défaut au connecteur : ce qu'un client garde sans tronquer. */
+export const MCP_LIST_DEFAULT = 20
+
+export const McpListListingsInputSchema = ListingFiltersSchema.extend({
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(LISTING_PAGE_MAX)
+    .default(MCP_LIST_DEFAULT)
+    .describe(
+      `Annonces par page (${MCP_LIST_DEFAULT} par défaut, ${LISTING_PAGE_MAX} au plus)`
+    ),
+})
 export type McpListListingsInput = z.infer<typeof McpListListingsInputSchema>
 
 export const McpGetListingInputSchema = z.object({ listingId })
 export type McpGetListingInput = z.infer<typeof McpGetListingInputSchema>
 
-export const McpEvaluateListingInputSchema = EvaluateRequestSchema
+export const McpEvaluateListingInputSchema = z
+  .object({
+    ...EvaluateRequestSchema.shape,
+    overrides: described(
+      EvaluateRequestSchema.shape.overrides.unwrap(),
+      'Avec listingId : champs remplacés pour le calcul, mêmes clés que `listing` (price, surface, rentalPlan, renovation, annualCharges…)'
+    ).optional(),
+    assumptions: scenarioAssumptions.optional(),
+  })
+  .refine(
+    value => value.listingId !== undefined || value.listing !== undefined,
+    {
+      message:
+        'Donne listingId (annonce enregistrée) ou listing (hypothétique)',
+    }
+  )
 export type McpEvaluateListingInput = z.infer<
   typeof McpEvaluateListingInputSchema
 >
@@ -122,6 +184,12 @@ export type McpUpdateListingInput = z.infer<typeof McpUpdateListingInputSchema>
 export const McpSetListingStatusInputSchema = z.object({
   listingId,
   ...ListingStatusChangeSchema.shape,
+  confirmedInChat: z
+    .boolean()
+    .optional()
+    .describe(
+      'Obligatoire (vrai) : seulement si le membre vient de décider ce changement dans la conversation'
+    ),
 })
 export type McpSetListingStatusInput = z.infer<
   typeof McpSetListingStatusInputSchema
@@ -174,7 +242,7 @@ export const McpAddOpinionInputSchema = z.object({
     .max(OPINION_CRITERIA_MAX)
     .optional()
     .describe(
-      'Lot 20 : notes par critère dictées par le membre ; seuls les critères donnés changent'
+      'Notes par critère dictées par le membre ; seuls les critères donnés changent'
     ),
   member: z
     .string()
@@ -228,7 +296,31 @@ export type McpExtractListingInput = z.infer<
 >
 
 /** `find_duplicates` : par identifiant, URL, adresse, point ou trio commune + prix + surface. */
-export const McpFindDuplicatesInputSchema = DuplicateProbeSchema
+export const McpFindDuplicatesInputSchema = z
+  .object({
+    pending: z
+      .boolean()
+      .optional()
+      .describe(
+        'Vrai, seul : les questions « même bien ? » en attente dans l’espace, à montrer au membre'
+      ),
+    skip: z
+      .array(DuplicatePairKeySchema)
+      .max(200)
+      .default([])
+      .describe(
+        'Avec `pending` : les paires (`questions[].others[].skip`) auxquelles le membre a déjà répondu non, à ne pas remontrer ; une fiche ajoutée depuis se montre'
+      ),
+    ...DuplicateProbeSchema.shape,
+  })
+  .superRefine((value, ctx) => {
+    if (value.pending) return
+    const { pending: _pending, skip: _skip, ...probe } = value
+    for (const issue of DuplicateProbeSchema.safeParse(probe).error?.issues ??
+      []) {
+      ctx.addIssue({ code: 'custom', path: [], message: issue.message })
+    }
+  })
 export type McpFindDuplicatesInput = z.infer<
   typeof McpFindDuplicatesInputSchema
 >
@@ -264,21 +356,24 @@ export const McpGetTargetPriceInputSchema = z
       .uuid()
       .optional()
       .describe('Annonce enregistrée ; absent = annonce hypothétique'),
-    listing: HypotheticalListingSchema.optional().describe(
-      'Annonce hypothétique (prix, surface, loyer visé dans rentalPlan.targetRent, DPE, commune, travaux…)'
-    ),
-    assumptions: AssumptionsOverrideSchema.optional().describe(
-      'Scénario : hypothèses remplacées champ par champ pour ce calcul seulement'
-    ),
-    sensitivity: SensitivityRequestSchema.optional().describe(
-      'Si présent, ajoute le tableau de sensibilité demandé (axes et pas)'
-    ),
+    listing: described(
+      HypotheticalListingSchema,
+      'Annonce hypothétique, mêmes clés que `listing` d’evaluate_listing : { "price": 210000, "surface": 62, "rentalPlan": { "targetRent": 950 }, "location": { "commune": "Talence" } }'
+    ).optional(),
+    assumptions: scenarioAssumptions.optional(),
+    sensitivity: SensitivityRequestSchema.safeExtend({
+      assumptions: scenarioAssumptions.optional(),
+    })
+      .optional()
+      .describe(
+        'Si présent, ajoute le tableau de sensibilité demandé (axes et pas)'
+      ),
   })
   .refine(
     value => value.listingId !== undefined || value.listing !== undefined,
     {
       message:
-        'Donnez listingId (annonce enregistrée) ou listing (hypothétique)',
+        'Donne listingId (annonce enregistrée) ou listing (hypothétique)',
     }
   )
 export type McpGetTargetPriceInput = z.infer<
@@ -330,7 +425,7 @@ export const McpRecordOfferInputSchema = z
   })
   .refine(value => value.offerId !== undefined || value.amount !== undefined, {
     message:
-      'Donnez amount (nouvelle offre) ou offerId (réponse à une offre existante)',
+      'Donne amount (nouvelle offre) ou offerId (réponse à une offre existante)',
   })
 export type McpRecordOfferInput = z.infer<typeof McpRecordOfferInputSchema>
 
@@ -354,7 +449,7 @@ export type McpCompareListingsInput = z.infer<
  * des champs modifiés seulement ; garde optimiste sur la version en vigueur.
  */
 export const McpSetAssumptionsInputSchema = z.object({
-  values: AssumptionsOverrideSchema.describe(
+  values: AssumptionsOverrideSchema.extend(LIGHT_ASSUMPTIONS).describe(
     'Champs à modifier (taux en fractions : 0,032 = 3,2 %) ; les autres gardent leur valeur en vigueur'
   ),
   label: z
@@ -429,9 +524,13 @@ export const McpEvaluateScenarioInputSchema = z
       .uuid()
       .optional()
       .describe('Scénario enregistré à appliquer (voir la réponse de saveAs)'),
-    overrides: ScenarioOverridesSchema.optional().describe(
-      'Surcharges : price, targetRent, renovationTotal, furnitureValue, propertyTax, annualCharges, leaseType, assumptions (interestRate, downPayment, durationYears, vacancyMonths, rentalStartDate, marginalTaxRate, taxRegime, horizonYears…)'
-    ),
+    overrides: ScenarioOverridesSchema.extend({
+      assumptions: scenarioAssumptions.optional(),
+    })
+      .optional()
+      .describe(
+        'Surcharges : price, targetRent, renovationTotal, furnitureValue, propertyTax, annualCharges, leaseType, assumptions (interestRate, downPayment, durationYears, vacancyMonths, rentalStartDate, marginalTaxRate, taxRegime, horizonYears…)'
+      ),
     saveAs: z
       .object({
         name: z.string().trim().min(1).max(120).describe('Nom du scénario'),
@@ -449,10 +548,10 @@ export const McpEvaluateScenarioInputSchema = z
       ),
   })
   .refine(v => v.scenarioId !== undefined || v.overrides !== undefined, {
-    message: 'Donnez scenarioId (scénario enregistré) ou overrides',
+    message: 'Donne scenarioId (scénario enregistré) ou overrides',
   })
   .refine(v => v.saveAs === undefined || v.overrides !== undefined, {
-    message: 'saveAs enregistre des overrides : donnez-les',
+    message: 'saveAs enregistre des overrides : donne-les',
     path: ['saveAs'],
   })
 export type McpEvaluateScenarioInput = z.infer<
@@ -463,6 +562,7 @@ export type McpEvaluateScenarioInput = z.infer<
 export const McpGetProjectionInputSchema = z.object({
   listingId,
   ...ProjectionRequestSchema.shape,
+  assumptions: scenarioAssumptions.optional(),
 })
 export type McpGetProjectionInput = z.infer<typeof McpGetProjectionInputSchema>
 
@@ -540,7 +640,7 @@ export const McpCheckListingInputSchema = z
       value.images.length > 0,
     {
       message:
-        'Donnez observed (valeurs lues sur la page) ou pageText (texte de la page)',
+        'Donne observed (valeurs lues sur la page) ou pageText (texte de la page)',
       path: ['observed'],
     }
   )
@@ -553,9 +653,28 @@ export type McpCheckListingInput = z.infer<typeof McpCheckListingInputSchema>
 export const McpApplyListingCheckInputSchema = z.object({
   listingId,
   ...ListingCheckInputSchema.shape,
+  staleDays: UpdateWorklistQuerySchema.shape.staleDays.describe(
+    'Le même que celui passé à get_update_worklist, pour que la réponse donne la bonne page suivante'
+  ),
 })
 export type McpApplyListingCheckInput = z.infer<
   typeof McpApplyListingCheckInputSchema
+>
+
+/** `get_update_worklist` (lot 38, lecture) : les pages à relire, dans l'ordre. */
+export const McpGetUpdateWorklistInputSchema = UpdateWorklistQuerySchema
+export type McpGetUpdateWorklistInput = z.infer<
+  typeof McpGetUpdateWorklistInputSchema
+>
+
+/** `lookup_listing_url` (lot 38, lecture) : ce que l'espace sait d'une adresse de page. */
+export const McpLookupListingUrlInputSchema = z.object({
+  url: ExternalUrlSchema.describe(
+    'L’adresse de la page de l’annonce, telle quelle (« https://www.leboncoin.fr/ad/ventes_immobilieres/2900000001 »)'
+  ),
+})
+export type McpLookupListingUrlInput = z.infer<
+  typeof McpLookupListingUrlInputSchema
 >
 
 /** Arguments du prompt MCP « tournée de mise à jour » (chaînes, par protocole). */
@@ -597,14 +716,18 @@ export type McpGetSearchBriefInput = z.infer<
 >
 
 /** `triage_candidates` (lecture, rien n'est écrit) : la décision pour chaque annonce lue. */
-export const McpTriageCandidatesInputSchema = TriageRequestSchema
+export const McpTriageCandidatesInputSchema = TriageRequestSchema.extend({
+  criteriaIds: ExplorationRecordSchema.shape.criteriaIds.describe(
+    'Le critère du brief s’il n’en visait qu’un : repris dans l’étape suivante ; absent = tous les critères actifs'
+  ),
+})
 export type McpTriageCandidatesInput = z.infer<
   typeof McpTriageCandidatesInputSchema
 >
 
 /**
  * `record_exploration` (écriture) : le serveur retrie chaque annonce, crée
- * l'exploration, son compte rendu et les brouillons « À valider », applique
+ * l'exploration, son compte rendu et les annonces « À valider », applique
  * les vérifications des annonces déjà suivies ; `runKey` rend l'envoi
  * idempotent. Aucune annonce n'est ajoutée à la liste.
  */
@@ -772,20 +895,15 @@ export type McpCheckAgencyAnswersPromptArgs = z.infer<
  */
 export const McpAddListingLinkInputSchema = z.object({
   listingId,
-  url: z
-    .string()
-    .trim()
-    .url()
-    .max(2000)
-    .describe(
-      'Lien de la même annonce sur l’autre portail (page de l’annonce)'
-    ),
+  url: ExternalUrlSchema.describe(
+    'Lien de la même annonce sur l’autre portail (page de l’annonce)'
+  ),
   ...ListingLinkReadingSchema.shape,
   online: z
     .boolean()
     .default(true)
     .describe(
-      'Vrai (défaut) : vous venez de lire la page en ligne ; faux si l’annonce a disparu de ce portail'
+      'Vrai (défaut) : tu viens de lire la page en ligne ; faux si l’annonce a disparu de ce portail'
     ),
   expectedUpdatedAt: z
     .string()
@@ -817,7 +935,7 @@ export const McpFindSimilarListingsInputSchema = z
       .uuid()
       .optional()
       .describe(
-        'Lot 31 : un brouillon (à valider, écarté…) à comparer aux annonces suivies (list_drafts)'
+        'Une annonce à valider ou écartée à comparer (même identifiant que listingId)'
       ),
     ...SimilarProbeFieldsSchema.shape,
     q: z
@@ -848,7 +966,7 @@ export const McpFindSimilarListingsInputSchema = z
       input.surface !== undefined,
     {
       message:
-        'Donnez listingId, un texte (q), ou des caractéristiques (url, address, reference, commune, price, surface)',
+        'Donne listingId, un texte (q), ou des caractéristiques (url, address, reference, commune, price, surface)',
     }
   )
 export type McpFindSimilarListingsInput = z.infer<
@@ -936,20 +1054,20 @@ export const McpAddListingSellerInputSchema = z
       input.sellerType === 'private' ||
       Boolean(input.sellerName) ||
       Boolean(input.reference),
-    { message: 'Donnez le nom de l’agence ou sa référence' }
+    { message: 'Donne le nom de l’agence ou sa référence' }
   )
 export type McpAddListingSellerInput = z.infer<
   typeof McpAddListingSellerInputSchema
 >
 
 // ---------------------------------------------------------------------------
-// Lot 31 (ADR 0044) : les brouillons au connecteur
+// Lot 31 (ADR 0044) : les annonces à valider au connecteur, sous leurs anciens noms
 // ---------------------------------------------------------------------------
 
 const draftId = z
   .string()
   .uuid()
-  .describe('Identifiant du brouillon (uuid, voir list_drafts)')
+  .describe('Identifiant de l’annonce à valider (le même que listingId)')
 
 const confirmedInChat = (what: string) =>
   z
@@ -958,16 +1076,16 @@ const confirmedInChat = (what: string) =>
       `Vrai seulement si le membre vient de confirmer dans la conversation ${what} ; sans cela l’appel est refusé et rien n’est écrit`
     )
 
-/** list_drafts : les brouillons d'un statut, les plus récents d'abord. */
+/** list_drafts : les annonces à valider ou écartées, les plus récents d'abord. */
 export const McpListDraftsInputSchema = z.object({
   status: ListingDraftStatusSchema.default('pending').describe(
-    'pending « À valider » (par défaut), dismissed écartés (archives), merged reconnus comme une annonce suivie, accepted validés (annonce créée)'
+    'pending « À valider » (par défaut), dismissed écartées sans avoir été gardées, merged reconnues comme une annonce suivie, accepted gardées'
   ),
   explorationId: z
     .string()
     .uuid()
     .optional()
-    .describe('Seulement les brouillons de cette exploration (lot 16)'),
+    .describe('Seulement les annonces de cette exploration'),
   search: z
     .string()
     .trim()
@@ -982,18 +1100,22 @@ export const McpListDraftsInputSchema = z.object({
     .int()
     .min(1)
     .max(200)
-    .default(50)
-    .describe('Nombre de brouillons rendus (200 au plus)'),
+    .default(MCP_LIST_DEFAULT)
+    .describe('Nombre d’annonces rendues (200 au plus)'),
 })
 export type McpListDraftsInput = z.infer<typeof McpListDraftsInputSchema>
 
 export const McpGetDraftInputSchema = z.object({ draftId })
 export type McpGetDraftInput = z.infer<typeof McpGetDraftInputSchema>
 
-/** update_draft : corriger la fiche pré-remplie d'un brouillon. */
+/** update_draft : corriger une annonce à valider. */
 export const McpUpdateDraftInputSchema = z.object({
   draftId,
   ...DraftUpdateSchema.shape,
+  patch: described(
+    DraftUpdateSchema.shape.patch,
+    'Champs à corriger, mêmes clés que `patch` d’update_listing'
+  ),
   provenance: McpProvenanceSchema,
 })
 export type McpUpdateDraftInput = z.infer<typeof McpUpdateDraftInputSchema>
@@ -1005,7 +1127,7 @@ export const McpSetDraftStatusInputSchema = z
     decision: z
       .enum(['keep', 'discard', 'restore'])
       .describe(
-        'keep : ajouter à la liste (l’annonce est créée depuis la fiche pré-remplie) ; discard : écarter (raison obligatoire) ; restore : remettre « À valider » un brouillon écarté'
+        'keep : garder, elle passe « À étudier » ; discard : écarter (raison obligatoire) ; restore : remettre « À valider » une annonce écartée'
       ),
     reason: z
       .string()
@@ -1013,14 +1135,14 @@ export const McpSetDraftStatusInputSchema = z
       .max(DRAFT_DISMISS_REASON_MAX)
       .optional()
       .describe('Pourquoi : obligatoire pour écarter'),
-    confirmedInChat: confirmedInChat('ce choix sur ce brouillon'),
+    confirmedInChat: confirmedInChat('ce choix sur cette annonce'),
   })
   .superRefine((value, ctx) => {
     if (value.decision === 'discard' && !value.reason?.trim()) {
       ctx.addIssue({
         code: 'custom',
         path: ['reason'],
-        message: 'Écarter un brouillon demande une raison',
+        message: 'Écarter une annonce demande une raison',
       })
     }
   })
@@ -1028,7 +1150,7 @@ export type McpSetDraftStatusInput = z.infer<
   typeof McpSetDraftStatusInputSchema
 >
 
-/** merge_draft_into_listing : « C'est la même » : le brouillon est une annonce suivie. */
+/** merge_draft_into_listing : « C'est la même » : l'annonce à valider est une annonce suivie. */
 export const McpMergeDraftIntoListingInputSchema = z.object({
   draftId,
   listingId: z
@@ -1038,7 +1160,7 @@ export const McpMergeDraftIntoListingInputSchema = z.object({
       'L’annonce suivie qui est le même bien (list_listings, find_similar_listings)'
     ),
   confirmedInChat: confirmedInChat(
-    ', après avoir vu le brouillon et l’annonce, que c’est le même bien'
+    ', après avoir vu les deux annonces, que c’est le même bien'
   ),
   expectedListingUpdatedAt: z
     .string()
@@ -1049,42 +1171,40 @@ export type McpMergeDraftIntoListingInput = z.infer<
   typeof McpMergeDraftIntoListingInputSchema
 >
 
-/** merge_drafts : deux brouillons du même bien n'en font plus qu'un. */
+/** merge_drafts : deux annonces à valider du même bien n'en font plus qu'une. */
 export const McpMergeDraftsInputSchema = z.object({
   keepDraftId: z
     .string()
     .uuid()
-    .describe('Le brouillon gardé (à valider ou écarté)'),
+    .describe('L’annonce gardée (à valider ou écartée)'),
   mergeDraftId: z
     .string()
     .uuid()
     .describe(
-      'Le brouillon en double : ses champs complètent les vides du gardé, son lien rejoindra l’annonce créée depuis le gardé ; il est écarté comme doublon'
+      'L’annonce en double : ses champs complètent les vides de l’autre, ses liens la rejoignent'
     ),
   confirmedInChat: confirmedInChat(
-    ', après avoir vu les deux brouillons, que c’est le même bien'
+    ', après avoir vu les deux annonces, que c’est le même bien'
   ),
   expectedKeepUpdatedAt: z
     .string()
     .datetime()
-    .describe('Garde-fou : `updatedAt` du brouillon gardé (get_draft)'),
+    .describe('Garde-fou : `updatedAt` de l’annonce gardée (get_listing)'),
   expectedMergeUpdatedAt: z
     .string()
     .datetime()
-    .describe('Garde-fou : `updatedAt` du brouillon en double (get_draft)'),
+    .describe('Garde-fou : `updatedAt` de l’annonce en double (get_listing)'),
 })
 export type McpMergeDraftsInput = z.infer<typeof McpMergeDraftsInputSchema>
 
-/** find_similar_drafts : les brouillons qui ressemblent à un brouillon. */
+/** find_similar_drafts : les annonces à valider qui ressemblent à une autre. */
 export const McpFindSimilarDraftsInputSchema = z.object({
   draftId,
   statuses: z
     .array(ListingDraftStatusSchema)
     .min(1)
     .default(['pending', 'dismissed'])
-    .describe(
-      'Statuts des brouillons comparés : à valider et écartés par défaut'
-    ),
+    .describe('Annonces comparées : à valider et écartées par défaut'),
   limit: z
     .number()
     .int()

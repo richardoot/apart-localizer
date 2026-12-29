@@ -160,7 +160,7 @@ describe('Lot 31 : les brouillons au connecteur MCP (e2e)', () => {
       }
     )
     const pending = await callTool('list_drafts', {})
-    expect(pending.content[0]?.text).toContain('1 brouillon(s) « À valider »')
+    expect(pending.content[0]?.text).toContain('1 annonce « À valider »')
     expect(pending.content[0]?.text).toContain('[Exemple] T3 Bacalan 62 m²')
 
     const dismissed = await callTool('list_drafts', {
@@ -168,13 +168,13 @@ describe('Lot 31 : les brouillons au connecteur MCP (e2e)', () => {
       search: 'tram',
     })
     const text = dismissed.content[0]?.text ?? ''
-    expect(text).toContain('écarté : « Trop loin du tram »')
+    expect(text).toContain('écartée : « Trop loin du tram »')
     expect(text).not.toContain('alerte@exemple.invalid')
     const none = await callTool('list_drafts', {
       status: 'dismissed',
       search: 'chartrons',
     })
-    expect(none.content[0]?.text).toContain('0 brouillon(s)')
+    expect(none.content[0]?.text).toContain('0 annonce ')
 
     const { items } = payload<{ items: { id: string }[] }>(dismissed)
     const one = await callTool('get_draft', { draftId: items[0]?.id })
@@ -193,7 +193,7 @@ describe('Lot 31 : les brouillons au connecteur MCP (e2e)', () => {
       provenance: 'user',
     })
     expect(fixed.isError).toBeUndefined()
-    expect(fixed.content[0]?.text).toContain('Brouillon corrigé')
+    expect(fixed.content[0]?.text).toContain('Annonce corrigée')
     const after = await read(id)
     expect(after.listing).toMatchObject({ floor: 2, price: 169_000 })
     expect(after.listing.fieldSources).toMatchObject({
@@ -209,13 +209,14 @@ describe('Lot 31 : les brouillons au connecteur MCP (e2e)', () => {
     expect(stale.content[0]?.text).toContain('a changé depuis ta lecture')
 
     const log = await ctx.prisma.activityLog.findFirstOrThrow({
-      where: { action: 'draft.updated' },
+      where: { action: 'listing.updated', listingId: id },
     })
     expect(log.channel).toBe('mcp')
 
-    await ctx.prisma.listingDraft.update({
-      where: { id },
-      data: { status: 'accepted' },
+    await callTool('set_draft_status', {
+      draftId: id,
+      decision: 'keep',
+      confirmedInChat: true,
     })
     const closed = await callTool('update_draft', {
       draftId: id,
@@ -223,10 +224,10 @@ describe('Lot 31 : les brouillons au connecteur MCP (e2e)', () => {
       expectedUpdatedAt: after.updatedAt,
     })
     expect(closed.isError).toBe(true)
-    expect(closed.content[0]?.text).toContain('déjà validé')
+    expect(closed.content[0]?.text).toContain('déjà gardée')
   })
 
-  it('find_similar_drafts, puis merge_drafts : le lien de l’absorbé rejoint l’annonce créée', async () => {
+  it('find_similar_drafts, puis merge_drafts : le lien de l’absorbé rejoint l’annonce gardée', async () => {
     const keepId = await draft({ floor: null })
     const twinId = await draft(
       { title: '[Exemple] Appartement 3 pièces', floor: 4, dpeClass: 'D' },
@@ -276,16 +277,17 @@ describe('Lot 31 : les brouillons au connecteur MCP (e2e)', () => {
       confirmedInChat: true,
     })
     expect(merged.isError).toBeUndefined()
-    expect(merged.content[0]?.text).toContain('Brouillons fusionnés')
+    expect(merged.content[0]?.text).toContain('Annonces fusionnées')
     expect(merged.content[0]?.text).toContain('Étage')
-    const absorbed = await ctx.prisma.listingDraft.findUniqueOrThrow({
+    // Lot 34 : c'est la fusion de deux annonces, qui s'annule dans l'application.
+    const absorbed = await ctx.prisma.listing.findUniqueOrThrow({
       where: { id: twinId },
     })
     expect(absorbed).toMatchObject({
-      status: 'dismissed',
-      mergedIntoDraftId: keepId,
+      status: 'discarded',
+      mergedIntoId: keepId,
     })
-    expect(absorbed.dismissReason).toContain('Doublon du brouillon')
+    expect(await ctx.prisma.listingMerge.count()).toBe(1)
     expect((await read(keepId)).listing).toMatchObject({
       floor: 4,
       dpeClass: 'D',
@@ -302,20 +304,39 @@ describe('Lot 31 : les brouillons au connecteur MCP (e2e)', () => {
       confirmedInChat: true,
     })
     expect(kept.isError).toBeUndefined()
-    const listing = await ctx.prisma.listing.findFirstOrThrow({
+    const listing = await ctx.prisma.listing.findUniqueOrThrow({
+      where: { id: keepId },
       include: { links: true },
     })
+    expect(listing.status).toBe('to_study')
     expect(listing.links.map(link => link.url).sort()).toEqual([
       'https://www.bienici.com/annonce/exemple-9900201',
       'https://www.leboncoin.fr/ad/ventes_immobilieres/3100000202',
     ])
     const accepted = await ctx.prisma.activityLog.findFirstOrThrow({
-      where: { action: 'draft.accepted' },
+      where: { action: 'listing.status_changed', listingId: keepId },
     })
     expect(accepted.channel).toBe('mcp')
   })
 
-  it('ADR 0045 : l’absorbé est caché, supprimé après sept jours ; son lien reste reconnu et rejoint l’annonce', async () => {
+  it('l’absorbée est cachée, supprimée après sept jours ; son lien reste sur la gardée et reconnu', async () => {
+    const LINK = 'https://www.leboncoin.fr/ad/ventes_immobilieres/3100000211'
+    const studio = {
+      price: 89_000,
+      surface: 18,
+      rooms: 1,
+      location: { commune: 'Talence' },
+    }
+    const merge = async (keepId: string, twinId: string) => {
+      const result = await callTool('merge_drafts', {
+        keepDraftId: keepId,
+        mergeDraftId: twinId,
+        confirmedInChat: true,
+        expectedKeepUpdatedAt: (await read(keepId)).updatedAt,
+        expectedMergeUpdatedAt: (await read(twinId)).updatedAt,
+      })
+      expect(result.isError).toBeUndefined()
+    }
     const keepId = await draft()
     const twinId = await draft(
       { title: '[Exemple] Appartement 3 pièces' },
@@ -323,83 +344,46 @@ describe('Lot 31 : les brouillons au connecteur MCP (e2e)', () => {
         status: 'dismissed',
         dismissReason: 'Vendu loué',
         portal: 'leboncoin',
-        url: 'https://www.leboncoin.fr/ad/ventes_immobilieres/3100000211',
+        url: LINK,
       }
     )
-    const keep = await read(keepId)
-    const twin = await read(twinId)
-    await callTool('merge_drafts', {
-      keepDraftId: keepId,
-      mergeDraftId: twinId,
-      confirmedInChat: true,
-      expectedKeepUpdatedAt: keep.updatedAt,
-      expectedMergeUpdatedAt: twin.updatedAt,
-    })
-    // Caché des archives ; le gardé porte son lien et sa raison d'écart.
+    await merge(keepId, twinId)
     const archives = payload<{ items: { id: string }[] }>(
       await callTool('list_drafts', { status: 'dismissed' })
     )
     expect(archives.items.map(i => i.id)).not.toContain(twinId)
-    const kept = payload<{
-      mergedLinks: { url: string; reason: string | null; portal: string }[]
-    }>(await callTool('get_draft', { draftId: keepId }))
-    expect(kept.mergedLinks).toEqual([
-      expect.objectContaining({
-        url: 'https://www.leboncoin.fr/ad/ventes_immobilieres/3100000211',
-        reason: 'Vendu loué',
-        portal: 'leboncoin',
-      }),
-    ])
-
-    // Sept jours plus tard : le repêchage est refusé, la fusion suivante le supprime.
-    const old = new Date(Date.now() - 8 * 86_400_000)
-    await ctx.prisma.listingDraft.update({
-      where: { id: twinId },
-      data: { mergedAt: old },
-    })
-    const late = await callTool('set_draft_status', {
+    // Une fusion ne s'annule que dans l'application.
+    const restored = await callTool('set_draft_status', {
       draftId: twinId,
       decision: 'restore',
       confirmedInChat: true,
     })
-    expect(late.isError).toBe(true)
-    expect(late.content[0]?.text).toContain('plus de 7 jours')
-    const other = await draft(
-      {
-        title: '[Exemple] Studio Talence',
-        price: 89_000,
-        surface: 18,
-        rooms: 1,
-        location: { commune: 'Talence' },
-      },
-      { url: 'https://www.bienici.com/annonce/exemple-9900212' }
-    )
-    const third = await draft(
-      {
-        title: '[Exemple] Studio Talence bis',
-        price: 89_000,
-        surface: 18,
-        rooms: 1,
-        location: { commune: 'Talence' },
-      },
-      { url: 'https://www.bienici.com/annonce/exemple-9900213' }
-    )
-    await callTool('merge_drafts', {
-      keepDraftId: other,
-      mergeDraftId: third,
-      confirmedInChat: true,
-      expectedKeepUpdatedAt: (await read(other)).updatedAt,
-      expectedMergeUpdatedAt: (await read(third)).updatedAt,
-    })
-    expect(
-      await ctx.prisma.listingDraft.findUnique({ where: { id: twinId } })
-    ).toBeNull()
+    expect(restored.isError).toBe(true)
+    expect(restored.content[0]?.text).toContain('s’annule dans l’application')
 
-    // L'exploration ne repropose pas le lien de l'absorbé supprimé.
+    // Sept jours plus tard, la fusion suivante la supprime.
+    await ctx.prisma.listing.update({
+      where: { id: twinId },
+      data: { mergedAt: new Date(Date.now() - 8 * 86_400_000) },
+    })
+    await merge(
+      await draft(
+        { title: '[Exemple] Studio Talence', ...studio },
+        { url: 'https://www.bienici.com/annonce/exemple-9900212' }
+      ),
+      await draft(
+        { title: '[Exemple] Studio Talence bis', ...studio },
+        { url: 'https://www.bienici.com/annonce/exemple-9900213' }
+      )
+    )
+    expect(
+      await ctx.prisma.listing.findUnique({ where: { id: twinId } })
+    ).toBeNull()
+    // Son lien est sur la gardée : l'exploration ne le repropose pas.
     const triage = await callTool('triage_candidates', {
       candidates: [
         {
-          url: 'https://www.leboncoin.fr/ad/ventes_immobilieres/3100000211',
+          url: LINK,
           portal: 'leboncoin',
           title: '[Exemple] Appartement 3 pièces',
           price: 172_000,
@@ -408,27 +392,17 @@ describe('Lot 31 : les brouillons au connecteur MCP (e2e)', () => {
         },
       ],
     })
-    expect(triage.content[0]?.text).toContain('dismissed')
-
-    // Garder le brouillon : l'annonce reçoit aussi le lien de l'absorbé supprimé.
-    await ctx.prisma.listingDraft.update({
-      where: { id: keepId },
-      data: { status: 'pending', dismissReason: null },
+    expect(triage.content[0]?.text).not.toContain('"outcome": "new"')
+    expect(
+      payload<{ items: { alreadyPending: boolean }[] }>(triage).items[0]
+    ).toMatchObject({ alreadyPending: true })
+    const links = await ctx.prisma.listingLink.findMany({
+      where: { listingId: keepId },
     })
-    await callTool('set_draft_status', {
-      draftId: keepId,
-      decision: 'keep',
-      confirmedInChat: true,
-    })
-    const listing = await ctx.prisma.listing.findFirstOrThrow({
-      include: { links: true },
-    })
-    expect(listing.links.map(link => link.url)).toContain(
-      'https://www.leboncoin.fr/ad/ventes_immobilieres/3100000211'
-    )
+    expect(links.map(link => link.url)).toContain(LINK)
   })
 
-  it('set_draft_status : écarter demande une raison et l’accord ; repêcher défait la fusion', async () => {
+  it('set_draft_status : écarter demande une raison et l’accord ; repêcher la remet à valider', async () => {
     const id = await draft()
     const noConsent = await callTool('set_draft_status', {
       draftId: id,
@@ -454,20 +428,18 @@ describe('Lot 31 : les brouillons au connecteur MCP (e2e)', () => {
     expect(discarded.isError).toBeUndefined()
     expect((await read(id)).status).toBe('dismissed')
 
-    await ctx.prisma.listingDraft.update({
-      where: { id },
-      data: { mergedIntoDraftId: await draft({ title: '[Exemple] Gardé' }) },
-    })
     const restored = await callTool('set_draft_status', {
       draftId: id,
       decision: 'restore',
       confirmedInChat: true,
     })
-    expect(restored.content[0]?.text).toContain('remis « À valider »')
-    const row = await ctx.prisma.listingDraft.findUniqueOrThrow({
-      where: { id },
+    expect(restored.content[0]?.text).toContain('remise « À valider »')
+    const row = await ctx.prisma.listing.findUniqueOrThrow({ where: { id } })
+    expect(row).toMatchObject({
+      status: 'to_validate',
+      neverKept: true,
+      discardReason: null,
     })
-    expect(row).toMatchObject({ status: 'pending', mergedIntoDraftId: null })
   })
 
   it('à plusieurs, garder un brouillon devient une proposition au nom du membre', async () => {
@@ -492,7 +464,9 @@ describe('Lot 31 : les brouillons au connecteur MCP (e2e)', () => {
       confirmedInChat: true,
     })
     expect(result.isError).toBeUndefined()
-    expect(await ctx.prisma.listing.count()).toBe(0)
+    expect(
+      (await ctx.prisma.listing.findUniqueOrThrow({ where: { id } })).status
+    ).toBe('to_validate')
     expect((await read(id)).status).toBe('pending')
     expect(await ctx.prisma.decisionProposal.count()).toBe(1)
   })

@@ -15,8 +15,6 @@ import {
   ExplorationCandidateSchema,
   ExplorationRecordSchema,
   ExportDocumentSchema,
-  ListingDraftDecisionSchema,
-  ListingDraftMergeSchema,
   ListingDraftSchema,
   McpExploreListingsPromptArgsSchema,
   McpGetSearchBriefInputSchema,
@@ -192,30 +190,6 @@ describe('lot 16 : brouillons', () => {
       merge: null,
       fit: null,
     })
-  })
-
-  it('écarter avec une raison, annuler, accepter avec l’annonce', () => {
-    expect(
-      ListingDraftDecisionSchema.parse({
-        status: 'dismissed',
-        reason: '  rez-de-chaussée  ',
-      }).reason
-    ).toBe('rez-de-chaussée')
-    expect(
-      ListingDraftDecisionSchema.safeParse({ status: 'pending' }).success
-    ).toBe(true)
-    expect(
-      ListingDraftDecisionSchema.safeParse({ status: 'accepted' }).success
-    ).toBe(false)
-    expect(
-      ListingDraftDecisionSchema.safeParse({
-        status: 'dismissed',
-        reason: 'x'.repeat(501),
-      }).success
-    ).toBe(false)
-    expect(ListingDraftMergeSchema.safeParse({ listingId: 'x' }).success).toBe(
-      false
-    )
   })
 })
 

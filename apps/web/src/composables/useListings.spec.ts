@@ -5,14 +5,22 @@ import { withQuery } from '@/test/with-query'
 
 const apiMock = vi.hoisted(() => ({
   tasks: { update: vi.fn() },
-  listings: { update: vi.fn() },
+  listings: { update: vi.fn(), list: vi.fn() },
+  decisions: { overview: vi.fn() },
 }))
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
   return { ...actual, api: apiMock }
 })
 
-import { listingKeys, openTasksKey, useListingMutations } from './useListings'
+import {
+  listingKeys,
+  openTasksKey,
+  useListingList,
+  useListingMutations,
+} from './useListings'
+import { useWorkflowOverview } from './useWorkflow'
+import { CATCH_UP_MAX, CATCH_UP_MS } from '@/lib/query'
 
 const TASK = 'aaaaaaaa-0000-4000-8000-000000000001'
 
@@ -130,5 +138,52 @@ describe('une fiche enregistrée : tout ce que le serveur recalcule est relu', (
       client.getQueryData<EvaluatedListing>(listingKeys.detail(id))?.listing
         .title
     ).toBe('Relue')
+  })
+})
+
+describe('Lot 34 : la reprise des annonces d’avant', () => {
+  const page = { items: [], total: 0, page: 1, limit: 200, pageCount: 1 }
+  const reads = {
+    liste: { read: () => useListingList({}), mock: apiMock.listings.list },
+    étapes: {
+      read: () => useWorkflowOverview(),
+      mock: apiMock.decisions.overview,
+    },
+  }
+  for (const [name, { read, mock }] of Object.entries(reads)) {
+    it(`${name} : relue tant qu’elle se dit incomplète, puis plus jamais`, async () => {
+      vi.useFakeTimers()
+      try {
+        mock.mockReset()
+        mock.mockResolvedValue(page)
+        mock.mockResolvedValueOnce({ ...page, catchingUp: true })
+        const { unmount } = withQuery<unknown>(read)
+        await vi.advanceTimersByTimeAsync(CATCH_UP_MS / 2)
+        expect(mock).toHaveBeenCalledTimes(1)
+        await vi.advanceTimersByTimeAsync(CATCH_UP_MS)
+        expect(mock).toHaveBeenCalledTimes(2)
+        // Complète : aucune requête de plus.
+        await vi.advanceTimersByTimeAsync(CATCH_UP_MS * 20)
+        expect(mock).toHaveBeenCalledTimes(2)
+        unmount()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+  }
+
+  it('s’arrête si la reprise n’avance pas', async () => {
+    vi.useFakeTimers()
+    try {
+      const mock = apiMock.listings.list
+      mock.mockReset()
+      mock.mockResolvedValue({ ...page, catchingUp: true })
+      const { unmount } = withQuery(() => useListingList({}))
+      await vi.advanceTimersByTimeAsync(CATCH_UP_MS * 60)
+      expect(mock).toHaveBeenCalledTimes(CATCH_UP_MAX)
+      unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

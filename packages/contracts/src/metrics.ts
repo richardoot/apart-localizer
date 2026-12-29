@@ -386,7 +386,7 @@ export const SensitivityRequestSchema = z
       .boolean()
       .default(false)
       .describe(
-        'Vrai : sur l’axe du prix affiché, ajoute un pas au prix cible (repéré `isTarget`) s’il est calculable et absent de la grille (lot 9)'
+        'Vrai : sur l’axe du prix affiché, ajoute un pas au prix cible (repéré `isTarget`) s’il est calculable et absent de la grille'
       ),
     rowSteps: z
       .array(z.number())

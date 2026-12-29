@@ -4,30 +4,21 @@
  * mots. Données fictives.
  */
 import { describe, expect, it } from 'vitest'
-import type { DecisionProposal, ListingDraft } from '@apart/contracts'
+import type {
+  DecisionProposal,
+  Listing,
+  ListingDiscovery,
+} from '@apart/contracts'
 import { NO_CRITERIA_FIT } from '@apart/contracts'
 import { fakeEvaluated, fakeOffer } from '@/test/fixtures'
-import { fakeDraft } from '@/test/exploration-fixtures'
 import {
   confirmLabel,
-  draftFitText,
-  draftMapItem,
-  dismissedDraftRow,
-  mergedLinksText,
-  draftMatchesFilters,
-  isDraftSortApplied,
-  propertyFacts,
-  sortDrafts,
-  draftMeta,
-  draftRow,
-  draftTriageCard,
   legacyStageRedirect,
   listingRow,
   listingTriageCard,
   memberRating,
   orderedRows,
   outLabel,
-  outReasonOfDraft,
   outReasonOfListing,
   primaryChoice,
   primaryLabel,
@@ -367,292 +358,128 @@ describe('les lignes d’une annonce', () => {
       )
     ).toBe('À 4,2 km du périmètre')
     expect(outReasonOfListing(fakeEvaluated())).toBe('Hors critères')
-    expect(outLabel('draft', 2)).toBe('Voir 2 brouillons hors critères')
-    expect(outLabel('listing', 1)).toBe('Voir 1 annonce hors critères')
+    expect(outLabel(2)).toBe('Voir 2 annonces hors critères')
+    expect(outLabel(1)).toBe('Voir 1 annonce hors critères')
     expect(confirmLabel(1)).toBe('Confirmer 1 proposition')
     expect(confirmLabel(2)).toBe('Confirmer 2 propositions')
   })
 })
 
-describe('les lignes d’un brouillon', () => {
-  const draft = (over: Partial<ListingDraft> = {}) =>
-    fakeDraft({ receivedAt: '2026-11-08T08:00:00.000Z', ...over })
-
-  it('Claude ou une alerte, adéquation, à trier', () => {
-    expect(draftMeta(draft(), NOW)).toBe('Claude · Leboncoin · hier')
-    expect(draftMeta(draft({ origin: 'email', portal: null }), NOW)).toBe(
-      'Alerte e-mail · hier'
+describe('lot 34 : une annonce à valider est une annonce', () => {
+  const discovery = (
+    over: Partial<ListingDiscovery> = {}
+  ): ListingDiscovery => ({
+    origin: 'exploration',
+    extractedBy: 'claude',
+    receivedAt: '2026-11-08T08:00:00.000Z',
+    explorationId: null,
+    portal: 'leboncoin',
+    excerpt: null,
+    warnings: [],
+    emailSubject: null,
+    ...over,
+  })
+  const found = (
+    listing: Partial<Listing> = {},
+    over: Parameters<typeof fakeEvaluated>[1] = {}
+  ) =>
+    fakeEvaluated(
+      { status: 'to_validate', rentalPlan: null, ...listing },
+      { discovery: discovery(), ...over }
     )
-    const row = draftRow(draft(), { meId: RICHARD, now: NOW })
-    // Lot 25 : l'adéquation est le jugement « Recherche », étiqueté.
-    expect(row.stats.map(s => s.label)).toEqual(['Prix', 'Surface'])
-    expect(row.judgements[0]?.label).toBe('Rentabilité')
+
+  it('d’où elle vient, les mêmes chiffres que les autres étapes, à trier', () => {
+    const row = listingRow('a-valider', found(), context)
+    expect(row.meta).toContain('Claude · Leboncoin')
+    expect(row.stats.map(s => s.label)).toEqual([
+      'Prix',
+      'Prix cible',
+      'Coût tout compris',
+    ])
+    expect(row.judgements[0]).toMatchObject({
+      label: 'Rentabilité',
+      value: 'À confirmer',
+    })
     expect(row.pill).toBe('À trier')
     expect(row.detail).toBe('Personne n’a encore trié')
     expect(row.action.kind).toBe('sort')
-  })
-
-  it('l’adéquation en bref', () => {
-    expect(draftFitText({ fit: null })).toBe('—')
-    const fit = {
-      ...NO_CRITERIA_FIT,
-      activeCriteria: 1,
-      level: 'margin' as const,
-      reasons: ['Prix +4 % (maximum 240 000 €, marge 5 %)'],
-    }
-    expect(draftFitText({ fit })).toBe('À la marge : prix +4 %')
-    expect(draftFitText({ fit: { ...fit, level: 'in' } })).toBe(
-      'Dans les critères'
+    const email = listingRow(
+      'a-valider',
+      found(
+        { price: 0 },
+        { discovery: discovery({ origin: 'email', portal: null }) }
+      ),
+      context
     )
-    expect(draftFitText({ fit: { ...fit, reasons: [] } })).toBe('À la marge')
-    expect(outReasonOfDraft({ fit })).toContain('Prix +4 %')
-    expect(outReasonOfDraft({ fit: null })).toBe('Hors critères')
+    expect(email.meta).toContain('Alerte e-mail')
+    expect(email.stats[0]?.value).toBe('—')
   })
 
-  it('un brouillon en attente : voir sa carte', () => {
-    const row = draftRow(draft({ decision: decision({ target: 'draft' }) }), {
-      meId: RICHARD,
-      now: NOW,
-    })
-    expect(row.pill).toBe('En attente de Chloé')
-    expect(row.action).toEqual({ kind: 'open', label: 'Voir' })
-  })
-
-  it('un doublon probable se voit sur la ligne', () => {
-    const row = draftRow(draft({ duplicates: [{ listingId: 'x' } as never] }), {
-      meId: RICHARD,
-      now: NOW,
-    })
-    expect(row.detail).toBe('Doublon probable à trancher')
-  })
-
-  it('les filtres propres aux brouillons : repère, critère, rayon, verdict', () => {
-    const point = {
-      type: 'Point' as const,
-      coordinates: [-0.58, 44.84] as [number, number],
-    }
-    const located = draft({ located: { point, precision: 'exact' } })
-    expect(draftMatchesFilters(located, { precision: ['exact'] })).toBe(true)
-    expect(draftMatchesFilters(located, { precision: ['none'] })).toBe(false)
+  it('un doublon à trancher se voit ; en attente, on va voir', () => {
     expect(
-      draftMatchesFilters(draft({ located: null }), { precision: ['none'] })
-    ).toBe(true)
-    expect(
-      draftMatchesFilters(located, {
-        near: { longitude: -0.58, latitude: 44.841, radiusMeters: 500 },
-      })
-    ).toBe(true)
-    expect(
-      draftMatchesFilters(located, {
-        near: { longitude: -0.4, latitude: 44.9, radiusMeters: 500 },
-      })
-    ).toBe(false)
-    const entry = (criteriaId: string, level: 'in' | 'out') =>
-      ({ criteriaId, level }) as never
-    const fit = {
-      ...NO_CRITERIA_FIT,
-      criteria: [entry('c1', 'in'), entry('c2', 'out')],
-    }
-    const fitted = draft({ fit })
-    expect(draftMatchesFilters(fitted, { criteriaId: 'c1' })).toBe(true)
-    expect(draftMatchesFilters(fitted, { criteriaId: 'c2' })).toBe(false)
-    expect(draftMatchesFilters(fitted, { criteriaId: 'c3' })).toBe(false)
-    // Sans loyer visé, le verdict est à confirmer : aucun ne convient.
-    const noRent = draft({
-      evaluation: { metrics: { verdict: 'target' } } as never,
-    })
-    expect(draftMatchesFilters(noRent, { verdict: ['target'] })).toBe(false)
-  })
-
-  it('un tri sur les brouillons : les valeurs inconnues à la fin', () => {
-    const at = (id: string, price: number, surface: number | null) =>
-      draft({
-        id,
-        listing: { ...draft().listing, price, surface },
-      })
-    const list = [at('a', 300, 10), at('b', 100, null), at('c', 200, 20)]
-    const ids = (sorted: ListingDraft[]) => sorted.map(d => d.id).join('')
-    expect(ids(sortDrafts(list, 'price', 'asc'))).toBe('bca')
-    expect(ids(sortDrafts(list, 'surface', 'desc'))).toBe('cab')
-    expect(ids(sortDrafts(list, 'pricePerM2', 'asc'))).toBe('cab')
-    expect(ids(sortDrafts(list, 'score', 'desc'))).toBe('abc')
-    expect(isDraftSortApplied('score')).toBe(false)
-    expect(isDraftSortApplied('effort')).toBe(false)
-    expect(isDraftSortApplied('price')).toBe(true)
-  })
-
-  it('un brouillon écarté, aux archives : quand, par qui, pourquoi, repêcher', () => {
-    const row = dismissedDraftRow(
-      draft({
-        status: 'dismissed',
-        decidedById: RICHARD,
-        decidedAt: '2026-11-08T10:00:00.000Z',
-        dismissReason: 'Trop cher',
-      }),
-      { members: [{ id: RICHARD, displayName: 'Richard' }] }
+      listingRow(
+        'a-valider',
+        found({}, { duplicateQuestions: [{ otherId: 'x' } as never] }),
+        context
+      ).detail
+    ).toBe('Doublon probable à trancher')
+    const waiting = listingRow(
+      'a-valider',
+      found({}, { decision: decision({ choice: 'keep' }) }),
+      context
     )
-    expect(row.pill).toBe('Écartée')
-    expect(row.detail).toBe('Trop cher')
-    expect(row.action).toEqual({ kind: 'rescue', label: 'Repêcher' })
-    expect(row.archivedAt).toBe('2026-11-08T10:00:00.000Z')
-    expect(row.stats.at(-1)).toEqual({ label: 'Par', value: 'Richard' })
-  })
-
-  it('lot 31 : un brouillon gardé dit ses liens fusionnés et les autres raisons d’écart', () => {
-    const link = (
-      portal: 'leboncoin' | 'seloger' | null,
-      reason: string | null
-    ) => ({
-      draftId: '99999999-9999-4999-8999-999999999999',
-      url: 'https://exemple.invalid/annonce-9900301',
-      portal,
-      origin: 'exploration' as const,
-      title: '[Exemple] T3',
-      price: 210_000,
-      sellerType: 'agency' as const,
-      sellerName: null,
-      sellerReference: null,
-      observed: {},
-      reason,
-      mergedAt: '2026-11-12T10:00:00.000Z',
-    })
-    const row = dismissedDraftRow(
-      draft({
-        status: 'dismissed',
-        dismissReason: 'Déjà vue',
-        mergedLinks: [
-          link('leboncoin', 'Vendu loué'),
-          link('seloger', 'déjà vue'),
-          link(null, null),
-        ],
-      }),
-      { members: [] }
-    )
-    expect(row.meta).toContain(
-      '+ 3 liens fusionnés : Leboncoin, SeLoger, autre site'
-    )
-    expect(row.detail).toBe('Déjà vue · « Vendu loué »')
-    expect(mergedLinksText(draft())).toBeNull()
-  })
-
-  it('les données du bien : seulement ce qui est connu', () => {
-    const base = draft().listing
-    const labels = (over: Partial<ListingDraft['listing']>) =>
-      Object.fromEntries(
-        propertyFacts({ ...base, ...over }).map(f => [f.label, f.value])
-      )
-    const facts = labels({
-      floor: 2,
-      floorLabel: null,
-      floorsTotal: 5,
-      elevator: false,
-      dpeClass: 'C',
-      dpeConsumption: 120,
-      annualCharges: 1200,
-      sellerName: '[Exemple] Agence',
-      sellerReference: 'EX-1',
-    })
-    expect(facts['Étage']).toBe('2 sur 5')
-    expect(facts.Ascenseur).toBe('Non')
-    expect(facts.DPE).toBe('C (120 kWh/m²/an)')
-    expect(facts.Vendeur).toBe('[Exemple] Agence, réf. EX-1')
-    expect(facts['Charges annuelles']).toContain('1')
-    const bare = labels({
-      floor: 0,
-      floorLabel: null,
-      elevator: null,
-      cellar: null,
-      sellerName: null,
-      sellerReference: null,
-    })
-    expect(bare['Étage']).toBe('Rez-de-chaussée')
-    expect(bare).not.toHaveProperty('Ascenseur')
-    expect(bare).not.toHaveProperty('Vendeur')
-  })
-
-  it('les filtres de la page s’appliquent aux brouillons', () => {
-    const d = draft()
-    expect(draftMatchesFilters(d, {})).toBe(true)
-    expect(draftMatchesFilters(d, { search: 'balcon' })).toBe(true)
-    expect(draftMatchesFilters(d, { search: 'loft' })).toBe(false)
-    expect(draftMatchesFilters(d, { commune: ['bordeaux'] })).toBe(true)
-    expect(draftMatchesFilters(d, { commune: ['Pessac'] })).toBe(false)
-    expect(draftMatchesFilters(d, { dpe: ['C'] })).toBe(true)
-    expect(draftMatchesFilters(d, { dpe: ['G'] })).toBe(false)
-    expect(draftMatchesFilters(d, { priceMin: 300_000 })).toBe(false)
-    expect(draftMatchesFilters(d, { priceMax: 100_000 })).toBe(false)
-    expect(draftMatchesFilters(d, { surfaceMin: 100 })).toBe(false)
-    expect(draftMatchesFilters(d, { surfaceMax: 10 })).toBe(false)
-    expect(draftMatchesFilters(d, { roomsMin: 8 })).toBe(false)
-    expect(draftMatchesFilters(d, { sellerType: ['private'] })).toBe(false)
-    expect(draftMatchesFilters(d, { verdict: ['target'] })).toBe(false)
-  })
-
-  it('sur la carte, seulement avec un repère et des chiffres', () => {
-    expect(draftMapItem(draft())).toBeNull()
-    const located = draft({
-      located: {
-        point: { type: 'Point', coordinates: [-0.57, 44.84] },
-        precision: null,
-      },
-      evaluation: fakeEvaluated().evaluation,
-    })
-    expect(draftMapItem(located)?.listing.id).toBe(located.id)
+    expect(waiting.pill).toBe('En attente de Chloé')
+    expect(waiting.action).toEqual({ kind: 'open', label: 'Voir' })
   })
 
   it('la carte du tri : pourquoi Claude l’a proposée, ce qui manque', () => {
-    const evaluation = fakeEvaluated().evaluation
-    const card = draftTriageCard(
-      draft({
-        evaluation,
-        excerpt: 'Traversant, balcon de 8 m²',
-        fit: {
-          ...NO_CRITERIA_FIT,
-          activeCriteria: 1,
-          level: 'in',
-          name: 'Bastide',
-        },
-      })
+    const card = listingTriageCard(
+      found(
+        {},
+        {
+          discovery: discovery({ excerpt: 'Traversant, balcon de 8 m²' }),
+          criteriaFit: {
+            ...NO_CRITERIA_FIT,
+            activeCriteria: 1,
+            level: 'in',
+            name: 'Bastide',
+          },
+        }
+      )
     )
+    expect(card.source).toBe('Claude · Leboncoin')
     expect(card.whyTitle).toBe('Pourquoi Claude l’a proposée')
-    expect(card.why[0]).toBe('Dans le critère « Bastide »')
-    expect(card.why).toContain('Traversant, balcon de 8 m²')
-    expect(card.judgements.find(j => j.key === 'search')?.value).toBe(
-      'Dans les critères'
-    )
-    expect(card.dpe).toBe('DPE C')
-    expect(card.figures.map(f => f.label)).toEqual([
-      'Prix',
-      'Coût tout compris',
-      'Mensualité',
-      'Prix cible',
-    ])
+    expect(card.why).toEqual(['Traversant, balcon de 8 m²'])
+    expect(card.fit).toContain('Bastide')
     // Sans loyer visé : le verdict n'est pas inventé.
     expect(card.judgements[0]).toMatchObject({
       label: 'Rentabilité',
       value: 'À confirmer',
     })
-    expect(card.figures[3]?.value).toBe('—')
-    expect(card.figures[3]?.note).toBe('loyer visé inconnu')
+    expect(card.figures[3]).toMatchObject({
+      label: 'Prix cible',
+      value: '—',
+      note: 'loyer visé inconnu',
+    })
   })
 
-  it('une alerte sans chiffres', () => {
-    const card = draftTriageCard(
-      draft({
-        origin: 'email',
-        portal: null,
-        evaluation: null,
-        emailSubject: 'Alerte fictive',
-        excerpt: null,
-        fit: null,
-        listing: { ...fakeDraft().listing, price: 0, dpeClass: null },
-      })
+  it('une alerte sans prix lu', () => {
+    const card = listingTriageCard(
+      found(
+        { price: 0, dpeClass: null },
+        {
+          discovery: discovery({
+            origin: 'email',
+            portal: null,
+            emailSubject: 'Alerte fictive',
+          }),
+        }
+      )
     )
     expect(card.whyTitle).toBe('Ce que dit l’alerte')
     expect(card.why).toEqual(['« Alerte fictive »'])
-    expect(card.figures).toEqual([{ label: 'Prix', value: 'prix ?', note: '' }])
+    expect(card.figures[0]).toMatchObject({ label: 'Prix', value: 'prix ?' })
     expect(card.dpe).toBe('DPE inconnu')
-    expect(card.judgements.map(j => j.key)).toEqual(['profitability'])
   })
 })
 
@@ -670,7 +497,10 @@ describe('la carte du tri d’une annonce', () => {
         }
       )
     )
-    expect(card.whyTitle).toBe('Ce qui plaît')
+    // Lot 37 : pas de « pourquoi » pour une annonce suivie ; ses points et son adéquation.
+    expect(card.why).toEqual([])
+    expect(card.fit).not.toBeNull()
+    expect([...card.good, ...card.watch].length).toBeGreaterThan(0)
     expect(card.judgements.map(j => `${j.label} : ${j.value}`)).toEqual([
       expect.stringMatching(/^Rentabilité : /),
       'Recherche : À la marge',
@@ -678,7 +508,6 @@ describe('la carte du tri d’une annonce', () => {
     ])
     expect(card.dpe).toBe('DPE inconnu')
     expect(card.figures).toHaveLength(4)
-    expect(card.missing.length).toBeLessThanOrEqual(4)
   })
 })
 

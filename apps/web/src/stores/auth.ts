@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import type { Session, User } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
 import { safeRedirectPath } from '@/lib/auth-options'
+import { forgetAllTriage } from '@/lib/triage-storage'
 
 /**
  * The Supabase session, and nothing else: the workspace and the member come
@@ -30,7 +31,8 @@ export const useAuthStore = defineStore('auth', () => {
       loading.value = false
     }
 
-    supabase.auth.onAuthStateChange((_event, newSession) => {
+    supabase.auth.onAuthStateChange((event, newSession) => {
+      if (event === 'SIGNED_OUT') forgetAllTriage()
       session.value = newSession
       user.value = newSession?.user ?? null
     })
@@ -104,6 +106,7 @@ export const useAuthStore = defineStore('auth', () => {
       error.value = signOutError.message
       throw signOutError
     }
+    forgetAllTriage()
     session.value = null
     user.value = null
   }

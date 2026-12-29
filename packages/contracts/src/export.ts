@@ -4,6 +4,7 @@ import {
   OfferSchema,
   OpinionSchema,
   PriceEventSchema,
+  SourcePriceEventSchema,
   TaskSchema,
 } from './collaboration.js'
 import { ListingSchema } from './listing.js'
@@ -94,6 +95,12 @@ export const ExportListingSchema = z.object({
     ),
   tasks: z.array(TaskSchema),
   priceEvents: z.array(PriceEventSchema),
+  sourcePriceEvents: z
+    .array(SourcePriceEventSchema)
+    .default([])
+    .describe(
+      'Lot 36 : les changements de prix des fiches fusionnées dans celle-ci, avec leur source (absent dans un export antérieur)'
+    ),
   offers: z.array(OfferSchema),
   visits: z.array(ExportVisitSchema),
   rentComparables: z.array(RentComparableSchema),

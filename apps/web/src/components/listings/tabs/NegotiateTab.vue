@@ -12,7 +12,7 @@
     TargetPrice,
     TargetPriceRank,
   } from '@apart/contracts'
-  import { financialsFromListing } from '@apart/domain'
+  import { financialsFromListing, profitabilityKnown } from '@apart/domain'
   import { LISTING_EDITOR } from '@/composables/useListingEditor'
   import { useSensitivity } from '@/composables/useListings'
   import type { ListingTab } from '@/lib/listing-tabs'
@@ -73,6 +73,10 @@
     () => props.evaluation?.metrics.price ?? props.item.listing.price
   )
 
+  const judged = computed(() =>
+    profitabilityKnown((props.evaluation ?? props.item.evaluation).metrics)
+  )
+
   // La sensibilité : axes au choix, recalculée côté serveur avec la ligne du
   // prix cible ; la requête ne part qu'à l'ouverture du dépli.
   /** Lot 25 : « Préparer une offre » du prix cible ouvre le formulaire de « Prix et offres ». */
@@ -81,7 +85,9 @@
   const rowAxis = ref<SensitivityAxis>('price')
   const colAxis = ref<SensitivityAxis>('rent')
   const sensitivity = useSensitivity(
-    computed(() => (sensitivityOpen.value ? props.item.listing.id : null)),
+    computed(() =>
+      sensitivityOpen.value && judged.value ? props.item.listing.id : null
+    ),
     computed(() => ({
       rowAxis: rowAxis.value,
       colAxis: colAxis.value,
@@ -156,8 +162,16 @@
         Sensibilité : prix et taux, prix et loyer
       </summary>
       <div class="pb-4">
+        <p
+          v-if="!judged"
+          class="text-sm text-muted"
+          data-testid="sensitivity-missing"
+        >
+          Renseigne le prix et le loyer visé pour voir ce que chaque variation
+          change.
+        </p>
         <SensitivityTable
-          v-if="sensitivityOpen"
+          v-else-if="sensitivityOpen"
           v-model:row-axis="rowAxis"
           v-model:col-axis="colAxis"
           :grid="sensitivity.data.value ?? null"

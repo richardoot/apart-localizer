@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import { safeHref } from '@/lib/safe-href'
   import { computed } from 'vue'
   import { useRoute, useRouter } from 'vue-router'
   import { EXPLORATION_PORTAL_LABELS } from '@apart/contracts'
@@ -178,7 +179,7 @@
               >
                 <td class="px-4 py-2.5">
                   <a
-                    :href="line.url"
+                    :href="safeHref(line.url)"
                     target="_blank"
                     rel="noopener noreferrer"
                     class="font-medium text-accent underline-offset-2 hover:underline"
@@ -230,7 +231,7 @@
             >
               <div class="flex items-baseline justify-between gap-3">
                 <a
-                  :href="line.url"
+                  :href="safeHref(line.url)"
                   target="_blank"
                   rel="noopener noreferrer"
                   class="font-medium text-accent underline-offset-2"

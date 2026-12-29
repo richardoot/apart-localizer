@@ -154,7 +154,7 @@ Priorité : **M** (MVP, parité avec l'artefact plus le MCP), **S** (suivant), *
 | C7 | Champs manquants transformés automatiquement en tâches | S |
 | C8 | Historique des prix et des modifications de l'annonce source (baisse de prix, retrait) | S |
 | C9 | Partage depuis le mobile (PWA share target) et transfert d'alertes e-mail | L |
-| C10 | Exploration des portails à partir des critères actifs (lot 16) : Claude cherche dans le navigateur de l'utilisateur, l'application trie (déjà suivie = vérification, écartée jamais reproposée, hors critères en simple ligne de compte rendu) et dépose le reste en brouillons « à valider » ; rien n'est ajouté sans un membre | S |
+| C10 | Exploration des portails à partir des critères actifs (lot 16) : Claude cherche dans le navigateur de l'utilisateur, l'application trie (déjà suivie = vérification, écartée jamais reproposée, hors critères en simple ligne de compte rendu) et enregistre le reste au statut « À valider » (lot 34 : de vraies annonces, avec la même fiche) ; rien ne rejoint le suivi sans un membre | S |
 | C11 | Une annonce, plusieurs portails (lot 18) : tous les liens d'une même annonce sur une seule fiche (portail, prix affiché, en ligne ou non), le prix de la fiche étant le plus bas en ligne et un écart entre portails noté sans être tranché ; qui vend (agence, mandataire, particulier, inconnu, jamais deviné), le nom de l'agence ou du réseau et la référence de l'annonce, qui fait reconnaître la même annonce ailleurs (même agence et même référence : rattachée d'office, détachable ; même référence chez une autre agence : à trancher) | S |
 
 Point de vigilance : pas de scraping automatisé des portails (conditions d'utilisation, anti-bot).
@@ -166,7 +166,7 @@ reste optionnel.
 
 | # | Besoin | Prio |
 | --- | --- | --- |
-| S1 | Statuts : à étudier, à visiter, visité, offre faite, offre acceptée, offre refusée, écarté, vendu ou retiré ; lot 21 : la page Annonces les range en six étapes (À valider, À étudier, À visiter, Visitées, Offres, Archives) et passer À visiter ou écarter attend l'accord des membres | M |
+| S1 | Statuts : à valider (lot 34), à étudier, à visiter, visité, offre faite, offre acceptée, offre refusée, écarté, vendu ou retiré ; lot 21 : la page Annonces les range en six étapes (À valider, À étudier, À visiter, Visitées, Offres, Archives) et passer À visiter ou écarter attend l'accord des membres | M |
 | S2 | Raison d'écartement et date, pour ne pas reproposer ; lot 21 : un clic parmi les raisons courantes, ou texte libre, toujours demandée | M |
 | S3 | « Vu par moi » par membre, remplaçant le drapeau global « vue » | M |
 | S4 | Visites : date, participants, compte rendu, photos | S |
@@ -220,7 +220,7 @@ Détail des formules dans [modele-de-calcul.md](modele-de-calcul.md).
 | K4 | Vue « ce qui a changé depuis ma dernière visite » | S |
 | K5 | Invitation d'un nouveau membre par e-mail dans un espace existant (rattachement à sa première connexion Google, expiration, annulation) | L |
 | K6 | Rôles propriétaire et membre ; retrait d'un membre, historique conservé | L |
-| K7 | Décisions à plusieurs (lot 21) : dans un espace d'au moins deux membres actifs où « Décider à plusieurs » est activé (réglage des propriétaires, activé par défaut), garder ou écarter un brouillon, passer une annonce À visiter et l'écarter sont des propositions que tous les membres actifs confirment ; une réponse « non » mène à « À trancher ensemble » ; l'auteur peut retirer ou « Décider sans attendre » ; le reste s'applique tout de suite ; une notification par session de tri | S |
+| K7 | Décisions à plusieurs (lot 21) : dans un espace d'au moins deux membres actifs où « Décider à plusieurs » est activé (réglage des propriétaires, activé par défaut), garder ou écarter une annonce à valider, passer une annonce À visiter et l'écarter sont des propositions que tous les membres actifs confirment ; une réponse « non » mène à « À trancher ensemble » ; l'auteur peut retirer ou « Décider sans attendre » ; le reste s'applique tout de suite ; une notification par session de tri | S |
 
 ### 3.7 MCP
 
@@ -267,7 +267,7 @@ Lecture :
 | `create_search_criteria`, `update_search_criteria` | Critères de recherche : filtres, marge de tolérance (lot 14) et périmètre en GeoJSON (point et rayon, polygone) ou paramètres d'isochrone |
 | `add_rent_comparable` | Une annonce de location comparable saisie (loyer, surface, meublé, date, source) ; répond avec la médiane à jour |
 | `add_visit` | Une visite faite ou planifiée (date, participants, compte rendu, points positifs et négatifs, note, tâche de préparation), sans photo ; renvoie le statut proposé sans l'appliquer (lot 6) |
-| `record_exploration` | Enregistre une exploration : le serveur retrie, crée le compte rendu et les brouillons « à valider » (jamais une annonce), applique les vérifications des annonces déjà suivies ; idempotent par `runKey` (lot 16) |
+| `record_exploration` | Enregistre une exploration : le serveur retrie, crée le compte rendu et les annonces au statut « À valider » (jamais dans le suivi), applique les vérifications des annonces déjà suivies ; idempotent par `runKey` (lot 16) |
 | `apply_listing_check` | Enregistre une vérification : faits lus appliqués (prix par l'historique), dates de vérification, republication rattachée, extrait-preuve ; renvoie le statut proposé sans l'appliquer (lot 15) |
 | `prepare_agency_requests` | Brouillons de messages à l'annonceur, groupés par annonce, texte poli par défaut ; rien n'est envoyé, le membre valide d'abord (lot 17) |
 | `record_request_sent` | Enregistre l'envoi fait par Claude avec Gmail ou la messagerie du portail ; refusé sans validation dans l'application ou accord explicite dans la conversation (lot 17) |
@@ -413,8 +413,8 @@ absorbée est écartée et cachée des listes ; la fusion s'annule pendant sept 
 rend ce qui était venu), puis la fiche absorbée est supprimée (lot 30).
 
 **DuplicatePair** (lot 30) : deux fiches qui sont peut-être le même bien, une fois par paire.
-« À confirmer » quand Claude a créé l'annonce malgré la ressemblance (l'application pose la
-question sur les deux fiches) ; « distinctes » quand un membre a dit que ce sont deux biens
+« À confirmer » quand Claude a créé l'annonce malgré la ressemblance, ou quand une correction
+rapproche deux fiches (lot 35) : l'application pose la question sur les deux ; « distinctes » quand un membre a dit que ce sont deux biens
 différents (la paire n'est plus signalée). Une fusion efface la paire.
 
 **Offer** : annonce, date, montant, canal (e-mail, téléphone, agence, en personne, courrier), réponse (en attente, acceptée, refusée, contre-proposition), contre-proposition, date de la réponse, auteur, notes. Une offre ne se supprime pas ; sa réponse propose un statut à l'annonce sans le changer d'office (ADR 0009).
@@ -433,15 +433,16 @@ ligne du journal d'origine, lu le, état d'envoi push et e-mail. Les préférenc
 canal sont un JSON sur le membre ; les appareils abonnés au web push sont des lignes
 **PushSubscription**.
 
-**DecisionProposal** (lot 21) : espace, annonce **ou** brouillon, auteur, choix (garder, à
+**DecisionProposal** (lot 21) : espace, annonce (à valider comprise, lot 34), auteur, choix (garder, à
 visiter, écarter), raison, état (ouverte, à trancher, appliquée, retirée, caduque), statut de
-départ, session de tri facultative, résolution ; au plus une en cours par annonce ou brouillon.
+départ, session de tri facultative, résolution ; au plus une en cours par annonce.
 **DecisionResponse** : proposition, membre, d'accord ou non, choix proposé à la place, raison.
 Le réglage « Décider à plusieurs » est sur le **Workspace**.
 
-**ListingDraft** (lot 6) : espace, origine (alerte e-mail), fiche pré-remplie, doublons à la
-réception, lecture par l'IA ou l'analyseur simple, sujet et expéditeur de l'e-mail, décision
-(validé avec l'annonce créée, écarté).
+**ListingDraft** (lot 6) : la trace de découverte d'une annonce trouvée (lot 34, même identifiant) :
+espace, origine (alerte e-mail ou exploration), fiche lue, doublons à la réception, lecture par
+l'IA, Claude ou l'analyseur simple, extrait, avertissements, sujet et expéditeur de l'e-mail ; ou un
+lien rattaché d'office à une annonce suivie.
 
 **ActivityLog** : annonce, acteur (membre ou MCP), action, avant, après, date. Le canal (web,
 MCP, import, système) est une colonne ; la phrase lisible et le détail des champs sont dérivés à

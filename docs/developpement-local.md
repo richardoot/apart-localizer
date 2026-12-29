@@ -131,8 +131,8 @@ hors du dépôt. Un nouveau fichier part du `.env.example` correspondant.
   deux scénarios ; une alerte e-mail à valider ; des vérifications sur le portail (lot 15 : prix
   trouvé, inchangée, plus en ligne, republiée, page inaccessible) et une republication rattachée
   (le T3 de Cenon et sa première annonce) ; deux explorations fictives des portails (lot 16 :
-  l'ancienne, dont le brouillon a été écarté avec sa raison, et celle de la veille, marquée
-  « [Exemple] », avec quatre brouillons à valider — dans les critères, à la marge, à confirmer, un
+  l'ancienne, dont l'annonce a été écartée avec sa raison, et celle de la veille, marquée
+  « [Exemple] », avec quatre annonces à valider — dans les critères, à la marge, à confirmer, un
   doublon probable du T2 des Chartrons —, deux annonces déjà suivies revues au même lien, dont une
   baisse de prix appliquée par une vérification, deux déjà écartées, trois hors critères et
   Logic-Immo bloqué) ; des questions aux agences (lot 17 : trois contacts fictifs « Agence [Exemple] »
@@ -145,7 +145,7 @@ hors du dépôt. Un nouveau fichier part du `.env.example` correspondant.
   particulier, sur PAP et Leboncoin (partagé depuis le téléphone) ; le T2 de Mérignac, chez un
   mandataire (« [Exemple] Réseau des conseillers », réf. EX-3310), dont le lien Bien'ici a été rattaché d'office par l'exploration de la veille (bloc
   « Liens rattachés d'office » de l'onglet « À valider ») ; le T2 de la Bastide chez « Agence
-  [Exemple] », réf. EX-1987 ; un brouillon SeLoger de « [Exemple] Agence du Jardin public » à la
+  [Exemple] », réf. EX-1987 ; une annonce à valider SeLoger de « [Exemple] Agence du Jardin public » à la
   même référence EX-2041, doublon probable « même référence, autre agence » à trancher ; les autres
   annonces au vendeur « à relever ») ; des avis par critère (lot 20 : neuf critères, dont
   « Cuisine » ajouté par l'espace ; avis à l'aveugle activé ; deux désaccords sur le T3 de
@@ -153,7 +153,7 @@ hors du dépôt. Un nouveau fichier part du `.env.example` correspondant.
   Bouscat ; le T2 de la Bastide noté par Sacha seulement, masqué pour Camille tant qu’elle n’a pas
   noté) ; des décisions à deux (lot 21 : une proposition en attente de Sacha, à confirmer pour
   Camille, à trancher, appliquée d'un commun accord, décidée sans attendre, retirée, sur des
-  brouillons et des annonces, et de quoi remplir chacune des six étapes) ; le journal et les
+  annonces à valider et suivies, et de quoi remplir chacune des six étapes) ; le journal et les
   notifications qu'il fait naître. Les
   liens sont fictifs (`exemple.invalid`, identifiants de portail impossibles « 0000000… »). Les
   dates sont relatives au jour du seed : il y a toujours des « nouvelles », une visite à venir et
@@ -299,7 +299,7 @@ OAuth vaut lecture et écriture, sans suppression possible ([mcp.md](mcp.md), AD
 critères et leurs liens de recherche ; `triage_candidates` puis `record_exploration` se testent
 avec des annonces fictives (liens `exemple.invalid` ou chemins inventés, `runKey` au choix) :
 aucune page de portail n'est ouverte par l'API, seul Claude (ou vous) ouvre les liens dans le
-navigateur. Les brouillons arrivent dans l'étape « À valider » de la page Annonces
+navigateur. Les annonces arrivent dans l'étape « À valider » de la page Annonces
 (`/annonces?etape=a-valider`), le compte rendu sous la page Critères
 (`/criteres/explorations/<id>`). Le prompt `explore_listings` se lit avec `prompts/get` dans
 l'inspecteur ; sans portail réel, on ne fait que le relire.

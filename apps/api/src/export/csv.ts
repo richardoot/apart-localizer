@@ -5,7 +5,6 @@ import {
   LISTING_STATUS_LABELS,
   RENTAL_VERDICT_LABELS,
   SELLER_TYPE_LABELS,
-  VERDICT_LABELS,
 } from '@apart/contracts'
 import type { EvaluatedListing } from '@apart/contracts'
 import {
@@ -14,6 +13,8 @@ import {
   keptLabel,
   precisionBadge,
   waitingLabel,
+  knownMetrics,
+  verdictLabel,
 } from '@apart/domain'
 
 /**
@@ -137,7 +138,8 @@ export function listingCsvRow(
   visitCount: number
 ): CsvCell[] {
   const l = item.listing
-  const m = item.evaluation.metrics
+  // Un chiffre qui ne se calcule pas (sans prix ou sans loyer) reste vide.
+  const m = knownMetrics(item.evaluation.metrics)
   const target = item.evaluation.targetPrice
   const rated = item.opinions.filter(o => o.rating > 0)
   const average = rated.length
@@ -153,7 +155,7 @@ export function listingCsvRow(
     l.location.addressNormalized ?? l.location.addressRaw,
     // Lot 12 : « Adresse exacte », « À la rue », « Au quartier (X) », « Commune seulement ».
     precisionBadge(l.location).label,
-    csvNumber(l.price),
+    csvNumber(m.price),
     csvNumber(l.feesAmount),
     csvNumber(l.surface),
     l.rooms,
@@ -165,7 +167,7 @@ export function listingCsvRow(
     l.gesClass,
     csvNumber(l.annualCharges),
     csvNumber(l.propertyTax),
-    csvNumber(m.targetRent),
+    csvNumber(m.targetRent > 0 ? m.targetRent : null),
     csvNumber(m.rent),
     csvNumber(m.pricePerM2, 0),
     csvNumber(m.notaryFees, 0),
@@ -175,7 +177,7 @@ export function listingCsvRow(
     pct(m.grossYield),
     pct(m.netYield),
     csvNumber(m.effort),
-    VERDICT_LABELS[m.verdict],
+    verdictLabel(m.verdict),
     RENTAL_VERDICT_LABELS[item.evaluation.rental.verdict],
     csvNumber(target.targetPrice, 0),
     pct(target.discount),

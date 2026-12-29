@@ -6,7 +6,7 @@
  * membre rattache) et reconnue ensuite comme la même annonce, la fusion de
  * deux fiches (liens, agences, visites, offres, avis, tâches, notes, champs
  * vides, prix le plus bas en ligne), le doublon caché des listes et protégé,
- * l'annulation qui remet tout en place, et « Déjà vue » sur un brouillon.
+ * l'annulation qui remet tout en place, et « Déjà vue » sur une annonce à valider.
  * Aucune page de portail n'est téléchargée : liens fictifs (identifiants
  * impossibles `0000000…`), noms « [Exemple] ».
  */
@@ -144,17 +144,17 @@ describe('Lot 27 : fusion des doublons, agences multiples, « Déjà vue » (e2e
       expect(result.compared).toBe(2)
       expect(result.items[0]).toMatchObject({
         listingId: doubleId,
-        level: 'very_close',
+        level: 'close',
         status: 'to_study',
         sellerName: AGENCY_B,
         sellerReference: 'CB-77',
         linkCount: 1,
       })
-      expect(result.items[0].score).toBeGreaterThan(0.9)
+      expect(result.items[0].score).toBeGreaterThan(0.5)
       const matches = result.items[0].matches.map((m: { text: string }) =>
         n(m.text)
       )
-      expect(matches[0]).toContain('Bordeaux : 68 m² contre 68 m²')
+      expect(matches[0]).toBe('Même surface (68 m²)')
       expect(matches).toContain('Même quartier (Caudéran)')
       expect(matches).toContain('Même nombre de pièces (3)')
       expect(result.items[0].differences).toEqual([])
@@ -162,9 +162,7 @@ describe('Lot 27 : fusion des doublons, agences multiples, « Déjà vue » (e2e
       expect(
         result.items.map((i: { listingId: string }) => i.listingId)
       ).not.toContain(otherId)
-      expect(n(result.summary)).toBe(
-        '1 annonce ressemblante, dont 1 très proche'
-      )
+      expect(n(result.summary)).toBe('1 annonce ressemblante')
     })
 
     it('un texte cherché trouve une annonce, écartée comprise, et la garde classée', async () => {
@@ -437,7 +435,7 @@ describe('Lot 27 : fusion des doublons, agences multiples, « Déjà vue » (e2e
         `« ${AGENCY_A} », réf. EX-2041`,
         `« ${AGENCY_B} », réf. CB-77 (reprise de l’autre fiche)`,
       ])
-      expect(res.body.leftBehind.join(' ')).toContain('1 avis n’est pas repris')
+      expect(res.body.leftBehind.join(' ')).toContain('1 avis est recopié')
       expect(res.body.leftBehind.join(' ')).toContain(
         '1 tâche n’est pas reprise'
       )
@@ -824,8 +822,8 @@ describe('Lot 27 : fusion des doublons, agences multiples, « Déjà vue » (e2e
     })
   })
 
-  describe('« Déjà vue » sur un brouillon à valider', () => {
-    it('retrouve l’annonce suivie par ressemblance et y rattache le brouillon, autre agence comprise', async () => {
+  describe('« Déjà vue » sur une annonce à valider', () => {
+    it('retrouve l’annonce suivie par ressemblance et y fusionne l’annonce à valider, autre agence comprise', async () => {
       const input = ListingInputSchema.parse({
         title: '[Exemple] T3 Caudéran, autre agence',
         price: 212_000,
@@ -854,14 +852,20 @@ describe('Lot 27 : fusion des doublons, agences multiples, « Déjà vue » (e2e
       expect(
         found.items.map((i: { listingId: string }) => i.listingId)
       ).toEqual([keptId, doubleId])
-      expect(found.items[0].level).toBe('very_close')
+      expect(found.items[0].level).toBe('close')
 
       const merged = await api()
-        .post(`/listing-drafts/${draft.id}/merge`)
+        .post(`/listings/${keptId}/merge`)
         .set(ctx.auth(richard))
-        .send({ listingId: keptId })
+        .send({ absorbedId: draft.id })
         .expect(200)
-      expect(merged.body).toMatchObject({ status: 'merged', listingId: keptId })
+      expect(merged.body.listing.listing.id).toBe(keptId)
+      // La trace suit la fiche gardée : l'ancien identifiant y mène toujours.
+      expect(
+        await ctx.prisma.listingDraft.findUniqueOrThrow({
+          where: { id: draft.id },
+        })
+      ).toMatchObject({ status: 'merged', listingId: keptId })
       const kept = await get(keptId)
       expect(kept.links.map((l: { portal: string }) => l.portal)).toContain(
         'pap'
@@ -870,7 +874,7 @@ describe('Lot 27 : fusion des doublons, agences multiples, « Déjà vue » (e2e
       expect(kept.sellers[0]).toMatchObject({
         sellerName: '[Exemple] Agence du Lac',
         sellerReference: 'AL-900',
-        origin: 'link',
+        origin: 'merge',
       })
       expect(kept.listing.sellerName).toBe(AGENCY_A)
     })

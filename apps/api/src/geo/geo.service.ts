@@ -94,6 +94,88 @@ export class GeoService {
       WHERE "id" = ${listingId}`
   }
 
+  /**
+   * Lot 36 : le lieu enregistré d'une annonce (repère, précision, zone), tel
+   * que `restoreListingPlace` le remet à l'annulation d'une fusion.
+   */
+  async listingPlace(
+    listingId: string,
+    tx?: Pick<Prisma.TransactionClient, '$queryRaw'>
+  ): Promise<ListingPlace> {
+    const rows = await (tx ?? this.prisma).$queryRaw`
+      SELECT "longitude", "latitude", "location_precision" AS "precision",
+             ST_AsGeoJSON("location_area", 6) AS "area"
+      FROM "app"."listings" WHERE "id" = ${listingId}`
+    return z.array(ListingPlaceSchema).length(1).parse(rows)[0] as ListingPlace
+  }
+
+  /** Lot 36 : recopie le repère, sa précision et sa zone d'une annonce sur une autre. */
+  async copyListingPlace(
+    fromId: string,
+    toId: string,
+    tx: Pick<Prisma.TransactionClient, '$executeRaw'>
+  ): Promise<void> {
+    await tx.$executeRaw`
+      UPDATE "app"."listings" k
+      SET "geom" = a."geom", "latitude" = a."latitude",
+          "longitude" = a."longitude",
+          "location_geojson" = a."location_geojson",
+          "location_precision" = a."location_precision",
+          "location_area" = a."location_area"
+      FROM "app"."listings" a
+      WHERE k."id" = ${toId} AND a."id" = ${fromId}`
+  }
+
+  /** Lot 36 : remet le lieu lu par `listingPlace`. */
+  async restoreListingPlace(
+    listingId: string,
+    place: ListingPlace,
+    tx: Pick<Prisma.TransactionClient, '$executeRaw'>
+  ): Promise<void> {
+    const { longitude, latitude } = place
+    await this.setListingPoint(
+      listingId,
+      longitude === null || latitude === null
+        ? null
+        : { type: 'Point', coordinates: [longitude, latitude] },
+      place.precision,
+      null,
+      tx
+    )
+    if (place.area && longitude !== null) {
+      await tx.$executeRaw`
+        UPDATE "app"."listings"
+        SET "location_area" = ST_Multi(ST_SetSRID(ST_GeomFromGeoJSON(${place.area}), 4326))::geography
+        WHERE "id" = ${listingId}`
+    }
+  }
+
+  /**
+   * Lot 36 : les distances entre les fiches de plusieurs paires, en une seule
+   * requête : entre les repères, et entre les lieux (zone retenue, sinon
+   * point). Une paire dont une fiche n'a pas de repère n'est pas rendue.
+   */
+  async listingPairGaps(
+    workspaceId: string,
+    pairs: readonly { a: string; b: string }[]
+  ): Promise<ListingPairGap[]> {
+    if (pairs.length === 0) return []
+    const rows = await this.prisma.$queryRaw`
+      SELECT a."id" AS "a", b."id" AS "b",
+             ST_Distance(a."geom", b."geom") AS "distance_meters",
+             ST_Distance(COALESCE(a."location_area", a."geom"),
+                         COALESCE(b."location_area", b."geom")) AS "gap_meters",
+             a."location_precision" AS "a_precision",
+             b."location_precision" AS "b_precision",
+             a."location_area" IS NOT NULL AS "a_has_area",
+             b."location_area" IS NOT NULL AS "b_has_area"
+      FROM UNNEST(${pairs.map(p => p.a)}::text[], ${pairs.map(p => p.b)}::text[]) AS p("a", "b")
+      JOIN "app"."listings" a ON a."id" = p."a" AND a."workspace_id" = ${workspaceId}
+      JOIN "app"."listings" b ON b."id" = p."b" AND b."workspace_id" = ${workspaceId}
+      WHERE a."geom" IS NOT NULL AND b."geom" IS NOT NULL`
+    return ListingPairGapRows.parse(rows)
+  }
+
   /** Annonces de l'espace dans un rayon, de la plus proche à la plus lointaine. */
   async listingsWithinRadius(
     workspaceId: string,
@@ -116,12 +198,14 @@ export class GeoService {
    * le contour retenu (`location_area`, quartier ou commune) s'il y en a un,
    * sinon le point : 0 quand les deux contours se touchent ou se recouvrent.
    * La sonde est une annonce enregistrée (son lieu, elle exclue) ou un point
-   * avec sa zone éventuelle. La décision (`measurableZone`, seuil) est dans
+   * avec sa zone éventuelle ; `among` restreint aux annonces déjà retenues
+   * (lot 35). La décision (`measurableZone`, seuil) est dans
    * `domain`.
    */
   async listingZoneGaps(
     workspaceId: string,
-    from: { listingId: string } | { point: Point; area: ListingAreaRef | null }
+    from: { listingId: string } | { point: Point; area: ListingAreaRef | null },
+    among?: readonly string[]
   ): Promise<{ originHasArea: boolean; rows: ListingZoneGap[] }> {
     const [area, point, exclude] =
       'listingId' in from
@@ -148,6 +232,7 @@ export class GeoService {
         AND l."geom" IS NOT NULL
         AND l."merged_into_id" IS NULL
         AND o."g" IS NOT NULL
+        ${among ? Prisma.sql`AND l."id" = ANY(${[...among]})` : Prisma.empty}
         ${exclude}`
     const parsed = ListingZoneGapRows.parse(rows)
     return {
@@ -1336,6 +1421,28 @@ const ListingDistanceRows = z.array(
 export type ListingDistance = z.infer<typeof ListingDistanceRows>[number]
 
 const IdRows = z.array(z.object({ id: z.string() }))
+
+export const ListingPlaceSchema = z.object({
+  longitude: z.number().nullable(),
+  latitude: z.number().nullable(),
+  precision: LocationPrecisionSchema.nullable(),
+  area: z.string().nullable(),
+})
+export type ListingPlace = z.infer<typeof ListingPlaceSchema>
+
+const ListingPairGapRows = z.array(
+  z.object({
+    a: z.string(),
+    b: z.string(),
+    distance_meters: z.number(),
+    gap_meters: z.number(),
+    a_precision: LocationPrecisionSchema.nullable(),
+    b_precision: LocationPrecisionSchema.nullable(),
+    a_has_area: z.boolean(),
+    b_has_area: z.boolean(),
+  })
+)
+export type ListingPairGap = z.infer<typeof ListingPairGapRows>[number]
 
 const ListingZoneGapRows = z.array(
   z.object({

@@ -31,6 +31,7 @@ import type {
 import {
   appendVisitRemark,
   formatActivityDate,
+  formatMoment,
   visitEditRefusal,
   visitRemarkLine,
 } from '@apart/domain'
@@ -43,6 +44,7 @@ import {
   PhotoStorageUnavailableException,
 } from './photo-storage'
 import type { PhotoStorage } from './photo-storage'
+import { assertListingOpen } from '../listings/merged-guard'
 
 export const VISITS_CONFIG = Symbol('VISITS_CONFIG')
 
@@ -176,6 +178,7 @@ export class VisitsService {
     input: VisitInput,
     channel: ActivityChannel = 'web'
   ): Promise<VisitWriteResult> {
+    await assertListingOpen(this.prisma, member, listingId)
     const listing = await this.listingOf(member, listingId)
     await this.checkParticipants(member, input.participantIds)
     const wantsTask = input.createPrepTask && input.status === 'planned'
@@ -265,6 +268,7 @@ export class VisitsService {
     update: VisitUpdate,
     channel: ActivityChannel = 'web'
   ): Promise<VisitWriteResult> {
+    await assertListingOpen(this.prisma, member, listingId)
     const listing = await this.listingOf(member, listingId)
     const current = await this.visitOf(member, listingId, visitId)
     if (
@@ -272,7 +276,7 @@ export class VisitsService {
       Date.parse(update.expectedUpdatedAt) !== current.updatedAt.getTime()
     ) {
       throw new ConflictException(
-        `La visite a changé depuis ta lecture (modifiée le ${current.updatedAt.toISOString()}) : relis-la`
+        `La visite a changé depuis ta lecture (modifiée le ${formatMoment(current.updatedAt.toISOString())}) : relis-la`
       )
     }
     // Lot 24 : une visite faite ne se corrige que par son auteur ou un participant.
@@ -370,6 +374,7 @@ export class VisitsService {
     listingId: string,
     visitId: string
   ): Promise<void> {
+    await assertListingOpen(this.prisma, member, listingId)
     await this.listingOf(member, listingId)
     const visit = await this.prisma.visit.findFirst({
       where: { id: visitId, listingId },
@@ -419,6 +424,7 @@ export class VisitsService {
     visitId: string,
     request: VisitPhotoUploadRequest
   ): Promise<VisitPhotoUpload> {
+    await assertListingOpen(this.prisma, member, listingId)
     const visit = await this.visitOf(member, listingId, visitId)
     await this.cleanAbandoned(visitId)
     const count = await this.prisma.visitPhoto.count({
@@ -486,6 +492,7 @@ export class VisitsService {
     visitId: string,
     photoId: string
   ): Promise<VisitPhotoDto> {
+    await assertListingOpen(this.prisma, member, listingId)
     const photo = await this.photoOf(member, listingId, visitId, photoId)
     if (photo.uploadedById !== member.id) {
       throw new ForbiddenException(
@@ -550,6 +557,7 @@ export class VisitsService {
     visitId: string,
     photoId: string
   ): Promise<void> {
+    await assertListingOpen(this.prisma, member, listingId)
     const photo = await this.photoOf(member, listingId, visitId, photoId)
     if (photo.uploadedById !== member.id) {
       throw new ForbiddenException(

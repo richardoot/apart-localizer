@@ -4,6 +4,7 @@
     LISTING_CHECK_OUTCOME_LABELS,
   } from '@apart/contracts'
   import type { ListingCheckOutcome } from '@apart/contracts'
+  import { isHeldCheck } from '@apart/domain'
   import UiBadge from '@/components/ui/UiBadge.vue'
   import UiButton from '@/components/ui/UiButton.vue'
   import UiIcon from '@/components/ui/UiIcon.vue'
@@ -74,9 +75,17 @@
         <UiBadge
           v-if="entry.source === 'check'"
           class="mr-1.5"
-          :tone="OUTCOME_TONES[entry.check.outcome].tone"
+          :tone="
+            isHeldCheck(entry.check)
+              ? 'warn'
+              : OUTCOME_TONES[entry.check.outcome].tone
+          "
           :variant="OUTCOME_TONES[entry.check.outcome].variant"
-          >{{ LISTING_CHECK_OUTCOME_LABELS[entry.check.outcome] }}</UiBadge
+          >{{
+            isHeldCheck(entry.check)
+              ? 'À confirmer'
+              : LISTING_CHECK_OUTCOME_LABELS[entry.check.outcome]
+          }}</UiBadge
         >{{ entry.who }}</span
       >
 

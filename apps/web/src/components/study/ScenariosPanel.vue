@@ -4,7 +4,6 @@
     LEASE_TYPE_LABELS,
     RENTAL_VERDICT_LABELS,
     TAX_REGIME_LABELS,
-    VERDICT_LABELS,
   } from '@apart/contracts'
   import type {
     Assumptions,
@@ -12,8 +11,9 @@
     Scenario,
     ScenarioDelta,
     TaxRegime,
+    Verdict,
   } from '@apart/contracts'
-  import { compareScenario } from '@apart/domain'
+  import { compareScenario, knownVerdict, verdictLabel } from '@apart/domain'
   import type { StudyInput } from '@apart/domain'
   import UiAlert from '@/components/ui/UiAlert.vue'
   import UiButton from '@/components/ui/UiButton.vue'
@@ -142,6 +142,12 @@
       fallback: 'La suppression a échoué.',
     })
   }
+
+  /** Sans prix ou sans loyer, aucun verdict : « À confirmer ». */
+  const verdictOf = (
+    side: { rent: number; verdict: Verdict },
+    price: number = props.input.financials.price
+  ): string => verdictLabel(knownVerdict({ ...side, price }))
 </script>
 
 <template>
@@ -287,13 +293,15 @@
         <tr class="border-t border-line">
           <td class="py-0.5">Rentabilité</td>
           <td class="text-right">
-            {{ VERDICT_LABELS[comparison.base.verdict] }}
+            {{ verdictOf(comparison.base) }}
           </td>
           <td
             class="text-right"
             :class="comparison.verdictChanged ? 'font-semibold' : ''"
           >
-            {{ VERDICT_LABELS[comparison.result.verdict] }}
+            {{
+              verdictOf(comparison.result, comparison.scenario.overrides.price)
+            }}
           </td>
           <td />
         </tr>

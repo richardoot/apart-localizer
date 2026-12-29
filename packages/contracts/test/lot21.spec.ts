@@ -19,8 +19,6 @@ import {
   DecisionStateSchema,
   EvaluatedListingSchema,
   ExportDocumentSchema,
-  ListingDraftAcceptResultSchema,
-  ListingDraftBatchAcceptResultSchema,
   ListingDraftSchema,
   ListingStatusSchema,
   NOTIFICATION_TYPE_LABELS,
@@ -89,21 +87,17 @@ describe('les entrées d’une décision', () => {
     ).toBe(true)
   })
 
-  it('un brouillon se garde ou s’écarte ; une annonce passe À visiter ou s’écarte', () => {
+  it('une annonce se garde, passe À visiter ou s’écarte ; un ancien brouillon est encore une cible', () => {
     expect(
       DecisionInputSchema.safeParse({ target: DRAFT, choice: 'keep' }).success
     ).toBe(true)
-    expect(
-      DecisionInputSchema.safeParse({ target: DRAFT, choice: 'to_visit' })
-        .success
-    ).toBe(false)
     expect(
       DecisionInputSchema.safeParse({ target: LISTING, choice: 'to_visit' })
         .success
     ).toBe(true)
     expect(
       DecisionInputSchema.safeParse({ target: LISTING, choice: 'keep' }).success
-    ).toBe(false)
+    ).toBe(true)
   })
 
   it('borne la raison et refuse les clés inconnues', () => {
@@ -260,15 +254,6 @@ describe('les réponses', () => {
     expect(ListingDraftSchema.shape.decision.parse(undefined)).toBeNull()
     expect(ListingDraftSchema.shape.evaluation.parse(undefined)).toBeNull()
     expect(ListingDraftSchema.shape.located.parse(undefined)).toBeNull()
-  })
-
-  it('un ajout direct peut attendre l’accord', () => {
-    expect(
-      ListingDraftAcceptResultSchema.shape.listingId.safeParse(null).success
-    ).toBe(true)
-    expect(
-      ListingDraftBatchAcceptResultSchema.shape.proposed.parse(undefined)
-    ).toBe(0)
   })
 })
 

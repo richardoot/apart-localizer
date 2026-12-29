@@ -2,17 +2,16 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common'
 import {
   ACTIVE_LISTING_STATUSES,
-  DEFAULT_TASKS,
+  LISTING_PAGE_MAX,
   DUPLICATE_REASON_LABELS,
   EvaluatedListingSchema,
   HypotheticalListingSchema,
   LISTING_STATUS_LABELS,
-  missingListingFields,
-  taskFieldForLabel,
 } from '@apart/contracts'
 import type {
   ActivityChannel,
@@ -40,8 +39,6 @@ import type {
   ListingUpdate,
   ListingUpdateGuards,
   PriceEventInput,
-  RenovationInput,
-  RentalPlanInput,
 } from '@apart/contracts'
 import {
   addressFieldsForManualPoint,
@@ -57,22 +54,29 @@ import {
   describeUnsupportedEstimates,
   detectLinkPortal,
   fitForCriteria,
+  formatMoment,
   isStale,
+  completionReplaces,
+  externalLookupDue,
+  lessPrecisePlacement,
+  needsAddressLookup,
+  knownMetrics,
+  knownVerdict,
   linkKey,
   matchesFitFilter,
   mergeAssumptions,
-  mergedListingRefusal,
   normalizeSeller,
   portalOfListingSource,
   priceTrigger,
   primaryLink,
   referenceKey,
   blockingDuplicateOf,
-  duplicatePairOf,
   duplicatesToAsk,
   referenceMatchOf,
   restoreKeptProvenance,
   sameUrlMatchOf,
+  statusChangeRefusal,
+  touchesDuplicateFacts,
 } from '@apart/domain'
 import type {
   CriteriaFitTrigger,
@@ -92,6 +96,7 @@ import {
   criteriaFiltersOf,
 } from './criteria-match.service'
 import { DuplicatesService } from './duplicates.service'
+import { LegacyDraftsService } from './legacy-drafts.service'
 import {
   ListingEnrichmentService,
   REFERENCE_RENT_KEY,
@@ -107,13 +112,16 @@ import {
 import {
   linkStateOf,
   listingInclude,
+  notComparedYet,
   plannedVisitCount,
   toCriteriaMatchDtos,
+  toDiscovery,
   toLastCheck,
   toListingCriteriaFit,
   toListingDto,
+  ownPriceEvents,
+  sourcePriceEvents,
   toOfferDto,
-  toPriceEventDto,
   toRepublication,
   toListingLinkDtos,
   toListingSellerDto,
@@ -132,13 +140,22 @@ import {
   relocationNeeded,
   withOpenDataProvenance,
 } from './location'
-import { missingFieldTaskLabels } from './missing-field-tasks'
+import {
+  checklistOf,
+  dec,
+  insertListing,
+  locationData,
+  missingTaskLabelsOf,
+  placementDigest,
+  placementJson,
+  renovationData,
+  rentalPlanData,
+  scalarData,
+} from './listing-writes'
 import { loadOpinionContext, opinionViewOf } from '../opinions/opinion-context'
 import type { OpinionWorkspaceContext } from '../opinions/opinion-context'
 import { provenanceAfterPatch, withProvenance } from './provenance'
-
-const dec = (value: number | null | undefined): Prisma.Decimal | null =>
-  value == null ? null : new Prisma.Decimal(value)
+import { assertListingOpen, mergedListingConflict } from './merged-guard'
 
 export interface WriteOptions {
   channel?: ActivityChannel
@@ -163,13 +180,13 @@ export interface CreateOptions extends WriteOptions {
   askDuplicates?: boolean
   /** Lot 18 : l'origine du lien de l'annonce (« original » par défaut). */
   linkOrigin?: ListingLinkOrigin
-  /** Lot 21 : un brouillon gardé à plusieurs : la décision a sa notification. */
-  viaDecision?: boolean
 }
 
 /** Lot 21 : une écriture de statut née d'une décision à plusieurs. */
 export interface StatusWriteOptions {
   decision?: DecisionJournal
+  /** Lot 34 : « Annuler » après avoir gardé : l'annonce redevient à valider. */
+  undoKeep?: boolean
 }
 
 /** Les statuts rangés aux archives (quand, par qui : lignes de l'étape). */
@@ -184,6 +201,12 @@ function linkOriginOf(channel: ActivityChannel): ListingLinkOrigin {
   return channel === 'mcp' ? 'claude' : 'manual'
 }
 
+/** Les hypothèses de l'espace et la règle de lecture des avis. */
+export interface ListingReadContext {
+  base: Assumptions
+  opinions: OpinionWorkspaceContext
+}
+
 /**
  * Les annonces : lecture filtrée, calculée et paginée ; création avec
  * checklist par défaut ; mise à jour partielle avec garde-fous optimistes ;
@@ -193,6 +216,8 @@ function linkOriginOf(channel: ActivityChannel): ListingLinkOrigin {
  */
 @Injectable()
 export class ListingsService {
+  private readonly logger = new Logger(ListingsService.name)
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly activity: ActivityService,
@@ -201,7 +226,8 @@ export class ListingsService {
     private readonly geocoding: GeocodingService,
     private readonly duplicates: DuplicatesService,
     private readonly criteriaMatches: CriteriaMatchService,
-    private readonly enrichment: ListingEnrichmentService
+    private readonly enrichment: ListingEnrichmentService,
+    private readonly legacy: LegacyDraftsService
   ) {}
 
   /**
@@ -213,6 +239,7 @@ export class ListingsService {
    * niveau (onglets) suivent tous les filtres sauf l'adéquation.
    */
   async list(member: Member, filters: ListingFilters): Promise<ListingList> {
+    const { finished } = await this.legacy.ensure(member.workspaceId)
     const where: Prisma.ListingWhereInput = {
       workspaceId: member.workspaceId,
       status: { in: filters.status ?? [...ACTIVE_LISTING_STATUSES] },
@@ -260,6 +287,7 @@ export class ListingsService {
       }
     }
     if (filters.roomsMin !== undefined) where.rooms = { gte: filters.roomsMin }
+    if (filters.tracked) where.neverKept = false
     if (filters.newForMe) where.views = { none: { memberId: member.id } }
     if (filters.sellerType?.length) {
       // Lot 18 : le vendeur (« à relever » = inconnu).
@@ -347,9 +375,12 @@ export class ListingsService {
         : item
     })
     if (filters.verdict?.length) {
-      items = items.filter(item =>
-        filters.verdict?.includes(item.evaluation.metrics.verdict)
-      )
+      // Un verdict à confirmer (sans prix ou sans loyer) n'est d'aucun filtre.
+      const wanted = filters.verdict
+      items = items.filter(item => {
+        const verdict = knownVerdict(item.evaluation.metrics)
+        return verdict !== null && wanted.includes(verdict)
+      })
     }
     if (filters.staleDays !== undefined) {
       // Lot 15 : la file « à revérifier » (règle de `domain`).
@@ -399,6 +430,7 @@ export class ListingsService {
         kept,
         criteriaId: criteriaId ?? null,
       },
+      ...(finished && !rows.some(notComparedYet) ? {} : { catchingUp: true }),
     }
   }
 
@@ -412,7 +444,8 @@ export class ListingsService {
       where: {
         workspaceId: member.workspaceId,
         listingId: { in: items.map(i => i.listing.id) },
-        action: 'listing.status_changed',
+        // Lot 34 : un brouillon écarté avant d'être une annonce.
+        action: { in: ['listing.status_changed', 'draft.dismissed'] },
       },
       orderBy: { createdAt: 'desc' },
       select: {
@@ -459,18 +492,73 @@ export class ListingsService {
     })
   }
 
+  /** Toutes les pages d'une liste (export, annonces à valider). */
+  async listAll(
+    member: Member,
+    filters: ListingFilters
+  ): Promise<EvaluatedListing[]> {
+    const items: EvaluatedListing[] = []
+    for (let page = 1; ; page += 1) {
+      const result = await this.list(member, {
+        ...filters,
+        page,
+        limit: LISTING_PAGE_MAX,
+      })
+      items.push(...result.items)
+      if (page >= result.pageCount) return items
+    }
+  }
+
   /** Lot 12 : les contours des annonces de l'espace placées au quartier (carte). */
   areas(member: Member): Promise<LayerFeatureCollection> {
     return this.geo.listingAreasGeoJson(member.workspaceId)
   }
 
+  /**
+   * Lot 34 : la fiche qu'un lien ouvre. L'identifiant d'un brouillon d'avant
+   * le lot (notification, favori) mène à son annonce : la même une fois
+   * converti, sinon celle qu'il est devenu.
+   */
+  async open(member: Member, id: string): Promise<EvaluatedListing> {
+    const where = { id, workspaceId: member.workspaceId }
+    const found = await this.prisma.listing.count({ where })
+    if (found === 0) {
+      await this.legacy.ensure(member.workspaceId)
+      const trace = await this.prisma.listingDraft.findFirst({
+        where,
+        select: {
+          listingId: true,
+          mergedIntoDraft: { select: { listingId: true } },
+        },
+      })
+      const listingId = trace?.listingId ?? trace?.mergedIntoDraft?.listingId
+      if (listingId) return this.get(member, listingId)
+    }
+    return this.get(member, id)
+  }
+
   async get(member: Member, id: string): Promise<EvaluatedListing> {
-    const row = await this.findRow(member, id)
+    return this.getWith(member, id, await this.readContext(member))
+  }
+
+  /** Ce que la lecture d'une annonce prend à l'espace, lu une fois pour plusieurs annonces. */
+  async readContext(member: Member): Promise<ListingReadContext> {
     const [base, opinions] = await Promise.all([
       this.assumptions.currentValues(member.workspaceId),
       this.opinionContext(member),
     ])
-    return this.evaluateRow(row, member, base, opinions)
+    return { base, opinions }
+  }
+
+  /** Lot 36 : une annonce lue dans la transaction en cours (fusion d'un groupe). */
+  async getWith(
+    member: Member,
+    id: string,
+    context: ListingReadContext,
+    db: Pick<Prisma.TransactionClient, 'listing'> = this.prisma
+  ): Promise<EvaluatedListing> {
+    const row = await this.findRow(member, id, db)
+    return this.evaluateRow(row, member, context.base, context.opinions)
   }
 
   /** Lot 20 : les critères des avis, l'avis à l'aveugle et les membres de l'espace. */
@@ -513,9 +601,12 @@ export class ListingsService {
       input.fieldSources.point?.source === 'open_data'
     let placement = geocodedPoint ? null : manualLocationPlacement(location)
     let area: ListingAreaRef | null = null
+    let geocoderDown = false
     if (needsGeocoding(location) || geocodedPoint) {
-      const located = await this.geocoding.locate(location)
-      if (located) {
+      const { located, unavailable } =
+        await this.geocoding.locateOrTell(location)
+      geocoderDown = unavailable
+      if (located && !lessPrecisePlacement(location, located)) {
         const applied = applyLocated(location, located)
         location = applied.location
         placement = applied.placement
@@ -556,17 +647,6 @@ export class ListingsService {
         `Doublon probable de « ${probable.title} » [id ${probable.listingId}] (${why}, ${Math.round(probable.score * 100)} %) : c’est sans doute le même bien. Ajoute ce lien à sa fiche (add_listing_link, ou « C’est la même : ajouter ce lien à la fiche »), ou confirmez qu’il s’agit d’une autre annonce (ignoreDuplicates).`
       )
     }
-    const seller = normalizeSeller(input)
-    const aiSourced =
-      provenance === 'ai' ||
-      Object.values(fieldSources).some(p => p.source === 'ai')
-    const missingTaskLabels = aiSourced
-      ? missingFieldTaskLabels(
-          missingListingFields(listing, fieldSources),
-          DEFAULT_TASKS
-        )
-      : []
-
     // Lot 30 : au connecteur, les doublons probables forts deviennent des
     // questions posées dans l'application. « Créer quand même » ne tranche
     // rien : seul le « Non » d'un membre déclare deux fiches distinctes.
@@ -575,56 +655,30 @@ export class ListingsService {
         ? duplicatesToAsk(duplicates)
         : []
 
+    // Lot 34 : enregistrée directement « À valider », elle n'est pas suivie.
+    const neverKept = input.status === 'to_validate'
+    const missingTaskLabels = neverKept
+      ? []
+      : missingTaskLabelsOf(listing, fieldSources, provenance)
+
     const id = await this.prisma.$transaction(async tx => {
       await purgeExpiredMerges(tx, member.workspaceId)
-      const created = await tx.listing.create({
-        data: {
-          ...scalarData({ ...listing, fieldSources }),
-          sellerType: seller.sellerType,
-          sellerName: seller.sellerName,
-          sellerReference: seller.sellerReference,
-          sellerReferenceKey: seller.sellerReferenceKey,
-          locationPlacement: placementJson(placement),
-          title: input.title,
-          price: new Prisma.Decimal(input.price),
-          workspaceId: member.workspaceId,
-          createdById: member.id,
-          renovation: input.renovation
-            ? { create: renovationData(input.renovation) }
-            : undefined,
-          rentalPlan: input.rentalPlan
-            ? { create: rentalPlanData(input.rentalPlan) }
-            : undefined,
-          tasks: {
-            create: [
-              ...DEFAULT_TASKS.map((label, position) => ({
-                label,
-                origin: 'default' as const,
-                position,
-                // Lot 17 : le champ de la fiche que la tâche demande.
-                field: taskFieldForLabel(label),
-              })),
-              ...missingTaskLabels.map((label, index) => ({
-                label,
-                origin: 'missing_field' as const,
-                position: DEFAULT_TASKS.length + index,
-                field: taskFieldForLabel(label),
-              })),
-            ],
-          },
-          priceEvents: {
-            create: {
-              oldPrice: null,
-              newPrice: new Prisma.Decimal(input.price),
-              source: provenance,
-            },
-          },
-        },
+      const created = await insertListing(tx, {
+        workspaceId: member.workspaceId,
+        memberId: member.id,
+        listing,
+        placement,
+        provenance,
+        channel,
+        linkOrigin: options.linkOrigin ?? 'original',
+        tasks: neverKept ? [] : checklistOf(missingTaskLabels),
+        neverKept,
+        ask: asked,
       })
       await this.activity.record(
         {
           workspaceId: member.workspaceId,
-          listingId: created.id,
+          listingId: created,
           actorMemberId: member.id,
           channel,
           action: 'listing.created',
@@ -641,52 +695,11 @@ export class ListingsService {
               ? { duplicateQuestions: asked.map(d => d.listingId) }
               : {}),
             missingFieldTasks: missingTaskLabels,
-            ...(options.viaDecision ? { viaDecision: true } : {}),
           },
         },
         tx
       )
-      if (asked.length) {
-        await tx.duplicatePair.createMany({
-          data: asked.map(other => ({
-            workspaceId: member.workspaceId,
-            ...duplicatePairOf(created.id, other.listingId),
-            verdict: 'pending' as const,
-            askedById: member.id,
-            askedChannel: channel,
-          })),
-          skipDuplicates: true,
-        })
-      }
-      // Lot 18 : le lien de l'annonce devient son lien d'origine.
-      if (input.url) {
-        const normalizedUrl = linkKey(input.url) as string
-        await assertLinkFree(tx, member.workspaceId, normalizedUrl, null)
-        const now = new Date()
-        await tx.listingLink.create({
-          data: {
-            workspaceId: member.workspaceId,
-            listingId: created.id,
-            portal: portalOfListingSource(
-              input.source,
-              input.sourceLabel,
-              input.url
-            ),
-            url: input.url.trim(),
-            normalizedUrl,
-            externalId: input.externalId,
-            price: input.price > 0 ? new Prisma.Decimal(input.price) : null,
-            priceAt: input.price > 0 ? now : null,
-            firstSeenAt: now,
-            origin: options.linkOrigin ?? 'original',
-            readSellerName: seller.sellerName,
-            readReference: seller.sellerReference,
-            addedById: member.id,
-          },
-        })
-        await syncPrimaryLink(tx, created.id)
-      }
-      return created.id
+      return created
     })
     if (location.point) {
       await this.geo.setListingPoint(
@@ -697,9 +710,14 @@ export class ListingsService {
       )
     }
     // Données ouvertes (arrêt, plafond, marché, DPE vérifié), puis alertes.
-    await this.enrichment.enrich(member, id, { dpe: true, channel })
+    await this.enrichment.enrich(member, id, {
+      dpe: true,
+      channel,
+      geocoderDown,
+    })
     const item = await this.afterWrite(member, id, channel, 'created', {
-      quiet: options.viaDecision ?? false,
+      // « Créer quand même » : le membre a vu les ressemblances (lot 30).
+      duplicates: !options.ignoreDuplicates,
     })
     return {
       ...item,
@@ -806,15 +824,16 @@ export class ListingsService {
       ? { ...before.location, ...location }
       : before.location
     const need = location ? relocationNeeded(before, location) : 'none'
-    const geocoded =
+    const lookup =
       location && need !== 'none'
-        ? await this.geocoding.locate({
+        ? await this.geocoding.locateOrTell({
             addressRaw: target.addressRaw,
             commune: target.commune,
             district: target.district,
             inseeCode: inseeCodeForLocate(before.location, location),
           })
         : null
+    const geocoded = lookup?.located ?? null
     const located =
       geocoded &&
       (need === 'relocate' ||
@@ -992,11 +1011,14 @@ export class ListingsService {
     }
     // Une seule règle pour toutes les écritures (`domain`) : ce qui change
     // le repère, le plafond, le marché ou le DPE les recalcule.
-    const needs = enrichmentNeeds(changedKeys(before, patch), {
-      locationChanged,
-    })
+    const changed = changedKeys(before, patch)
+    const needs = enrichmentNeeds(changed, { locationChanged })
     if (needs.enrich) {
-      await this.enrichment.enrich(member, id, { dpe: needs.dpe, channel })
+      await this.enrichment.enrich(member, id, {
+        dpe: needs.dpe,
+        channel,
+        geocoderDown: lookup?.unavailable ?? false,
+      })
     }
     const trigger: CriteriaFitTrigger =
       patch.price !== undefined && patch.price !== before.price
@@ -1004,7 +1026,9 @@ export class ListingsService {
         : locationChanged
           ? 'location'
           : 'updated'
-    return this.afterWrite(member, id, channel, trigger)
+    return this.afterWrite(member, id, channel, trigger, {
+      duplicates: locationChanged || touchesDuplicateFacts(changed),
+    })
   }
 
   async setStatus(
@@ -1021,18 +1045,67 @@ export class ListingsService {
         `Le statut attendu était « ${change.expectedStatus} », l'annonce est « ${current.status} »`
       )
     }
+    // Lot 34 : une annonce à valider se garde ou s'écarte ; jamais gardée,
+    // elle se repêche À valider.
+    const refused = options.undoKeep
+      ? null
+      : statusChangeRefusal({
+          current: current.status,
+          next: change.status,
+          neverKept: current.neverKept,
+        })
+    if (refused) throw new ConflictException(refused)
     if (change.status === 'discarded' && !change.reason) {
       throw new BadRequestException('Écarter une annonce demande une raison')
     }
+    const kept =
+      current.status === 'to_validate' && change.status === 'to_study'
+    const discarded = change.status === 'discarded'
     await this.prisma.$transaction(async tx => {
-      await tx.listing.update({
-        where: { id },
+      const written = await tx.listing.updateMany({
+        // Deux décisions simultanées : la seconde ne s'applique pas.
+        where: { id, status: current.status },
         data: {
           status: change.status,
-          discardReason: change.status === 'discarded' ? change.reason : null,
-          discardedAt: change.status === 'discarded' ? new Date() : null,
+          discardReason: discarded ? change.reason : null,
+          discardedAt: discarded ? new Date() : null,
+          neverKept: kept
+            ? false
+            : change.status === 'to_validate' || current.neverKept,
         },
       })
+      if (written.count === 0) {
+        throw new ConflictException(
+          'L’annonce vient de changer d’étape : relis-la avant de décider. Rien n’a été modifié.'
+        )
+      }
+      // Lot 34 : la trace d'une annonce trouvée dit qui l'a tranchée.
+      if (current.neverKept) {
+        const open = change.status === 'to_validate'
+        await tx.listingDraft.updateMany({
+          where: { id, workspaceId: member.workspaceId },
+          data: {
+            decidedAt: open ? null : new Date(),
+            decidedById: open ? null : member.id,
+          },
+        })
+      }
+      if (kept) await this.addChecklist(tx, current)
+      if (options.undoKeep) {
+        // La checklist posée en gardant repart, sauf ce qui a été touché.
+        await tx.task.deleteMany({
+          where: {
+            listingId: id,
+            origin: { in: ['default', 'missing_field'] },
+            done: false,
+            assigneeId: null,
+            requestId: null,
+            requestedAt: null,
+            answeredAt: null,
+            details: null,
+          },
+        })
+      }
       await this.activity.record(
         {
           workspaceId: member.workspaceId,
@@ -1044,6 +1117,8 @@ export class ListingsService {
           after: {
             status: change.status,
             reason: change.reason,
+            // La notification d'une annonce gardée dit son prix.
+            ...(kept ? { price: Number(current.price) } : {}),
             ...(options.decision ? { decision: options.decision } : {}),
           },
         },
@@ -1061,9 +1136,79 @@ export class ListingsService {
         })
       }
     })
+    // Gardée sans avoir été ouverte : son repère vient peut-être d'être
+    // précisé ; une question déjà tranchée ne revient pas.
+    const completed =
+      kept &&
+      (await this.completeFound(member, id, channel, { firstTime: true }))
     return this.afterWrite(member, id, channel, 'status', {
       quiet: options.decision !== undefined,
+      duplicates: completed,
     })
+  }
+
+  /** Lot 34 : la checklist d'une annonce qu'un membre vient de garder. */
+  private async addChecklist(
+    tx: Prisma.TransactionClient,
+    row: ListingRow
+  ): Promise<void> {
+    if (row.tasks.some(task => task.origin === 'default')) return
+    const listing = toListingDto(row)
+    const tasks = checklistOf(
+      missingTaskLabelsOf(
+        listing as unknown as ListingInput,
+        listing.fieldSources
+      )
+    )
+    const first = row.tasks.reduce((max, t) => Math.max(max, t.position + 1), 0)
+    await tx.task.createMany({
+      data: tasks.map(task => ({
+        ...task,
+        position: first + task.position,
+        listingId: row.id,
+      })),
+    })
+  }
+
+  /**
+   * Lot 34 (ADR 0052) : ce qu'une exploration ou une alerte n'a pas demandé
+   * aux services externes pour ne pas les appeler trente fois de suite : le
+   * géocodage d'une annonce sans repère placé, la recherche du DPE à l'ADEME.
+   * Une seule fois, quand un membre la garde ou ouvre sa fiche ; un service
+   * qui n'a pas répondu est rappelé plus tard (`externalLookupDue`), aussi
+   * pour une annonce suivie. Un repère n'est jamais remplacé par un moins
+   * précis. Ne lance jamais. Rend vrai si quelque chose a été recalculé.
+   */
+  private async completeFound(
+    member: Member,
+    id: string,
+    channel: ActivityChannel,
+    options: { firstTime: boolean }
+  ): Promise<boolean> {
+    try {
+      const listing = toListingDto(await this.findRow(member, id))
+      if (
+        !externalLookupDue(listing.openDataContext?.dpe, new Date(), {
+          firstTime: options.firstTime,
+        })
+      ) {
+        return false
+      }
+      const geocoderDown =
+        needsAddressLookup(listing.location) &&
+        (await this.relocate(member, listing, channel, { fresh: false }))
+      await this.enrichment.enrich(member, id, {
+        dpe: true,
+        channel,
+        geocoderDown,
+      })
+      return true
+    } catch (error) {
+      this.logger.warn(
+        `Annonce ${id} non complétée : ${error instanceof Error ? error.message : String(error)}`
+      )
+      return false
+    }
   }
 
   /**
@@ -1072,7 +1217,7 @@ export class ListingsService {
    * cette fiche) ; ses notifications sur l'annonce passent lues.
    */
   async markSeen(member: Member, id: string): Promise<EvaluatedListing> {
-    await this.findRow(member, id)
+    const row = await this.findRow(member, id)
     const now = new Date()
     await this.prisma.$transaction([
       this.prisma.listingView.upsert({
@@ -1085,7 +1230,33 @@ export class ListingsService {
         data: { readAt: now },
       }),
     ])
-    return this.get(member, id)
+    // Lot 34 : la première ouverture d'une annonce à valider la complète.
+    return this.completeRow(member, row)
+  }
+
+  /**
+   * Lot 37 (ADR 0055) : le tri complète l'annonce affichée et la suivante
+   * avant que le membre y arrive, sans dire qu'il les a vues.
+   */
+  async complete(member: Member, id: string): Promise<EvaluatedListing> {
+    return this.completeRow(member, await this.findRow(member, id))
+  }
+
+  private async completeRow(
+    member: Member,
+    row: Pick<ListingRow, 'id' | 'status' | 'mergedIntoId'>
+  ): Promise<EvaluatedListing> {
+    if (!row.mergedIntoId) {
+      const completed = await this.completeFound(member, row.id, 'web', {
+        firstTime: row.status === 'to_validate',
+      })
+      if (completed) {
+        return this.afterWrite(member, row.id, 'web', 'location', {
+          quiet: true,
+        })
+      }
+    }
+    return this.get(member, row.id)
   }
 
   /** Baisse ou hausse constatée : nouveau prix affiché, ligne d'historique, journal. */
@@ -1095,6 +1266,7 @@ export class ListingsService {
     input: PriceEventInput,
     channel: ActivityChannel = 'web'
   ): Promise<EvaluatedListing> {
+    await assertListingOpen(this.prisma, member, id)
     const row = await this.findRow(member, id)
     const currentPrice = Number(row.price)
     if (
@@ -1209,7 +1381,7 @@ export class ListingsService {
       Date.parse(guards.expectedUpdatedAt) !== Date.parse(before.updatedAt)
     ) {
       throw new ConflictException(
-        `L'annonce a changé depuis ta lecture (modifiée le ${before.updatedAt}) : relis-la avant de la modifier`
+        `L'annonce a changé depuis ta lecture (modifiée le ${formatMoment(before.updatedAt)}) : relis-la avant de la modifier`
       )
     }
     if (
@@ -1231,14 +1403,19 @@ export class ListingsService {
     mergedInto?: { title: string } | null
   }): void {
     if (row.mergedIntoId) {
-      throw new ConflictException(
-        mergedListingRefusal(row.mergedInto?.title ?? 'une autre fiche')
-      )
+      throw mergedListingConflict({
+        id: row.mergedIntoId,
+        title: row.mergedInto?.title ?? 'une autre fiche',
+      })
     }
   }
 
-  private async findRow(member: Member, id: string): Promise<ListingRow> {
-    const row = await this.prisma.listing.findFirst({
+  private async findRow(
+    member: Member,
+    id: string,
+    db: Pick<Prisma.TransactionClient, 'listing'> = this.prisma
+  ): Promise<ListingRow> {
+    const row = await db.listing.findFirst({
       where: { id, workspaceId: member.workspaceId },
       include: listingInclude,
     })
@@ -1268,7 +1445,8 @@ export class ListingsService {
       opinions: view.opinions,
       opinionSummary: view.summary,
       tasks: row.tasks.map(toTaskDto),
-      priceEvents: row.priceEvents.map(toPriceEventDto),
+      priceEvents: ownPriceEvents(row.priceEvents),
+      sourcePriceEvents: sourcePriceEvents(row.priceEvents),
       offers: row.offers.map(toOfferDto),
       criteriaMatches: toCriteriaMatchDtos(row),
       lastCheck: toLastCheck(row),
@@ -1288,6 +1466,9 @@ export class ListingsService {
           })
         : null,
       stage: toStageFacts(row, opinions.names),
+      // Lot 34 : d'où vient une annonce trouvée, et si quelqu'un l'a gardée.
+      neverKept: row.neverKept,
+      discovery: toDiscovery(row),
     })
   }
 
@@ -1431,8 +1612,17 @@ export class ListingsService {
     id: string,
     channel: ActivityChannel,
     trigger: CriteriaFitTrigger = 'updated',
-    options: { quiet?: boolean } = {}
+    options: { quiet?: boolean; duplicates?: boolean | 'add' } = {}
   ): Promise<EvaluatedListing> {
+    // Lot 35 (ADR 0053) : les faits ont changé, les doublons aussi peut-être.
+    if (options.duplicates ?? trigger !== 'status') {
+      await this.duplicates.refreshQuestions(
+        member,
+        id,
+        trigger === 'created' ? channel : 'system',
+        { addOnly: options.duplicates === 'add' }
+      )
+    }
     const criteriaChanges = await this.criteriaMatches.refreshForListing(
       member,
       id,
@@ -1454,6 +1644,7 @@ export class ListingsService {
     id: string,
     channel: ActivityChannel = 'web'
   ): Promise<EvaluatedListing> {
+    await assertListingOpen(this.prisma, member, id)
     const row = await this.findRow(member, id)
     const before = toListingDto(row)
     if (
@@ -1464,10 +1655,40 @@ export class ListingsService {
         "L'annonce n'a ni adresse ni commune à géocoder"
       )
     }
-    const located = await this.geocoding.locate(before.location, {
+    const unavailable = await this.relocate(member, before, channel, {
       fresh: true,
     })
-    if (located) {
+    const known = before.openDataContext?.dpe
+    await this.enrichment.enrich(member, id, {
+      dpe: true,
+      channel,
+      // Rien n'a bougé : la dernière réponse de l'ADEME vaut toujours.
+      geocoderDown: unavailable && (!known || known.status === 'unavailable'),
+    })
+    return this.afterWrite(member, id, channel, 'location')
+  }
+
+  /**
+   * Géocode de nouveau l'annonce et enregistre son repère, s'il est trouvé et
+   * pas moins précis que l'actuel. Vrai si le géocodeur n'a pas répondu.
+   */
+  private async relocate(
+    member: Member,
+    before: ListingDto,
+    channel: ActivityChannel,
+    options: { fresh: boolean }
+  ): Promise<boolean> {
+    const id = before.id
+    const { located, unavailable } = await this.geocoding.locateOrTell(
+      before.location,
+      { fresh: options.fresh }
+    )
+    if (
+      located &&
+      (options.fresh
+        ? !lessPrecisePlacement(before.location, located)
+        : completionReplaces(before.location, located))
+    ) {
       const applied = applyLocated(before.location, located)
       const fieldSources = withOpenDataProvenance(
         before.fieldSources,
@@ -1511,8 +1732,7 @@ export class ListingsService {
         applied.area
       )
     }
-    await this.enrichment.enrich(member, id, { dpe: true, channel })
-    return this.afterWrite(member, id, channel, 'location')
+    return unavailable
   }
 }
 
@@ -1543,32 +1763,6 @@ function addressChanged(
   return changed('addressRaw') || changed('commune')
 }
 
-/** Le placement en colonne JSON (null : colonne vide). */
-function placementJson(
-  placement: ListingPlacement | null
-): Prisma.InputJsonValue | typeof Prisma.DbNull {
-  return placement
-    ? (placement as unknown as Prisma.InputJsonValue)
-    : Prisma.DbNull
-}
-
-/** Ce que le journal garde d'un placement : méthode, précision, zone retenue. */
-function placementDigest(placement: ListingPlacement | null): {
-  method: string
-  precision: string
-  area: string | null
-  toVerify: boolean
-} | null {
-  return placement
-    ? {
-        method: placement.method,
-        precision: placement.precision,
-        area: placement.area?.name ?? null,
-        toVerify: placement.toVerify,
-      }
-    : null
-}
-
 /** Une annonce enregistrée réduite aux champs d'une annonce hypothétique. */
 function stripStored(listing: ListingDto): Record<string, unknown> {
   const {
@@ -1587,181 +1781,6 @@ function stripStored(listing: ListingDto): Record<string, unknown> {
   return rest
 }
 
-type ScalarInput = Omit<
-  Partial<ListingInput>,
-  'renovation' | 'rentalPlan' | 'location' | 'fieldSources'
-> & {
-  fieldSources?: ListingInput['fieldSources']
-  location?: ListingInput['location']
-}
-
-/**
- * Les colonnes scalaires d'une annonce à partir du contrat. Des valeurs
- * simples (pas de `{ set }`), donc acceptées telles quelles par `create`
- * comme par `update`.
- */
-type ScalarData = Partial<Prisma.ListingUncheckedCreateInput>
-
-function scalarData(input: ScalarInput): ScalarData {
-  const data: ScalarData = {}
-  const set = <K extends keyof ScalarData>(
-    key: K,
-    value: ScalarData[K] | undefined
-  ): void => {
-    if (value !== undefined) data[key] = value
-  }
-  set('source', input.source)
-  set('sourceLabel', input.sourceLabel)
-  set('url', input.url)
-  set('externalId', input.externalId)
-  set('title', input.title)
-  set(
-    'publishedAt',
-    input.publishedAt === undefined ? undefined : toDate(input.publishedAt)
-  )
-  set(
-    'sourceUpdatedAt',
-    input.sourceUpdatedAt === undefined
-      ? undefined
-      : toDate(input.sourceUpdatedAt)
-  )
-  set('description', input.description)
-  // Lot 32 : les liens des photos du portail (jamais téléchargées).
-  set(
-    'portalPhotos',
-    input.portalPhotos === undefined
-      ? undefined
-      : (input.portalPhotos as Prisma.InputJsonValue)
-  )
-  set('notes', input.notes)
-  set('sourceText', input.sourceText)
-  set(
-    'price',
-    input.price === undefined ? undefined : new Prisma.Decimal(input.price)
-  )
-  set(
-    'feesAmount',
-    input.feesAmount === undefined ? undefined : dec(input.feesAmount)
-  )
-  set('feesPercent', input.feesPercent)
-  set('feesPayer', input.feesPayer)
-  set('surface', input.surface === undefined ? undefined : dec(input.surface))
-  set(
-    'surfaceTotal',
-    input.surfaceTotal === undefined ? undefined : dec(input.surfaceTotal)
-  )
-  set('rooms', input.rooms)
-  set('bedrooms', input.bedrooms)
-  set('floor', input.floor)
-  set('floorsTotal', input.floorsTotal)
-  set('floorLabel', input.floorLabel)
-  set('elevator', input.elevator)
-  set('constructionYear', input.constructionYear)
-  set('constructionPeriod', input.constructionPeriod)
-  set('dpeClass', input.dpeClass)
-  set('dpeConsumption', input.dpeConsumption)
-  set('gesClass', input.gesClass)
-  set(
-    'dpeDate',
-    input.dpeDate === undefined ? undefined : toDate(input.dpeDate)
-  )
-  set('heatingType', input.heatingType)
-  set('heatingCollective', input.heatingCollective)
-  set('outdoor', input.outdoor)
-  set('parking', input.parking)
-  set('cellar', input.cellar)
-  set('orientation', input.orientation)
-  set('condition', input.condition)
-  set(
-    'annualCharges',
-    input.annualCharges === undefined ? undefined : dec(input.annualCharges)
-  )
-  set(
-    'nonRecoverableChargesMonthly',
-    input.nonRecoverableChargesMonthly === undefined
-      ? undefined
-      : dec(input.nonRecoverableChargesMonthly)
-  )
-  set('lotsCount', input.lotsCount)
-  set('proceedings', input.proceedings)
-  set('votedWorks', input.votedWorks)
-  set('syndic', input.syndic)
-  set(
-    'propertyTax',
-    input.propertyTax === undefined ? undefined : dec(input.propertyTax)
-  )
-  set(
-    'furnitureValue',
-    input.furnitureValue === undefined ? undefined : dec(input.furnitureValue)
-  )
-  set('status', input.status)
-  set('discardReason', input.discardReason)
-  set(
-    'fieldSources',
-    input.fieldSources === undefined
-      ? undefined
-      : (input.fieldSources as Prisma.InputJsonValue)
-  )
-  // Lot 19 : plus d'hypothèses propres à une annonce ; la colonne
-  // `assumptions_override` n'est plus écrite ni lue.
-  if (input.location) Object.assign(data, locationData(input.location))
-  return data
-}
-
-/** Les colonnes d'adresse (le point lui-même passe par GeoService). */
-function locationData(location: Partial<ListingInput['location']>): ScalarData {
-  const data: ScalarData = {}
-  if (location.addressRaw !== undefined) data.addressRaw = location.addressRaw
-  if (location.addressNormalized !== undefined) {
-    data.addressNormalized = location.addressNormalized
-  }
-  if (location.banId !== undefined) data.banId = location.banId
-  if (location.commune !== undefined) data.commune = location.commune
-  if (location.inseeCode !== undefined) data.inseeCode = location.inseeCode
-  if (location.district !== undefined) data.district = location.district
-  return data
-}
-
-function renovationData(input: RenovationInput) {
-  return {
-    active: input.active,
-    level: input.level,
-    durationMonths: input.durationMonths,
-    notes: input.notes,
-    items: {
-      create: input.items.map((item, position) => ({
-        label: item.label,
-        amount: dec(item.amount),
-        position,
-      })),
-    },
-  }
-}
-
-/**
- * La phase 2 d'une annonce. L'année et le type de location ne s'écrivent plus
- * (lot 19) : ils viennent des hypothèses de l'espace ; les colonnes gardent
- * leur valeur (défaut ou ancienne saisie) sans être lues.
- */
-function rentalPlanData(input: RentalPlanInput) {
-  return {
-    rentControl: input.rentControl,
-    referenceRentPerM2: dec(input.referenceRentPerM2),
-    targetRent: dec(input.targetRent),
-    marketRent: dec(input.marketRent),
-
-    demand: input.demand,
-    coOwnershipAllowsRental: input.coOwnershipAllowsRental,
-    decencyCompliant: input.decencyCompliant,
-    rentalPermitRequired: input.rentalPermitRequired,
-    notes: input.notes,
-  }
-}
-
-function toDate(value: string | null): Date | null {
-  return value === null ? null : new Date(value)
-}
-
 function pick(source: ListingDto, keys: string[]): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const key of keys) {
@@ -1778,19 +1797,22 @@ export function averageRating(item: EvaluatedListing): number {
   return rated.reduce((sum, o) => sum + o.rating, 0) / rated.length
 }
 
+/** Ce qui se calcule (`domain`) : un chiffre inconnu est NaN, en fin de liste. */
+const known = (item: EvaluatedListing) => knownMetrics(item.evaluation.metrics)
+
 const SORT_KEYS = {
-  score: (item: EvaluatedListing) => item.evaluation.metrics.score,
-  grossYield: (item: EvaluatedListing) => item.evaluation.metrics.grossYield,
-  netYield: (item: EvaluatedListing) => item.evaluation.metrics.netYield,
-  effort: (item: EvaluatedListing) => item.evaluation.metrics.effort,
-  pricePerM2: (item: EvaluatedListing) => item.evaluation.metrics.pricePerM2,
-  price: (item: EvaluatedListing) => item.listing.price,
+  score: (item: EvaluatedListing) => known(item).score,
+  grossYield: (item: EvaluatedListing) => known(item).grossYield,
+  netYield: (item: EvaluatedListing) => known(item).netYield,
+  effort: (item: EvaluatedListing) => known(item).effort,
+  pricePerM2: (item: EvaluatedListing) => known(item).pricePerM2,
+  price: (item: EvaluatedListing) => known(item).price,
   surface: (item: EvaluatedListing) => item.listing.surface ?? Number.NaN,
   rentalRank: (item: EvaluatedListing) => item.evaluation.rental.rank,
   opinion: averageRating,
   createdAt: (item: EvaluatedListing) => Date.parse(item.listing.createdAt),
   discount: (item: EvaluatedListing) =>
-    item.evaluation.targetPrice.discount ?? Number.POSITIVE_INFINITY,
+    item.evaluation.targetPrice.discount ?? Number.NaN,
   // Lot 15 : dernière vérification, à défaut date d'ajout (croissant = la plus ancienne d'abord).
   lastCheckedAt: (item: EvaluatedListing) =>
     Date.parse(checkReference(item.listing)),

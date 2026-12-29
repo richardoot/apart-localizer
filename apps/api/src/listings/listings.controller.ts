@@ -18,6 +18,7 @@ import {
   splitListingCreate,
   splitListingPatch,
 } from '@apart/contracts'
+import { formatMoment } from '@apart/domain'
 import { SupabaseGuard } from '../auth/guards/supabase.guard'
 import { CurrentMember } from '../auth/decorators/current-member.decorator'
 import type { Member } from '../generated/prisma'
@@ -170,7 +171,7 @@ export class ListingsController {
     @CurrentMember() member: Member,
     @Param('id', ParseUUIDPipe) id: string
   ): Promise<EvaluatedListingDto> {
-    return this.listings.get(member, id)
+    return this.listings.open(member, id)
   }
 
   @Patch(':id')
@@ -199,6 +200,20 @@ export class ListingsController {
     @Param('id', ParseUUIDPipe) id: string
   ): Promise<EvaluatedListingDto> {
     return this.listings.markSeen(member, id)
+  }
+
+  @Post(':id/complete')
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'Lot 37 : complète une annonce à valider (repère, données ouvertes, DPE) sans la marquer vue ; une seule fois, sans effet sur une annonce déjà complétée ou gardée. Le tri l’appelle pour l’annonce affichée et la suivante',
+  })
+  @ZodResponse({ status: 200, type: EvaluatedListingDto })
+  complete(
+    @CurrentMember() member: Member,
+    @Param('id', ParseUUIDPipe) id: string
+  ): Promise<EvaluatedListingDto> {
+    return this.listings.complete(member, id)
   }
 
   @Get(':id/target-price')
@@ -345,7 +360,7 @@ export class ListingsController {
         Date.parse(current.listing.updatedAt)
     ) {
       throw new ConflictException(
-        `L'annonce a changé depuis ta lecture (modifiée le ${current.listing.updatedAt}) : relis-la`
+        `L'annonce a changé depuis ta lecture (modifiée le ${formatMoment(current.listing.updatedAt)}) : relis-la`
       )
     }
     await this.enrichment.verifyDpe(member, id, body.number, 'web')

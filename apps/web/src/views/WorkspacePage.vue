@@ -245,7 +245,7 @@
         :model-value="workspace.decideTogether"
         :disabled="!isOwner || decisionSettings.isPending.value"
         data-testid="decide-together-input"
-        hint="Sont concernés : garder ou écarter un brouillon, passer en À visiter, écarter une annonce. Une visite faite, une offre acceptée ou refusée, une annonce vendue s’appliquent tout de suite. Seuls les propriétaires changent ce réglage."
+        hint="Sont concernés : garder une annonce à valider, passer en À visiter, écarter une annonce. Une visite faite, une offre acceptée ou refusée, une annonce vendue s’appliquent tout de suite. Seuls les propriétaires changent ce réglage."
         @update:model-value="value => toggleDecideTogether(value === true)"
       >
         Décider à plusieurs : un changement d’étape attend l’accord de tous

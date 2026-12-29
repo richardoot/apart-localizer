@@ -14,18 +14,17 @@ import type {
 import { api } from '@/lib/api'
 import { listingKeys } from './useListings'
 
-/** Ce qu'on compare aux annonces suivies : une annonce ou un brouillon. */
+/** Ce qu'on compare aux autres annonces. */
 export interface SimilarTarget {
   listingId?: string | undefined
-  draftId?: string | undefined
 }
 
 /** Le délai après la dernière frappe avant de chercher. */
 export const SIMILAR_SEARCH_DELAY_MS = 250
 
 /**
- * Lot 27 : les annonces suivies qui ressemblent à une annonce ou à un
- * brouillon, classées par l'API ; le texte cherché attend la fin de la
+ * Lot 27 : les annonces suivies qui ressemblent à une annonce,
+ * classées par l'API ; le texte cherché attend la fin de la
  * frappe, et la liste précédente reste affichée pendant la relecture.
  */
 export function useSimilarListings(
@@ -50,10 +49,8 @@ export function useSimilarListings(
     queryKey: computed(() => ['listings', 'similar', params.value] as const),
     queryFn: () => api.merges.similar(params.value),
     enabled: computed(() => {
-      const { listingId, draftId, q } = params.value
-      return (
-        (unref(options.enabled) ?? true) && Boolean(listingId || draftId || q)
-      )
+      const { listingId, q } = params.value
+      return (unref(options.enabled) ?? true) && Boolean(listingId || q)
     }),
     placeholderData: keepPreviousData,
     staleTime: 30_000,
@@ -80,7 +77,7 @@ export function useMergePreview(
 /**
  * Lot 27 : fusionner deux fiches, annuler une fusion, ajouter ou retirer une
  * autre agence ; lot 30, dire que deux fiches sont deux biens différents. Chaque écriture remplace la fiche gardée dans le cache et
- * rafraîchit les listes, les compteurs des étapes et les brouillons (une
+ * rafraîchit les listes, les compteurs des étapes (une
  * fiche a pu disparaître des listes, ou y revenir).
  */
 export function useListingMerge() {

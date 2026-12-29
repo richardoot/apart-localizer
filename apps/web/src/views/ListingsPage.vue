@@ -5,11 +5,11 @@
     COMPARE_MAX,
     ListingStatusSchema,
     WORKFLOW_STAGE_INTROS,
+    WORKFLOW_STAGE_LABELS,
     WORKFLOW_STAGE_QUESTIONS,
   } from '@apart/contracts'
   import type {
     CriteriaMatchChanges,
-    EvaluatedListing,
     PointRadius,
     WorkflowStage,
   } from '@apart/contracts'
@@ -29,7 +29,7 @@
   import CompareBar from '@/components/listings/CompareBar.vue'
   import CostBasisBadge from '@/components/listings/CostBasisBadge.vue'
   import FilterChips from '@/components/listings/FilterChips.vue'
-  import DraftsTab from '@/components/drafts/DraftsTab.vue'
+  import FoundPanel from '@/components/found/FoundPanel.vue'
   import FiltersBar from '@/components/listings/FiltersBar.vue'
   import ListingCards from '@/components/listings/ListingCards.vue'
   import ListingCreatePanel from '@/components/listings/ListingCreatePanel.vue'
@@ -39,11 +39,9 @@
   import ExportMenu from '@/components/listings/ExportMenu.vue'
   import ViewSwitch from '@/components/listings/ViewSwitch.vue'
   import OutOfCriteria from '@/components/workflow/OutOfCriteria.vue'
-  import PropertyFacts from '@/components/workflow/PropertyFacts.vue'
   import StageBar from '@/components/workflow/StageBar.vue'
   import StageRows from '@/components/workflow/StageRows.vue'
   import WorkflowAgenda from '@/components/workflow/WorkflowAgenda.vue'
-  import { useDismissedDrafts, useDrafts } from '@/composables/useDrafts'
   import {
     useListingAreas,
     useListingList,
@@ -75,18 +73,11 @@
   import { useFeedbackStore } from '@/stores/feedback'
   import {
     confirmLabel,
-    dismissedDraftRow,
-    draftMapItem,
-    draftMatchesFilters,
-    isDraftSortApplied,
     legacyStageRedirect,
     listingRow,
     orderedRows,
     outLabel,
-    outReasonOfDraft,
     outReasonOfListing,
-    propertyFacts,
-    sortDrafts,
     stageCta,
     tabOfAction,
     STAGE_EMPTY_TEXT,
@@ -188,7 +179,6 @@
   )
   const agreement = computed(() => overview.value?.agreementRequired ?? false)
 
-  const draftsStage = computed(() => stage.value === 'a-valider')
   /**
    * Lot 26 (ADR 0036) : sous des filtres, une seule lecture pour toutes les
    * étapes (tous les statuts) : elle donne la liste de l'étape et les
@@ -205,11 +195,9 @@
         }
       : { ...store.apiFilters(), ...stageApiFilters(stage.value) }
   )
-  /** À valider sans filtre : pas d'appel de liste ; sinon, l'étape est connue. */
+  /** L'étape est connue : par l'URL, ou par les compteurs lus. */
   const listEnabled = computed(
-    () =>
-      (!draftsStage.value || filtersActive.value) &&
-      (store.stage !== null || overviewReady.value || overviewFailed.value)
+    () => store.stage !== null || overviewReady.value || overviewFailed.value
   )
   const listQuery = useListingList(listFilters, listEnabled)
   const { data, isPending, isFetching, isPlaceholderData, error } = listQuery
@@ -234,37 +222,10 @@
     items.value.filter(item => isFoldedOut(item.criteriaFit, item.decision))
   )
 
-  const draftQueries = useDrafts()
-  const draftsData = draftQueries.data
-  const filteredDrafts = computed(() =>
-    (draftsData.value ?? []).filter(d => draftMatchesFilters(d, store.filters))
-  )
-  const sortedDrafts = computed(() =>
-    sortDrafts(filteredDrafts.value, store.filters.sort, store.filters.order)
-  )
-  const draftsKeepOrder = computed(() => isDraftSortApplied(store.filters.sort))
-
-  // Un brouillon écarté n'a jamais été une annonce suivie : les archives le
-  // montrent à côté des annonces écartées, et « Repêcher » le remet À valider.
-  const { data: dismissedData } = useDismissedDrafts(
-    computed(() => stage.value === 'archives' || filtersActive.value)
-  )
-  const dismissedMatching = computed(() =>
-    (dismissedData.value ?? []).filter(d =>
-      draftMatchesFilters(d, store.filters)
-    )
-  )
-  const dismissedDrafts = computed(() =>
-    stage.value === 'archives' ? dismissedMatching.value : []
-  )
-
   const communes = computed(() => {
     const set = new Set<string>()
     for (const item of items.value) {
       if (item.listing.location.commune) set.add(item.listing.location.commune)
-    }
-    for (const d of draftsData.value ?? []) {
-      if (d.listing.location.commune) set.add(d.listing.location.commune)
     }
     for (const c of store.filters.commune ?? []) set.add(c)
     return [...set]
@@ -290,12 +251,6 @@
               decision: item.decision,
             }))
           : null,
-      drafts: draftsData.value
-        ? filteredDrafts.value.map(d => ({ fit: d.fit, decision: d.decision }))
-        : null,
-      dismissedDrafts: dismissedData.value
-        ? dismissedMatching.value.length
-        : null,
     })
   )
   const currentCount = computed(
@@ -321,8 +276,7 @@
       query: { ...withoutListingTab(route.query) },
     }
   }
-  const rowLink = (row: StageRowView): RouteLocationRaw | null =>
-    row.kind === 'listing' ? listingLink(row.id) : null
+  const rowLink = (row: StageRowView): RouteLocationRaw => listingLink(row.id)
   const selectionFull = computed(() => store.compare.length >= COMPARE_MAX)
 
   const context = computed(() => ({
@@ -332,31 +286,12 @@
   const listingRows = computed<StageRowView[]>(() =>
     mainItems.value.map(item => listingRow(stage.value, item, context.value))
   )
-  const dismissedRows = computed<StageRowView[]>(() =>
-    dismissedDrafts.value.map(d => dismissedDraftRow(d, context.value))
-  )
   /** L'ordre de l'étape, sauf si un tri a été demandé dans les filtres. */
-  const rows = computed(() => {
-    const all = [...listingRows.value, ...dismissedRows.value]
-    return store.filters.sort === 'score' ? orderedRows(stage.value, all) : all
-  })
-  /** Le brouillon écarté déplié dans les archives (il n'a pas de fiche). */
-  const expandedDismissed = ref<string | null>(null)
-  const expandedDismissedIds = computed(() =>
-    expandedDismissed.value ? [expandedDismissed.value] : []
+  const rows = computed(() =>
+    store.filters.sort === 'score'
+      ? orderedRows(stage.value, listingRows.value)
+      : listingRows.value
   )
-  const factsOpen = ref(true)
-  const dismissedOf = (id: string) =>
-    dismissedDrafts.value.find(d => d.id === id) ?? null
-  /** Le titre d'une ligne : la fiche, ou le détail d'un brouillon écarté. */
-  function openRow(row: StageRowView): void {
-    if (row.kind === 'draft') {
-      expandedDismissed.value =
-        expandedDismissed.value === row.id ? null : row.id
-      return
-    }
-    open(row.id)
-  }
   /** Archives : les vingt plus récentes, puis « Voir les autres ». */
   const ARCHIVE_PAGE = 20
   const showAllArchives = ref(false)
@@ -401,16 +336,6 @@
     ...layerData.value,
     criteria: criteriaLayer.value,
   }))
-  /** Carte de l'étape « À valider » : les brouillons repérés. */
-  const mapItems = computed<EvaluatedListing[]>(() =>
-    draftsStage.value
-      ? filteredDrafts.value.flatMap(d => {
-          const item = draftMapItem(d)
-          return item ? [item] : []
-        })
-      : mainItems.value
-  )
-
   const openedId = computed(() =>
     typeof route.params.id === 'string' ? route.params.id : null
   )
@@ -506,6 +431,20 @@
     })
   }
 
+  /** Lot 36 : les annonces cochées, comparées pour n'en faire qu'une fiche. */
+  function mergeSelected(): void {
+    const { comparer: _comparer, ...rest } = withoutListingTab(route.query)
+    void router.push({
+      name: 'duplicates',
+      query: { ...rest, fiches: store.compare.join(',') },
+    })
+  }
+  /** Lot 36 : les biens en double à confirmer, dits à l'étape À valider. */
+  const duplicateCount = computed(
+    () =>
+      overview.value?.agenda.find(item => item.key === 'duplicates')?.count ?? 0
+  )
+
   /** Lot 21 : changer d'étape referme les hors critères et les filtres ouverts restent. */
   function selectStage(next: WorkflowStage): void {
     store.setStage(next)
@@ -561,30 +500,12 @@
    * (même statut, même raison), par les mêmes routes.
    */
   async function rescue(row: StageRowView): Promise<void> {
-    if (row.kind === 'draft') {
-      const before = dismissedOf(row.id)
-      await pageAction.run(
-        () =>
-          draftQueries.decide.mutateAsync({
-            id: row.id,
-            decision: { status: 'pending' },
-          }),
-        {
-          success: `« ${row.title} » revient À valider.`,
-          undo: () =>
-            draftQueries.decide.mutateAsync({
-              id: row.id,
-              decision: before?.dismissReason
-                ? { status: 'dismissed', reason: before.dismissReason }
-                : { status: 'dismissed' },
-            }),
-        }
-      )
-      return
-    }
-    const before = items.value.find(i => i.listing.id === row.id)?.listing
+    const item = items.value.find(i => i.listing.id === row.id)
+    const before = item?.listing
+    // Lot 34 : jamais gardée, elle est de nouveau à valider.
+    const status = item?.neverKept ? 'to_validate' : 'to_study'
     const options: ActionOptions<unknown> = {
-      success: `« ${row.title} » revient À étudier.`,
+      success: `« ${row.title} » revient ${WORKFLOW_STAGE_LABELS[stageOfStatus(status)]}.`,
     }
     if (before) {
       options.undo = async () => {
@@ -593,7 +514,7 @@
           change: {
             status: before.status,
             reason: before.discardReason,
-            expectedStatus: 'to_study',
+            expectedStatus: status,
           },
         })
         // À plusieurs, écarter de nouveau est une proposition.
@@ -609,13 +530,11 @@
       () =>
         mutations.setStatus.mutateAsync({
           id: row.id,
-          change: { status: 'to_study', reason: null },
+          change: { status, reason: null },
         }),
       options
     )
   }
-
-  const draftsExpandedId = ref<string | null>(null)
 
   /** Le bouton principal d'une étape. */
   const ctaLabel = computed(() => {
@@ -649,22 +568,8 @@
       ).length
   )
 
-  const outDraftRows = computed(() =>
-    filteredDrafts.value
-      .filter(d => isFoldedOut(d.fit, d.decision))
-      .map(d => ({
-        id: d.id,
-        title: d.listing.title,
-        why: outReasonOfDraft(d),
-      }))
-  )
-
   const stageEmpty = computed(
-    () =>
-      !draftsStage.value &&
-      !isPending.value &&
-      !error.value &&
-      rows.value.length === 0
+    () => !isPending.value && !error.value && rows.value.length === 0
   )
   /** Lot 22 : les filtres actifs sont nommés quand l'étape paraît vide. */
   const filtered = computed(() => store.activeCount > 0)
@@ -688,9 +593,7 @@
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <ExportMenu
-            :filters="draftsStage ? store.apiFilters() : listFilters"
-          />
+          <ExportMenu :filters="listFilters" />
           <UiButton
             :to="{ name: 'listing-new', query: withoutListingTab(route.query) }"
             variant="primary"
@@ -753,11 +656,15 @@
             >
           </UiButton>
           <!-- Lot 23 : au téléphone, le choix de la vue est rangé dans « Filtres ». Lot 26 : le tableau y entre (ordinateur). -->
-          <ViewSwitch
-            v-model="store.view"
-            :with-table="!draftsStage"
-            class="hidden! sm:inline-flex!"
-          />
+          <ViewSwitch v-model="store.view" class="hidden! sm:inline-flex!" />
+          <UiButton
+            v-if="stage === 'a-valider' && duplicateCount > 0"
+            :to="{ name: 'duplicates' }"
+            icon="copy"
+            class="flex-1 sm:flex-none"
+            data-testid="stage-duplicates"
+            >Doublons à confirmer ({{ duplicateCount }})</UiButton
+          >
           <UiButton
             v-if="toConfirm > 0"
             :to="{ name: 'triage', query: { mode: 'confirmer' } }"
@@ -785,15 +692,9 @@
             :with-table="false"
             data-testid="view-switch-phone"
           />
-          <ExportMenu
-            :filters="draftsStage ? store.apiFilters() : listFilters"
-          />
+          <ExportMenu :filters="listFilters" />
         </div>
-        <FiltersBar
-          :communes="communes"
-          :criteria="criteria"
-          :drafts-only="draftsStage"
-        />
+        <FiltersBar :communes="communes" :criteria="criteria" />
         <p
           v-if="activeCriteria.length"
           class="text-sm text-muted"
@@ -825,51 +726,14 @@
         @clear="store.reset()"
       />
 
-      <template v-if="draftsStage && store.view !== 'map'">
-        <DraftsTab
-          :view="store.view === 'cards' ? 'cards' : 'list'"
-          :drafts="sortedDrafts"
-          :keep-order="draftsKeepOrder"
-          :agreement="agreement"
-          :expanded="draftsExpandedId"
-          :filtered="filtered"
-          @update:expanded="draftsExpandedId = $event"
-          @clear-filters="store.reset()"
-        />
-        <OutOfCriteria
-          :label="outLabel('draft', outDraftRows.length)"
-          :rows="outDraftRows"
-          :default-open="outOpenByDefault"
-          @open="id => (draftsExpandedId = id)"
-        />
-      </template>
-      <template v-else-if="draftsStage">
-        <ListingsMap
-          v-if="!pageFiche"
-          :toggles="mapDisplay.toggles"
-          :color-by="mapDisplay.colorBy"
-          :camera="mapDisplay.camera"
-          :layer-status="layerStatus"
-          :items="mapItems"
-          :near="store.filters.near"
-          :layers="mapLayers"
-          :areas="null"
-          @update:toggles="mapDisplay.setToggles"
-          @update:color-by="mapDisplay.setColorBy"
-          @update:camera="mapDisplay.setCamera"
-          @retry-layer="retryLayer"
-          @open="
-            id => {
-              draftsExpandedId = id
-              store.view = 'list'
-            }
-          "
-          @update:near="onNear"
-          @bounds="value => (bbox = value)"
-        />
-      </template>
+      <!-- Lot 34 : la dernière exploration et les liens rattachés d'office, au-dessus des annonces à valider. -->
+      <FoundPanel
+        v-if="stage === 'a-valider'"
+        :items="items"
+        :agreement="agreement"
+      />
+
       <QueryState
-        v-else
         :query="listQuery"
         :pending="switching"
         :skeleton="store.view === 'cards' ? 'cards' : 'rows'"
@@ -907,36 +771,13 @@
           v-if="store.view === 'list'"
           :rows="visibleRows"
           :covers="covers.byId.value"
-          :expanded="expandedDismissedIds"
           :link-of="rowLink"
           :selected="store.compare"
           :selection-full="selectionFull"
-          @open="openRow"
+          @open="row => open(row.id)"
           @action="onRowAction"
           @select="(id, checked) => store.toggleCompare(id, checked)"
-        >
-          <template #expanded="{ row }">
-            <div class="flex flex-col gap-2.5">
-              <UiButton
-                v-if="dismissedOf(row.id)?.url"
-                :href="dismissedOf(row.id)?.url ?? undefined"
-                variant="link"
-                icon-right="external"
-                class="w-fit font-semibold"
-                target="_blank"
-                rel="noopener noreferrer"
-                >Voir l’annonce en ligne
-                <span class="sr-only">(nouvel onglet)</span></UiButton
-              >
-              <PropertyFacts
-                v-if="dismissedOf(row.id)"
-                v-model:open="factsOpen"
-                :facts="propertyFacts(dismissedOf(row.id)!.listing)"
-                :description="dismissedOf(row.id)!.listing.description"
-              />
-            </div>
-          </template>
-        </StageRows>
+        />
         <ListingsTable
           v-else-if="store.view === 'table'"
           :items="items"
@@ -966,7 +807,7 @@
             :color-by="mapDisplay.colorBy"
             :camera="mapDisplay.camera"
             :layer-status="layerStatus"
-            :items="mapItems"
+            :items="mainItems"
             :near="store.filters.near"
             :layers="mapLayers"
             :areas="listingAreas.data.value ?? null"
@@ -979,31 +820,6 @@
             @bounds="value => (bbox = value)"
           />
         </template>
-        <section
-          v-if="
-            (store.view === 'table' || store.view === 'cards') &&
-            dismissedRows.length
-          "
-          class="grid gap-2"
-          data-testid="dismissed-drafts"
-        >
-          <h3 class="text-base font-semibold">Écartées à l’étape À valider</h3>
-          <StageRows
-            :rows="dismissedRows"
-            :expanded="expandedDismissedIds"
-            @open="openRow"
-            @action="onRowAction"
-          >
-            <template #expanded="{ row }">
-              <PropertyFacts
-                v-if="dismissedOf(row.id)"
-                v-model:open="factsOpen"
-                :facts="propertyFacts(dismissedOf(row.id)!.listing)"
-                :description="dismissedOf(row.id)!.listing.description"
-              />
-            </template>
-          </StageRows>
-        </section>
         <UiButton
           v-if="store.view === 'list' && hiddenArchives > 0"
           variant="link"
@@ -1019,7 +835,7 @@
         </UiButton>
         <OutOfCriteria
           v-if="store.view !== 'table'"
-          :label="outLabel('listing', outRows.length)"
+          :label="outLabel(outRows.length)"
           :rows="outRows"
           :default-open="outOpenByDefault"
           @open="open"
@@ -1028,14 +844,14 @@
 
       <!-- Lot 26 : « Comparer (n) » reste à portée, au-dessus de la barre du bas au téléphone. -->
       <CompareBar
-        v-if="!draftsStage"
         :count="store.compare.length"
         @compare="compare"
+        @merge="mergeSelected"
         @clear="store.clearCompare()"
       />
 
       <p
-        v-if="store.view === 'table' && !draftsStage"
+        v-if="store.view === 'table'"
         class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted"
       >
         <!-- Lot 25 : la légende nomme le jugement qu'elle explique. -->

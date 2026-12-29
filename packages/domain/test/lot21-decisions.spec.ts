@@ -126,42 +126,45 @@ describe('qui doit décider', () => {
     expect(choiceOfStatusChange('discarded', 'to_study')).toBeNull()
     // Rien ne change : rien à décider.
     expect(choiceOfStatusChange('to_visit', 'to_visit')).toBeNull()
+    // Lot 34 : garder une annonce à valider se décide aussi à plusieurs.
+    expect(choiceOfStatusChange('to_validate', 'to_study')).toBe('keep')
+    expect(choiceOfStatusChange('to_validate', 'discarded')).toBe('discard')
+    expect(choiceOfStatusChange('discarded', 'to_validate')).toBeNull()
   })
 
   it('le statut d’un choix appliqué', () => {
     expect(statusOfChoice('to_visit', 'to_study')).toBe('to_visit')
     expect(statusOfChoice('discard', 'visited')).toBe('discarded')
     expect(statusOfChoice('keep', 'visited')).toBe('visited')
+    expect(statusOfChoice('keep', 'to_validate')).toBe('to_study')
   })
 
   it('l’autre choix d’un « non », comme dans la maquette', () => {
-    expect(counterChoice('draft', 'keep', null)).toBe('discard')
-    expect(counterChoice('draft', 'discard', null)).toBe('keep')
-    expect(counterChoice('listing', 'to_visit', 'to_study')).toBe('discard')
+    expect(counterChoice('keep', null)).toBe('discard')
+    expect(counterChoice('discard', null)).toBe('keep')
+    expect(counterChoice('to_visit', 'to_study')).toBe('discard')
     // À étudier, garder c'est aller voir.
-    expect(counterChoice('listing', 'discard', 'to_study')).toBe('to_visit')
+    expect(counterChoice('discard', 'to_study')).toBe('to_visit')
     // Ailleurs, l'annonce reste où elle est.
-    expect(counterChoice('listing', 'discard', 'visited')).toBe('keep')
-    expect(counterChoice('listing', 'to_visit', 'discarded')).toBe('keep')
-    expect(counterChoice('listing', 'to_visit', 'sold_or_withdrawn')).toBe(
-      'keep'
-    )
-    expect(counterChoice('listing', 'to_visit', null)).toBe('discard')
+    expect(counterChoice('discard', 'visited')).toBe('keep')
+    expect(counterChoice('to_visit', 'discarded')).toBe('keep')
+    expect(counterChoice('to_visit', 'sold_or_withdrawn')).toBe('keep')
+    expect(counterChoice('to_visit', null)).toBe('discard')
   })
 
   it('les libellés des choix', () => {
-    expect(choiceLabel('draft', 'keep')).toBe('À étudier')
-    expect(choiceLabel('listing', 'keep')).toBe('La garder')
-    expect(choiceLabel('listing', 'to_visit')).toBe('À visiter')
-    expect(choiceLabel('draft', 'discard')).toBe('Écarter')
+    expect(choiceLabel('keep', 'to_validate')).toBe('À étudier')
+    expect(choiceLabel('keep', 'visited')).toBe('La garder')
+    expect(choiceLabel('to_visit', 'to_study')).toBe('À visiter')
+    expect(choiceLabel('discard', null)).toBe('Écarter')
     expect(refuseLabel('discard')).toBe('Non, je la garde')
     expect(refuseLabel('to_visit')).toBe('Non, à écarter')
-    expect(agreeLabel('listing', 'discard')).toBe('D’accord : écarter')
-    expect(agreeLabel('listing', 'to_visit')).toBe('D’accord : À visiter')
-    expect(choiceSentence('listing', 'discard')).toBe('l’écarter')
-    expect(choiceSentence('listing', 'to_visit')).toBe('la passer À visiter')
-    expect(choiceSentence('draft', 'keep')).toBe('la garder : À étudier')
-    expect(choiceSentence('listing', 'keep')).toBe('la garder')
+    expect(agreeLabel('discard', 'to_study')).toBe('D’accord : écarter')
+    expect(agreeLabel('to_visit', 'to_study')).toBe('D’accord : À visiter')
+    expect(choiceSentence('discard', 'to_study')).toBe('l’écarter')
+    expect(choiceSentence('to_visit', 'to_study')).toBe('la passer À visiter')
+    expect(choiceSentence('keep', 'to_validate')).toBe('la garder : À étudier')
+    expect(choiceSentence('keep', 'visited')).toBe('la garder')
   })
 })
 
@@ -241,39 +244,19 @@ describe('ce qu’une réponse fait d’une proposition', () => {
 })
 
 describe('caducité', () => {
-  it('l’annonce n’est plus dans son statut de départ, ou le brouillon n’attend plus', () => {
-    expect(
-      isDecisionStale('to_study', { kind: 'listing', status: 'to_study' })
-    ).toBe(false)
-    expect(
-      isDecisionStale('to_study', {
-        kind: 'listing',
-        status: 'sold_or_withdrawn',
-      })
-    ).toBe(true)
-    expect(isDecisionStale(null, { kind: 'listing', status: 'to_visit' })).toBe(
-      false
-    )
-    expect(isDecisionStale(null, { kind: 'draft', status: 'pending' })).toBe(
-      false
-    )
-    expect(isDecisionStale(null, { kind: 'draft', status: 'merged' })).toBe(
-      true
-    )
+  it('l’annonce n’est plus dans son statut de départ', () => {
+    expect(isDecisionStale('to_study', 'to_study')).toBe(false)
+    expect(isDecisionStale('to_study', 'sold_or_withdrawn')).toBe(true)
+    expect(isDecisionStale('to_validate', 'to_validate')).toBe(false)
+    expect(isDecisionStale('to_validate', 'to_study')).toBe(true)
+    expect(isDecisionStale(null, 'to_visit')).toBe(false)
   })
 
   it('l’interface le dit', () => {
-    expect(
-      staleMessage('to_study', { kind: 'listing', status: 'sold_or_withdrawn' })
-    ).toBe(
+    expect(staleMessage('to_study', 'sold_or_withdrawn')).toBe(
       'Cette proposition est caduque : l’annonce n’est plus « À étudier » (« Vendu ou retiré » maintenant). Rien n’a été appliqué.'
     )
-    expect(
-      staleMessage(null, { kind: 'listing', status: 'visited' })
-    ).toContain('son statut')
-    expect(staleMessage(null, { kind: 'draft', status: 'merged' })).toContain(
-      'le brouillon a déjà été traité'
-    )
+    expect(staleMessage(null, 'visited')).toContain('son statut')
   })
 })
 
@@ -503,16 +486,13 @@ describe('la lecture d’une proposition', () => {
     expect(
       decisionBannerText(
         view({
-          target: 'draft',
-          listingId: null,
-          draftId: '33333333-3333-4333-8333-333333333333',
-          fromStatus: null,
+          fromStatus: 'to_validate',
           choice: 'keep',
         })
       )
     ).toEqual({
       head: 'Tu proposes de la garder : À étudier.',
-      body: 'En attente de Chloé. Le brouillon reste À valider d’ici là.',
+      body: 'En attente de Chloé. L’annonce reste À valider d’ici là.',
     })
   })
 })
@@ -525,32 +505,33 @@ describe('les phrases', () => {
       'C’est noté. En attente de Léa.'
     )
     expect(TO_SETTLE_MESSAGE).toContain('À trancher ensemble')
-    expect(appliedMessage('listing', 'discard', 'discarded')).toContain(
+    expect(appliedMessage('discard', 'to_study', 'discarded')).toContain(
       'écartée'
     )
-    expect(appliedMessage('draft', 'keep', null)).toContain('À étudier')
-    expect(appliedMessage('listing', 'keep', 'visited')).toContain(
+    expect(appliedMessage('keep', 'to_validate', 'to_study')).toContain(
+      'À étudier'
+    )
+    expect(appliedMessage('keep', 'visited', 'visited')).toContain(
       'reste où elle est'
     )
-    expect(appliedMessage('listing', 'to_visit', 'to_visit')).toContain(
+    expect(appliedMessage('to_visit', 'to_study', 'to_visit')).toContain(
       'À visiter'
     )
-    expect(appliedMessage('listing', 'to_visit', null)).toBe('C’est appliqué.')
+    expect(appliedMessage('to_visit', 'to_study', null)).toBe('C’est appliqué.')
   })
 
   it('le connecteur propose au nom du membre, sans jamais confirmer pour l’autre', () => {
     expect(
       mcpProposedMessage({
-        target: 'listing',
         fromStatus: 'to_study',
         names: 'Chloé',
       })
     ).toBe(
       'C’est proposé en ton nom. L’annonce reste À étudier tant que Chloé n’a pas confirmé.'
     )
-    expect(
-      mcpProposedMessage({ target: 'draft', fromStatus: null, names: '' })
-    ).toContain('Le brouillon reste À valider')
+    expect(mcpProposedMessage({ fromStatus: null, names: '' })).toContain(
+      'L’annonce reste À valider'
+    )
     expect(
       mcpBlockedMessage({
         authorName: 'Chloé',

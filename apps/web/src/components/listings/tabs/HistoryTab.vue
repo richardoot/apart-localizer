@@ -1,5 +1,5 @@
 <script setup lang="ts">
-  import { computed, ref } from 'vue'
+  import { computed, ref, watch } from 'vue'
   import type {
     EvaluatedListing,
     ListingStatus,
@@ -10,6 +10,7 @@
   import UiCard from '@/components/ui/UiCard.vue'
   import UiChip from '@/components/ui/UiChip.vue'
   import { useCriteriaFitHistory } from '@/composables/useListings'
+  import { pendingHeldCheck } from '@apart/domain'
   import { useListingChecks } from '@/composables/useListingChecks'
   import {
     TIMELINE_FILTERS,
@@ -49,6 +50,7 @@
       journal: journal.entries.value,
       checks: checks.data.value ?? [],
       priceEvents: props.item.priceEvents,
+      sourcePriceEvents: props.item.sourcePriceEvents,
       fitHistory: fit.data.value?.items ?? [],
       memberNames: names.value,
     })
@@ -57,6 +59,14 @@
   const shown = computed(() => filterTimeline(entries.value, filter.value))
   const counts = computed(() => timelineCounts(entries.value))
   const checking = ref(false)
+  // Lot 35 : une lecture à confirmer ouvre le bloc qui la tranche.
+  watch(
+    () => checks.data.value,
+    list => {
+      if (list && pendingHeldCheck(list)) checking.value = true
+    },
+    { immediate: true }
+  )
   const footer = computed(() =>
     historyFooter(props.item.listing, props.item.links)
   )

@@ -73,8 +73,11 @@ export function verdict(input: VerdictInput, a: Assumptions): VerdictResult {
   }
 }
 
-/** Score de tri : 2000 cible, 1000 à creuser, 0 hors cible, plus brut × 1000. */
+/**
+ * Score de tri : 2000 cible, 1000 à creuser, 0 hors cible, plus brut × 1000 ;
+ * sans rendement connu (prix pas encore lu), le palier seul.
+ */
 export function score(decision: Verdict, grossYield: number): number {
   const base = decision === 'target' ? 2000 : decision === 'to_dig' ? 1000 : 0
-  return base + grossYield * 1000
+  return base + (Number.isFinite(grossYield) ? grossYield * 1000 : 0)
 }

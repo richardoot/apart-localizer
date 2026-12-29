@@ -283,7 +283,7 @@ describe('annonce', () => {
   })
 
   it('statuts : libellés complets et statuts actifs', () => {
-    expect(Object.keys(LISTING_STATUS_LABELS)).toHaveLength(8)
+    expect(Object.keys(LISTING_STATUS_LABELS)).toHaveLength(9)
     expect(ACTIVE_LISTING_STATUSES).not.toContain('discarded')
     expect(DEFAULT_TASKS).toHaveLength(9)
   })

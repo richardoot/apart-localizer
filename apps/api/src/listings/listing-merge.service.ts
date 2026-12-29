@@ -5,31 +5,56 @@ import {
   NotFoundException,
 } from '@nestjs/common'
 import { z } from 'zod'
-import { EMPTY_MERGE_COUNTS } from '@apart/contracts'
+import {
+  EMPTY_MERGE_COUNTS,
+  MERGE_LOCATION_CHOICE,
+  MERGE_PRICE_CHOICE,
+} from '@apart/contracts'
 import type {
   ActivityChannel,
+  DuplicateDistinctPair,
+  DuplicatesDistinctResult,
   EvaluatedListing,
+  Listing as ListingDto,
   ListingMergeCounts,
+  ListingMergeGroupInput,
+  ListingMergeGroupResult,
   ListingMergeInput,
   ListingMergePreview,
   ListingMergeResult,
   ListingMergeSide,
+  ListingMergesUndoResult,
+  Provenance,
 } from '@apart/contracts'
 import {
   MERGE_FILL_FIELDS,
+  MERGE_LOCATION_TEXTS,
   fichePriceDecision,
+  isEmptySeller,
+  effectiveOpinionCriteria,
+  mergeContactPlan,
   mergeFieldPlan,
+  mergeFilledFields,
+  mergeLocationPlan,
   mergeTargetRentFill,
   mergeLeftBehindLines,
   mergeMoveLines,
+  mergePriceDecision,
+  mergePriceText,
   mergeRefusal,
   mergeSellersPlan,
   mergeSummaryText,
+  mergeUndoOrderRefusal,
   mergeUndoRefusal,
+  distinctPairsText,
   duplicatePairOf,
   mergedDiscardReason,
+  mergedGroupText,
   mergedFieldSources,
   mergedNotes,
+  mergedOpinionText,
+  mergedRenovation,
+  mergedRentalPlan,
   mergedSellerLines,
   priceTrigger,
   suggestKeep,
@@ -39,16 +64,20 @@ import {
 } from '@apart/domain'
 import type {
   FichePriceDecision,
+  MergeContact,
   MergeFieldValues,
   MergeListingFacts,
+  MergedDetails,
 } from '@apart/domain'
 import { ActivityService } from '../activity/activity.service'
 import { closeOpenDecisionsAsStale } from '../decisions/decision-context'
+import { GeoService, ListingPlaceSchema } from '../geo/geo.service'
 import { Prisma } from '../generated/prisma'
 import type { Member } from '../generated/prisma'
 import { PrismaService } from '../prisma/prisma.service'
 import { ListingEnrichmentService, TARGET_RENT_KEY } from './enrichment.service'
 import {
+  createListingSeller,
   priceEventData,
   sellerData,
   syncPrimaryLink,
@@ -57,11 +86,28 @@ import {
 import type { Tx } from './link-writes'
 import { linkStatesOf } from './listing-checks.service'
 import { toMergeRecord } from './listing.mapper'
-import { createListingSeller, sellersOf } from './listing-sellers.service'
+import { sellersOf } from './listing-sellers.service'
 import { ListingsService } from './listings.service'
+import type { ListingReadContext } from './listings.service'
+import { mergedListingConflict } from './merged-guard'
 import { purgeExpiredMerges } from './merge-purge'
 
 const ids = z.array(z.string()).default([])
+const texts = z.record(z.string(), z.string().nullable()).default({})
+/** Des colonnes de la gardée, avant et après la fusion. */
+const changesSchema = z
+  .record(z.string(), z.object({ before: z.unknown(), after: z.unknown() }))
+  .default({})
+
+/** Une question « même bien ? » telle qu'elle était, pour la remettre. */
+const MovedPairSchema = z.object({
+  verdict: z.enum(['pending', 'distinct']),
+  askedById: z.string().nullable(),
+  askedChannel: z.enum(['web', 'mcp', 'import', 'system']),
+  decidedById: z.string().nullable(),
+  decidedAt: z.string().nullable(),
+  createdAt: z.string(),
+})
 
 /**
  * Ce qu'une fusion a fait passer de la fiche absorbée à la fiche gardée,
@@ -96,6 +142,60 @@ const MergeMovedSchema = z.object({
   /** Les champs vides de la fiche gardée, avec la valeur reçue. */
   fields: z.record(z.string(), z.unknown()).default({}),
   notesAppended: z.string().nullable().default(null),
+  // Lot 36 (ADR 0054) : ce qui se perdait jusque-là.
+  /** Les changements de prix ; `stamped` = ceux qui étaient les siens propres. */
+  priceEventIds: ids,
+  stampedPriceEventIds: ids,
+  scenarioIds: ids,
+  comparableIds: ids,
+  /** Champs de la gardée remplacés (photos réunies, valeur choisie). */
+  replaced: changesSchema,
+  /** La provenance qu'avaient ces champs, et ceux du lieu repris. */
+  sourcesBefore: z.record(z.string(), z.unknown()).default({}),
+  location: z
+    .object({
+      take: z.boolean(),
+      before: texts,
+      after: texts,
+      placement: z.unknown().default(null),
+      /** Le repère reçu (`placeMark`). */
+      mark: z.string().nullable().default(null),
+      /** Le repère de la gardée, si celui de l'absorbée l'a remplacé. */
+      place: ListingPlaceSchema.nullable().default(null),
+    })
+    .nullable()
+    .default(null),
+  /**
+   * Le prix de la gardée avant et après la fusion (le même s'il n'a pas
+   * changé), sa provenance d'avant et le changement écrit à l'historique.
+   */
+  price: z
+    .object({
+      before: z.number(),
+      after: z.number(),
+      source: z.unknown().default(null),
+      eventId: z.string().nullable().default(null),
+    })
+    .nullable()
+    .default(null),
+  /** Les champs du contact complétés : leurs noms, jamais leur valeur. */
+  contactFields: ids,
+  /** Les avis recopiés dans celui que leur auteur a sur la gardée. */
+  opinionNotes: z
+    .array(z.object({ id: z.string(), appended: z.string() }))
+    .default([]),
+  /** Travaux et phase 2 des deux fiches : colonnes complétées, notes recopiées. */
+  renovationChanges: changesSchema,
+  renovationNotes: z.string().nullable().default(null),
+  renovationItemIds: ids,
+  rentalPlanChanges: changesSchema,
+  rentalPlanNotes: z.string().nullable().default(null),
+  /** La question entre les deux fiches, et celles reprises avec d'autres. */
+  ownPair: MovedPairSchema.nullable().default(null),
+  pairsCreated: z
+    .array(z.object({ id: z.string(), verdict: z.string() }))
+    .default([]),
+  pairsDecided: ids,
   absorbedBefore: z
     .object({
       status: z.string(),
@@ -104,8 +204,53 @@ const MergeMovedSchema = z.object({
     })
     .nullable()
     .default(null),
+  /** Lot 34 : la trace de découverte de l'absorbée, avant d'être reconnue. */
+  absorbedTrace: z
+    .object({
+      status: z.enum(['pending', 'accepted', 'dismissed', 'merged']),
+      decidedAt: z.string().nullable(),
+      decidedById: z.string().nullable(),
+    })
+    .nullable()
+    .default(null),
 })
 type MergeMoved = z.infer<typeof MergeMovedSchema>
+type PairMoves = Pick<MergeMoved, 'ownPair' | 'pairsCreated' | 'pairsDecided'>
+
+/** Les provenances qui vont avec l'adresse et le repère. */
+const LOCATION_SOURCE_KEYS = [
+  'location',
+  'addressRaw',
+  'commune',
+  'district',
+] as const
+
+/** Une fusion de dix fiches tient largement dans ces délais. */
+const MERGE_TRANSACTION = { maxWait: 10_000, timeout: 30_000 } as const
+
+/** Ce qu'une fusion, ou son annulation, vient d'écrire. */
+interface MergeStep {
+  mergeId: string
+  keptId: string
+  keptTitle: string
+  absorbedId: string
+  absorbedTitle: string
+  price: FichePriceDecision
+  priceText: string | null
+  /** Les champs de la fiche gardée qui ont changé (recalculs). */
+  changed: string[]
+  locationChanged: boolean
+  summary: string
+}
+
+/** Les choix du membre pour une fiche absorbée. */
+interface MergeChoice {
+  fields: ReadonlySet<string>
+  /** Vrai : prendre son lieu ; faux : garder l'autre ; absent : la règle. */
+  location?: boolean
+  /** Vrai : prendre son prix ; faux : garder l'autre ; absent : la règle. */
+  price?: boolean
+}
 
 const MERGE_INCLUDE = {
   kept: { select: { title: true } },
@@ -122,9 +267,51 @@ interface MergePlan {
   rentFill: ReturnType<typeof mergeTargetRentFill>
   sellersPlan: ReturnType<typeof mergeSellersPlan>
   notes: ReturnType<typeof mergedNotes>
-  moved: Omit<MergeMoved, 'sellerIds' | 'absorbedBefore'>
+  location: ReturnType<typeof mergeLocationPlan>
+  moved: Omit<
+    MergeMoved,
+    | 'sellerIds'
+    | 'absorbedBefore'
+    | 'absorbedTrace'
+    | 'location'
+    | 'price'
+    | 'renovationItemIds'
+    | keyof PairMoves
+  >
   counts: ListingMergeCounts
-  left: { opinionsKept: number; tasksKept: number }
+  /** L'agence dont vient le contact repris entier, si ce n'est pas la gardée. */
+  contactAgency: string | null
+  opinionTexts: { id: string; text: string }[]
+  renovation: ReturnType<typeof mergedRenovation>
+  rentalPlan: ReturnType<typeof mergedRentalPlan>
+  left: {
+    opinionsCopied: number
+    opinionsDropped: number
+    contactLeft: boolean
+    tasksKept: number
+  }
+}
+
+/** Le prix après la fusion, et la phrase qui le dit. */
+function priceOf(
+  { keep, absorb }: Pick<MergePlan, 'keep' | 'absorb'>,
+  take?: boolean
+): { decision: FichePriceDecision; text: string | null } {
+  const side = (item: EvaluatedListing) => ({
+    id: item.listing.id,
+    price: item.listing.price,
+    priceSource: item.listing.fieldSources.price?.source ?? null,
+    links: linkStatesOf(item),
+  })
+  const decision = mergePriceDecision(side(keep), side(absorb), take)
+  return {
+    decision,
+    text: mergePriceText(
+      keep.listing.price,
+      decision.kind === 'apply' ? decision.to : keep.listing.price,
+      [absorb.listing.price]
+    ),
+  }
 }
 
 /**
@@ -146,7 +333,8 @@ export class ListingMergeService {
     private readonly prisma: PrismaService,
     private readonly activity: ActivityService,
     private readonly listings: ListingsService,
-    private readonly enrichment: ListingEnrichmentService
+    private readonly enrichment: ListingEnrichmentService,
+    private readonly geo: GeoService
   ) {}
 
   /** L'aperçu : ce que la fusion ferait, sans rien écrire. */
@@ -155,8 +343,15 @@ export class ListingMergeService {
     keepId: string,
     absorbId: string
   ): Promise<ListingMergePreview> {
-    const plan = await this.plan(member, keepId, absorbId)
+    const plan = await this.plan(
+      this.prisma,
+      member,
+      await this.listings.readContext(member),
+      keepId,
+      absorbId
+    )
     const suggestion = suggestKeep(plan.facts.keep, plan.facts.absorb)
+    const price = priceOf(plan)
     const { principal, others } = sellersOf(plan.keep)
     return {
       keep: sideOf(plan.keep, plan.facts.keep),
@@ -167,19 +362,29 @@ export class ListingMergeService {
       fills: plan.rentFill
         ? [...plan.fieldPlan.fills, plan.rentFill.line]
         : plan.fieldPlan.fills,
-      differences: plan.fieldPlan.differences,
+      differences: [
+        ...plan.fieldPlan.differences,
+        ...(plan.rentalPlan?.differences ?? []),
+      ],
       sellers: mergedSellerLines({
         keep: principal,
         keepOthers: others,
         plan: plan.sellersPlan,
       }),
+      location: plan.location.text,
+      price:
+        price.text === null
+          ? null
+          : {
+              kept: plan.keep.listing.price,
+              other: plan.absorb.listing.price,
+              takeOther: price.decision.kind === 'apply',
+              text: price.text,
+            },
       leftBehind: mergeLeftBehindLines({
         ...plan.left,
         sellersDropped: plan.sellersPlan.dropped,
-        hasAddress: Boolean(
-          plan.absorb.listing.location.addressRaw ||
-          plan.absorb.listing.location.point
-        ),
+        photosDropped: plan.fieldPlan.photos.dropped,
       }),
       refusal: plan.refusal,
     }
@@ -194,184 +399,385 @@ export class ListingMergeService {
   ): Promise<ListingMergeResult> {
     // Lot 30 : les fiches absorbées depuis plus de sept jours partent d'abord.
     await purgeExpiredMerges(this.prisma, member.workspaceId)
-    const plan = await this.plan(member, keepId, input.absorbedId)
+    const context = await this.listings.readContext(member)
+    const step = await this.prisma.$transaction(async tx => {
+      await this.lock(tx, member, [keepId, input.absorbedId])
+      return this.mergeOne(tx, member, context, keepId, input.absorbedId, {
+        channel,
+        now: new Date(),
+        choice: {
+          fields: new Set(),
+          ...(input.takePrice === undefined ? {} : { price: input.takePrice }),
+        },
+        expectedKeep: input.expectedUpdatedAt,
+        expectedAbsorbed: input.expectedAbsorbedUpdatedAt,
+      })
+    }, MERGE_TRANSACTION)
+    const listing = await this.afterMerge(member, [step], channel)
+    const [merge] = await this.records([step.mergeId])
+    return {
+      merge: merge as ListingMergeResult['merge'],
+      listing,
+      summary: step.summary,
+      priceText: step.priceText,
+    }
+  }
+
+  /**
+   * Lot 36 (ADR 0054) : toutes les fiches d'un groupe absorbées par `keepId`,
+   * l'une après l'autre dans une seule transaction : tout passe ou rien.
+   * Idempotent : une fiche déjà fusionnée dans la gardée est laissée telle
+   * quelle, sa fusion est rendue avec les autres.
+   */
+  async mergeGroup(
+    member: Member,
+    keepId: string,
+    input: ListingMergeGroupInput,
+    channel: ActivityChannel = 'web'
+  ): Promise<ListingMergeGroupResult> {
+    const absorbedIds = [...new Set(input.absorbedIds)]
+    const inside = new Set([keepId, ...absorbedIds])
+    if (absorbedIds.includes(keepId)) {
+      throw new BadRequestException(
+        'Une fiche ne se fusionne pas avec elle-même.'
+      )
+    }
+    if (Object.values(input.choices).some(id => !inside.has(id))) {
+      throw new BadRequestException(
+        'Une valeur choisie vient d’une fiche qui n’est pas dans le groupe.'
+      )
+    }
+    await purgeExpiredMerges(this.prisma, member.workspaceId)
+    const context = await this.listings.readContext(member)
+    const started = Date.now()
+    const { steps, already } = await this.prisma.$transaction(async tx => {
+      const rows = await this.lock(tx, member, [...inside])
+      const done = new Set(
+        rows.filter(row => row.mergedIntoId === keepId).map(row => row.id)
+      )
+      const written: MergeStep[] = []
+      for (const absorbedId of absorbedIds.filter(id => !done.has(id))) {
+        const chosen = Object.entries(input.choices)
+        const location = input.choices[MERGE_LOCATION_CHOICE]
+        const priced = input.choices[MERGE_PRICE_CHOICE]
+        written.push(
+          await this.mergeOne(tx, member, context, keepId, absorbedId, {
+            channel,
+            // Une milliseconde d'écart : l'annulation défait dans l'ordre inverse.
+            now: new Date(started + written.length),
+            choice: {
+              fields: new Set(
+                chosen.filter(([, id]) => id === absorbedId).map(([f]) => f)
+              ),
+              ...(location === undefined
+                ? {}
+                : { location: location === absorbedId }),
+              ...(priced === undefined ? {} : { price: priced === absorbedId }),
+            },
+            // La fiche gardée change à chaque pas : son garde-fou ne vaut
+            // que pour le premier.
+            expectedKeep:
+              written.length === 0 && done.size === 0
+                ? input.expected[keepId]
+                : undefined,
+            expectedAbsorbed: input.expected[absorbedId],
+          })
+        )
+      }
+      return { steps: written, already: done }
+    }, MERGE_TRANSACTION)
+    const listing = steps.length
+      ? await this.afterMerge(member, steps, channel)
+      : await this.listings.get(member, keepId)
+    const previous = listing.absorbed
+      .filter(merge => already.has(merge.absorbedId))
+      .map(merge => merge.id)
+    return {
+      merges: await this.records([
+        ...previous,
+        ...steps.map(step => step.mergeId),
+      ]),
+      listing,
+      summary: mergedGroupText(listing.listing.title, absorbedIds.length),
+    }
+  }
+
+  /** Réserve les fiches le temps de la transaction : deux fusions ne se croisent pas. */
+  private async lock(
+    tx: Tx,
+    member: Member,
+    listingIds: readonly string[]
+  ): Promise<{ id: string; mergedIntoId: string | null }[]> {
+    const wanted = [...new Set(listingIds)]
+    await tx.$queryRaw`
+      SELECT "id" FROM "app"."listings"
+      WHERE "id" = ANY(${wanted}) AND "workspace_id" = ${member.workspaceId}
+      ORDER BY "id" FOR UPDATE`
+    const rows = await tx.listing.findMany({
+      where: { id: { in: wanted }, workspaceId: member.workspaceId },
+      select: { id: true, mergedIntoId: true },
+    })
+    if (rows.length < wanted.length) {
+      throw new NotFoundException('Annonce introuvable')
+    }
+    return rows
+  }
+
+  /** Une fiche absorbée par une autre, dans la transaction en cours. */
+  private async mergeOne(
+    tx: Tx,
+    member: Member,
+    context: ListingReadContext,
+    keepId: string,
+    absorbedId: string,
+    options: {
+      channel: ActivityChannel
+      now: Date
+      choice: MergeChoice
+      expectedKeep: string | undefined
+      expectedAbsorbed: string | undefined
+    }
+  ): Promise<MergeStep> {
+    const { channel, now } = options
+    const plan = await this.plan(
+      tx,
+      member,
+      context,
+      keepId,
+      absorbedId,
+      options.choice
+    )
     if (plan.refusal) throw new ConflictException(plan.refusal)
-    if (input.expectedUpdatedAt !== undefined) {
+    if (options.expectedKeep !== undefined) {
       this.listings.checkGuards(plan.keep.listing, {
-        expectedUpdatedAt: input.expectedUpdatedAt,
+        expectedUpdatedAt: options.expectedKeep,
       })
     }
-    if (input.expectedAbsorbedUpdatedAt !== undefined) {
+    if (options.expectedAbsorbed !== undefined) {
       this.listings.checkGuards(plan.absorb.listing, {
-        expectedUpdatedAt: input.expectedAbsorbedUpdatedAt,
+        expectedUpdatedAt: options.expectedAbsorbed,
       })
     }
     const keep = plan.keep.listing
     const absorb = plan.absorb.listing
-    const now = new Date()
-    const before = linkStatesOf(plan.keep)
-    const price = fichePriceDecision({
-      fichePrice: keep.price,
-      priceSource: keep.fieldSources.price?.source ?? null,
-      before,
-      after: [...before, ...linkStatesOf(plan.absorb)],
-    })
+    const { decision: price, text: priceText } = priceOf(
+      plan,
+      options.choice.price
+    )
     const filled = Object.keys(plan.fieldPlan.values)
+    const taken = plan.fieldPlan.taken.map(line => line.field)
     const summary = mergeSummaryText(absorb.title, plan.counts)
 
-    const mergeId = await this.prisma.$transaction(async tx => {
-      // La fiche absorbée est réservée d'abord : deux fusions ne se croisent pas.
-      const claimed = await tx.listing.updateMany({
-        where: { id: absorb.id, mergedIntoId: null },
-        data: {
-          mergedIntoId: keep.id,
-          mergedAt: now,
-          status: 'discarded',
-          discardReason: mergedDiscardReason(keep.title),
-          discardedAt: now,
-        },
-      })
-      if (claimed.count === 0) {
-        throw new ConflictException(
-          `« ${absorb.title} » vient d’être fusionnée dans une autre fiche.`
-        )
-      }
-      const sellerIds = await this.moveIn(tx, member, plan)
-      // Lot 30 : la question « même bien ? » de cette paire est tranchée.
-      await tx.duplicatePair.deleteMany({
-        where: duplicatePairOf(keep.id, absorb.id),
-      })
-      const source = await tx.listing.findUniqueOrThrow({
-        where: { id: absorb.id },
-      })
-      const values: Prisma.ListingUncheckedUpdateInput = {}
-      for (const field of filled) {
-        Object.assign(values, {
-          [field]: (source as unknown as Record<string, unknown>)[field],
-        })
-      }
-      const { principal } = sellersOf(plan.keep)
-      const sellerKeys = plan.sellersPlan.principal
-        ? ['sellerType', 'sellerName', 'sellerReference']
-        : []
-      let fieldSources = mergedFieldSources(
-        keep.fieldSources,
-        absorb.fieldSources,
-        [...filled, ...sellerKeys]
+    // La fiche absorbée est réservée d'abord : deux fusions ne se croisent pas.
+    const claimed = await tx.listing.updateMany({
+      where: { id: absorb.id, mergedIntoId: null },
+      data: {
+        mergedIntoId: keep.id,
+        mergedAt: now,
+        status: 'discarded',
+        discardReason: mergedDiscardReason(keep.title),
+        discardedAt: now,
+      },
+    })
+    if (claimed.count === 0) {
+      throw new ConflictException(
+        `« ${absorb.title} » vient d’être fusionnée dans une autre fiche.`
       )
-      if (plan.rentFill) {
-        await tx.rentalPlan.update({
-          where: { listingId: keep.id },
-          data: { targetRent: new Prisma.Decimal(plan.rentFill.targetRent) },
-        })
-        fieldSources = {
-          ...fieldSources,
-          [TARGET_RENT_KEY]: absorb.fieldSources[TARGET_RENT_KEY] ??
-            absorb.fieldSources.rentalPlan ?? {
-              source: 'user',
-              recordedAt: now.toISOString(),
-            },
-        }
-      }
-      if (price.kind === 'apply') {
-        fieldSources = withListingProvenance(fieldSources, ['price'], now)
-      }
-      await tx.listing.update({
-        where: { id: keep.id },
-        data: {
-          ...values,
-          ...(plan.sellersPlan.principal
-            ? sellerData(principal, plan.sellersPlan.principal)
-            : {}),
-          ...(plan.notes ? { notes: plan.notes.notes } : {}),
-          ...(price.kind === 'apply'
-            ? { price: new Prisma.Decimal(price.to) }
-            : {}),
-          fieldSources: fieldSources as Prisma.InputJsonValue,
-          updatedAt: now,
-        },
+    }
+    const trace = await tx.listingDraft.findFirst({
+      where: { id: absorb.id, listingId: absorb.id },
+      select: { status: true, decidedAt: true, decidedById: true },
+    })
+    const { sellerIds, renovationItemIds } = await this.moveIn(tx, member, plan)
+    await this.stampLinkSellers(tx, plan.keep)
+    await this.stampLinkSellers(tx, plan.absorb)
+    const pairs = await this.movePairs(tx, member, keep.id, absorb.id)
+    const place = await this.moveLocation(tx, plan)
+    const source = await tx.listing.findUniqueOrThrow({
+      where: { id: absorb.id },
+    })
+    const values: Prisma.ListingUncheckedUpdateInput = {}
+    for (const field of [...filled, ...taken]) {
+      Object.assign(values, {
+        [field]: (source as unknown as Record<string, unknown>)[field],
       })
-      if (price.kind === 'apply') {
-        await tx.priceEvent.create({
-          data: priceEventData(keep.id, price.from, price.to, 'listing', now),
-        })
+    }
+    const photos = plan.fieldPlan.replaced.portalPhotos
+    if (photos) values.portalPhotos = photos.after as Prisma.InputJsonValue
+    const { principal } = sellersOf(plan.keep)
+    const sellerKeys = plan.sellersPlan.principal
+      ? ['sellerType', 'sellerName', 'sellerReference']
+      : []
+    let fieldSources = mergedFieldSources(
+      keep.fieldSources,
+      absorb.fieldSources,
+      [
+        ...filled,
+        ...taken,
+        ...sellerKeys,
+        ...(plan.location.take ? LOCATION_SOURCE_KEYS : []),
+      ]
+    )
+    if (plan.rentFill) {
+      await tx.rentalPlan.update({
+        where: { listingId: keep.id },
+        data: { targetRent: new Prisma.Decimal(plan.rentFill.targetRent) },
+      })
+      fieldSources = {
+        ...fieldSources,
+        [TARGET_RENT_KEY]: absorb.fieldSources[TARGET_RENT_KEY] ??
+          absorb.fieldSources.rentalPlan ?? {
+            source: 'user',
+            recordedAt: now.toISOString(),
+          },
       }
-      await syncPrimaryLink(tx, keep.id)
-      await syncPrimaryLink(tx, absorb.id)
-      // Une proposition en cours sur le doublon n'a plus d'objet.
-      await closeOpenDecisionsAsStale(tx, this.activity, {
+    }
+    if (price.kind === 'apply') {
+      // Le prix de l'absorbée vient avec sa provenance ; suivre un lien, c'est
+      // l'avoir lu dans l'annonce.
+      const taken =
+        price.to === absorb.price ? absorb.fieldSources.price : undefined
+      fieldSources = taken
+        ? { ...fieldSources, price: taken }
+        : withListingProvenance(fieldSources, ['price'], now)
+    }
+    await tx.listing.update({
+      where: { id: keep.id },
+      data: {
+        ...values,
+        ...(plan.sellersPlan.principal
+          ? sellerData(principal, plan.sellersPlan.principal)
+          : {}),
+        ...(plan.notes ? { notes: plan.notes.notes } : {}),
+        ...(price.kind === 'apply'
+          ? { price: new Prisma.Decimal(price.to) }
+          : {}),
+        fieldSources: fieldSources as Prisma.InputJsonValue,
+        updatedAt: now,
+      },
+    })
+    const priceEvent =
+      price.kind === 'apply'
+        ? await tx.priceEvent.create({
+            data: priceEventData(keep.id, price.from, price.to, 'listing', now),
+            select: { id: true },
+          })
+        : null
+    await syncPrimaryLink(tx, keep.id)
+    await syncPrimaryLink(tx, absorb.id)
+    // Une proposition en cours sur le doublon n'a plus d'objet.
+    await closeOpenDecisionsAsStale(tx, this.activity, {
+      workspaceId: member.workspaceId,
+      target: { listingId: absorb.id },
+      actorMemberId: member.id,
+      channel,
+      why: `l’annonce a été fusionnée dans « ${keep.title} »`,
+    })
+    const moved: MergeMoved = {
+      ...plan.moved,
+      ...pairs,
+      location: place,
+      sellerIds,
+      renovationItemIds,
+      price: {
+        before: keep.price,
+        after: price.kind === 'apply' ? price.to : keep.price,
+        source: keep.fieldSources.price ?? null,
+        eventId: priceEvent?.id ?? null,
+      },
+      absorbedBefore: {
+        status: absorb.status,
+        discardReason: absorb.discardReason,
+        discardedAt: absorb.discardedAt,
+      },
+      absorbedTrace: trace && {
+        status: trace.status,
+        decidedAt: trace.decidedAt?.toISOString() ?? null,
+        decidedById: trace.decidedById,
+      },
+    }
+    const merge = await tx.listingMerge.create({
+      data: {
         workspaceId: member.workspaceId,
-        target: { listingId: absorb.id },
+        keptId: keep.id,
+        absorbedId: absorb.id,
+        mergedById: member.id,
+        channel,
+        mergedAt: now,
+        summary,
+        counts: plan.counts as unknown as Prisma.InputJsonValue,
+        moved: moved as unknown as Prisma.InputJsonValue,
+      },
+      select: { id: true },
+    })
+    const changedFacts = taken.filter(field => field !== 'description')
+    const factsOfSide = (side: ListingDto, amount: number | null) => ({
+      ...Object.fromEntries(
+        changedFacts.map(field => [
+          field,
+          (side as unknown as Record<string, unknown>)[field],
+        ])
+      ),
+      ...(amount === null ? {} : { price: amount }),
+    })
+    const hasFacts = price.kind === 'apply' || changedFacts.length > 0
+    const factsBefore = hasFacts
+      ? { facts: factsOfSide(keep, price.kind === 'apply' ? price.from : null) }
+      : null
+    const factsAfter = hasFacts
+      ? factsOfSide(absorb, price.kind === 'apply' ? price.to : null)
+      : null
+    await this.activity.record(
+      {
+        workspaceId: member.workspaceId,
+        listingId: keep.id,
         actorMemberId: member.id,
         channel,
-        why: `l’annonce a été fusionnée dans « ${keep.title} »`,
-      })
-      const moved: MergeMoved = {
-        ...plan.moved,
-        sellerIds,
-        absorbedBefore: {
-          status: absorb.status,
-          discardReason: absorb.discardReason,
-          discardedAt: absorb.discardedAt,
-        },
-      }
-      const merge = await tx.listingMerge.create({
-        data: {
-          workspaceId: member.workspaceId,
-          keptId: keep.id,
+        action: 'listing.merged',
+        before: factsBefore,
+        after: {
+          mergeId: merge.id,
           absorbedId: absorb.id,
-          mergedById: member.id,
-          channel,
-          mergedAt: now,
+          absorbedTitle: absorb.title,
           summary,
-          counts: plan.counts as unknown as Prisma.InputJsonValue,
-          moved: moved as unknown as Prisma.InputJsonValue,
+          counts: plan.counts,
+          // Lot 36 : ce que l'autre fiche disait et qui n'est pas retenu.
+          notRetained: notRetainedLines(plan),
+          ...(factsAfter ? { facts: factsAfter } : {}),
         },
-        select: { id: true },
-      })
-      await this.activity.record(
-        {
-          workspaceId: member.workspaceId,
-          listingId: keep.id,
-          actorMemberId: member.id,
-          channel,
-          action: 'listing.merged',
-          before:
-            price.kind === 'apply' ? { facts: { price: price.from } } : null,
-          after: {
-            mergeId: merge.id,
-            absorbedId: absorb.id,
-            absorbedTitle: absorb.title,
-            summary,
-            counts: plan.counts,
-            ...(price.kind === 'apply' ? { facts: { price: price.to } } : {}),
-          },
-        },
-        tx
-      )
-      await this.activity.record(
-        {
-          workspaceId: member.workspaceId,
-          listingId: absorb.id,
-          actorMemberId: member.id,
-          channel,
-          action: 'listing.absorbed',
-          before: { status: absorb.status },
-          after: { mergeId: merge.id, keptId: keep.id, keptTitle: keep.title },
-        },
-        tx
-      )
-      return merge.id
-    })
-
-    const needs = enrichmentNeeds([
-      ...filled,
-      ...(plan.moved.rentalPlan || plan.rentFill ? ['rentalPlan'] : []),
-    ])
-    if (needs.enrich) {
-      await this.enrichment.enrich(member, keep.id, { dpe: needs.dpe, channel })
+      },
+      tx
+    )
+    await this.activity.record(
+      {
+        workspaceId: member.workspaceId,
+        listingId: absorb.id,
+        actorMemberId: member.id,
+        channel,
+        action: 'listing.absorbed',
+        before: { status: absorb.status },
+        after: { mergeId: merge.id, keptId: keep.id, keptTitle: keep.title },
+      },
+      tx
+    )
+    return {
+      mergeId: merge.id,
+      keptId: keep.id,
+      keptTitle: keep.title,
+      absorbedId: absorb.id,
+      absorbedTitle: absorb.title,
+      price,
+      priceText,
+      changed: [
+        ...filled,
+        ...taken,
+        ...(plan.moved.rentalPlan || plan.rentFill || plan.rentalPlan
+          ? ['rentalPlan']
+          : []),
+      ],
+      locationChanged: plan.location.take,
+      summary,
     }
-    return this.result(member, mergeId, channel, price, summary, absorb.id)
   }
 
   /**
@@ -381,7 +787,100 @@ export class ListingMergeService {
    * retrouve son statut et sa place dans les listes.
    */
   async undo(member: Member, mergeId: string): Promise<ListingMergeResult> {
-    const merge = await this.prisma.listingMerge.findFirst({
+    const context = await this.listings.readContext(member)
+    const step = await this.prisma.$transaction(async tx => {
+      const [merge] = await this.lockMerges(tx, member, [mergeId])
+      if (merge?.undoneAt) {
+        throw new ConflictException('Cette fusion a déjà été annulée.')
+      }
+      return this.undoOne(tx, member, context, mergeId, new Date())
+    }, MERGE_TRANSACTION)
+    const listing = await this.afterMerge(member, [step], 'web')
+    const [merge] = await this.records([mergeId])
+    return {
+      merge: merge as ListingMergeResult['merge'],
+      listing,
+      summary: step.summary,
+      priceText: null,
+    }
+  }
+
+  /**
+   * Lot 36 : « Annuler » après la fusion d'un groupe : ses fusions défaites
+   * dans l'ordre inverse, en une transaction. Une fusion déjà annulée est
+   * laissée telle quelle : deux envois ensemble n'en font qu'un.
+   */
+  async undoGroup(
+    member: Member,
+    mergeIds: readonly string[]
+  ): Promise<ListingMergesUndoResult> {
+    const wanted = [...new Set(mergeIds)]
+    const context = await this.listings.readContext(member)
+    const now = new Date()
+    const steps = await this.prisma.$transaction(async tx => {
+      const merges = await this.lockMerges(tx, member, wanted)
+      const written: MergeStep[] = []
+      for (const merge of merges.filter(m => m.undoneAt === null)) {
+        written.push(await this.undoOne(tx, member, context, merge.id, now))
+      }
+      return written
+    }, MERGE_TRANSACTION)
+    for (const keptId of new Set(steps.map(step => step.keptId))) {
+      await this.afterMerge(
+        member,
+        steps.filter(step => step.keptId === keptId),
+        'web'
+      )
+    }
+    const [only] = steps
+    return {
+      merges: await this.records(wanted),
+      summary:
+        steps.length === 0
+          ? 'Ces fusions étaient déjà annulées'
+          : steps.length === 1 && only
+            ? only.summary
+            : `Fusion annulée : ${steps.length} fiches redeviennent des fiches à part`,
+    }
+  }
+
+  /**
+   * Les fusions à annuler, de la dernière à la première, leurs fiches
+   * réservées d'un coup (toujours dans le même ordre) puis relues : ce qui a
+   * été annulé pendant l'attente se voit.
+   */
+  private async lockMerges(
+    tx: Tx,
+    member: Member,
+    mergeIds: readonly string[]
+  ): Promise<{ id: string; undoneAt: Date | null }[]> {
+    const read = () =>
+      tx.listingMerge.findMany({
+        where: { id: { in: [...mergeIds] }, workspaceId: member.workspaceId },
+        orderBy: { mergedAt: 'desc' },
+        select: { id: true, undoneAt: true, keptId: true, absorbedId: true },
+      })
+    const found = await read()
+    if (found.length < mergeIds.length) {
+      throw new NotFoundException('Fusion introuvable')
+    }
+    await this.lock(
+      tx,
+      member,
+      found.flatMap(merge => [merge.keptId, merge.absorbedId])
+    )
+    return read()
+  }
+
+  /** Une fusion annulée, dans la transaction en cours, ses fiches réservées. */
+  private async undoOne(
+    tx: Tx,
+    member: Member,
+    context: ListingReadContext,
+    mergeId: string,
+    now: Date
+  ): Promise<MergeStep> {
+    const merge = await tx.listingMerge.findFirst({
       where: { id: mergeId, workspaceId: member.workspaceId },
       include: {
         ...MERGE_INCLUDE,
@@ -390,29 +889,61 @@ export class ListingMergeService {
       },
     })
     if (!merge) throw new NotFoundException('Fusion introuvable')
-    if (merge.undoneAt || merge.absorbed.mergedIntoId !== merge.keptId) {
+    if (merge.absorbed.mergedIntoId !== merge.keptId) {
       throw new ConflictException('Cette fusion a déjà été annulée.')
     }
-    const tooOld = mergeUndoRefusal(merge.mergedAt, new Date())
+    const tooOld = mergeUndoRefusal(merge.mergedAt, now)
     if (tooOld) throw new ConflictException(tooOld)
     if (merge.kept.mergedIntoId) {
       throw new ConflictException(
         `« ${merge.kept.title} » a elle-même été fusionnée dans une autre fiche : annule d’abord cette fusion-là.`
       )
     }
+    // L'état d'avant d'une fusion est celui que la précédente a laissé : les
+    // défaire dans le désordre rendrait à la gardée un lieu, un prix ou des
+    // photos qui n'étaient pas les siens.
+    const newer = await tx.listingMerge.findFirst({
+      where: {
+        keptId: merge.keptId,
+        undoneAt: null,
+        mergedAt: { gt: merge.mergedAt },
+      },
+      orderBy: { mergedAt: 'desc' },
+      select: { absorbed: { select: { title: true } } },
+    })
+    if (newer) {
+      throw new ConflictException(mergeUndoOrderRefusal(newer.absorbed.title))
+    }
     const moved = MergeMovedSchema.parse(merge.moved)
     const keptId = merge.keptId
     const absorbedId = merge.absorbedId
-    const item = await this.listings.get(member, keptId)
+    const item = await this.listings.getWith(member, keptId, context, tx)
     const keep = item.listing
-    const now = new Date()
-    const before = linkStatesOf(item)
-    const price = fichePriceDecision({
-      fichePrice: keep.price,
-      priceSource: keep.fieldSources.price?.source ?? null,
-      before,
-      after: before.filter(link => !moved.linkIds.includes(link.id)),
-    })
+    // Le prix n'a pas bougé depuis la fusion : la gardée retrouve le sien et
+    // sa provenance, et le changement écrit par la fusion disparaît, comme si
+    // elle n'avait pas eu lieu. Changé depuis, il suit les liens restants.
+    const own = moved.price
+    const untouched =
+      own !== null &&
+      keep.price === own.after &&
+      (await tx.priceEvent.count({
+        where: {
+          listingId: keptId,
+          mergedFrom: null,
+          occurredAt: { gt: merge.mergedAt },
+          ...(own.eventId ? { id: { not: own.eventId } } : {}),
+        },
+      })) === 0
+    const priceBack = untouched && own.before !== own.after ? own : null
+    const links = linkStatesOf(item)
+    const price: FichePriceDecision = untouched
+      ? { kind: 'none' }
+      : fichePriceDecision({
+          fichePrice: keep.price,
+          priceSource: keep.fieldSources.price?.source ?? null,
+          before: links,
+          after: links.filter(link => !moved.linkIds.includes(link.id)),
+        })
     // Un champ complété se vide s'il porte encore la valeur reçue.
     const current = keep as unknown as Record<string, unknown>
     const emptied = Object.entries(moved.fields)
@@ -421,6 +952,13 @@ export class ListingMergeService {
           JSON.stringify(current[field] ?? null) === JSON.stringify(value)
       )
       .map(([field]) => field)
+    // Lot 36 : un champ remplacé (photos réunies, valeur choisie) reprend sa
+    // valeur s'il porte encore celle de la fusion.
+    const restored = Object.entries(moved.replaced).filter(
+      ([field, { after }]) =>
+        JSON.stringify(current[field] ?? null) === JSON.stringify(after ?? null)
+    )
+    const placeBack = locationBack(moved.location, keep)
     const principalStillThere =
       moved.principalSeller !== null &&
       keep.sellerType === moved.principalSeller.sellerType &&
@@ -440,115 +978,150 @@ export class ListingMergeService {
     const fieldSources = { ...keep.fieldSources }
     for (const field of [...emptied, ...sellerKeys]) delete fieldSources[field]
     if (rentBack) delete fieldSources[TARGET_RENT_KEY]
+    for (const field of [
+      ...restored.map(([name]) => name),
+      ...(placeBack?.take ? LOCATION_SOURCE_KEYS : []),
+    ]) {
+      const previous = moved.sourcesBefore[field]
+      if (previous) fieldSources[field] = previous as Provenance
+      else delete fieldSources[field]
+    }
     const provenance =
       price.kind === 'apply'
         ? withListingProvenance(fieldSources, ['price'], now)
         : fieldSources
+    if (priceBack) {
+      if (priceBack.source) provenance.price = priceBack.source as Provenance
+      else delete provenance.price
+      if (priceBack.eventId) {
+        await tx.priceEvent.deleteMany({ where: { id: priceBack.eventId } })
+      }
+    }
+    const priceAfter =
+      priceBack?.before ?? (price.kind === 'apply' ? price.to : null)
 
-    await this.prisma.$transaction(async tx => {
-      const claimed = await tx.listingMerge.updateMany({
-        where: { id: mergeId, undoneAt: null },
-        data: { undoneAt: now, undoneById: member.id },
-      })
-      if (claimed.count === 0) {
-        throw new ConflictException('Cette fusion a déjà été annulée.')
-      }
-      await this.moveBack(tx, keptId, absorbedId, moved)
-      if (rentBack) {
-        await tx.rentalPlan.updateMany({
-          where: { listingId: keptId },
-          data: { targetRent: null },
-        })
-      }
-      await tx.listing.update({
-        where: { id: keptId },
-        data: {
-          ...Object.fromEntries(emptied.map(field => [field, null])),
-          ...(principalStillThere
-            ? {
-                sellerType: 'unknown',
-                sellerName: null,
-                sellerReference: null,
-                sellerReferenceKey: null,
-              }
-            : {}),
-          notes,
-          ...(price.kind === 'apply'
-            ? { price: new Prisma.Decimal(price.to) }
-            : {}),
-          fieldSources: provenance as Prisma.InputJsonValue,
-          updatedAt: now,
-        },
-      })
-      if (price.kind === 'apply') {
-        await tx.priceEvent.create({
-          data: priceEventData(keptId, price.from, price.to, 'listing', now),
-        })
-      }
-      const previous = moved.absorbedBefore
-      await tx.listing.update({
-        where: { id: absorbedId },
-        data: {
-          mergedIntoId: null,
-          mergedAt: null,
-          status: (previous?.status ??
-            'to_study') as Prisma.ListingUncheckedUpdateInput['status'],
-          discardReason: previous?.discardReason ?? null,
-          discardedAt: previous?.discardedAt
-            ? new Date(previous.discardedAt)
-            : null,
-        },
-      })
-      await syncPrimaryLink(tx, keptId)
-      await syncPrimaryLink(tx, absorbedId)
-      await this.activity.record(
-        {
-          workspaceId: member.workspaceId,
-          listingId: keptId,
-          actorMemberId: member.id,
-          channel: 'web',
-          action: 'listing.unmerged',
-          before:
-            price.kind === 'apply' ? { facts: { price: price.from } } : null,
-          after: {
-            mergeId,
-            absorbedId,
-            absorbedTitle: merge.absorbed.title,
-            ...(price.kind === 'apply' ? { facts: { price: price.to } } : {}),
-          },
-        },
-        tx
-      )
-      await this.activity.record(
-        {
-          workspaceId: member.workspaceId,
-          listingId: absorbedId,
-          actorMemberId: member.id,
-          channel: 'web',
-          action: 'listing.unabsorbed',
-          after: { mergeId, keptId, keptTitle: merge.kept.title },
-        },
-        tx
-      )
+    const claimed = await tx.listingMerge.updateMany({
+      where: { id: mergeId, undoneAt: null },
+      data: { undoneAt: now, undoneById: member.id },
     })
-    const needs = enrichmentNeeds([
-      ...emptied,
-      ...(rentBack || moved.rentalPlan ? ['rentalPlan'] : []),
-    ])
-    if (needs.enrich) {
-      await this.enrichment.enrich(member, keptId, {
-        dpe: needs.dpe,
-        channel: 'web',
+    if (claimed.count === 0) {
+      throw new ConflictException('Cette fusion a déjà été annulée.')
+    }
+    await this.moveBack(tx, item, absorbedId, moved)
+    if (rentBack) {
+      await tx.rentalPlan.updateMany({
+        where: { listingId: keptId },
+        data: { targetRent: null },
       })
     }
-    return this.result(
-      member,
-      mergeId,
-      'web',
-      price,
-      `Fusion annulée : « ${merge.absorbed.title} » redevient une fiche à part`,
-      absorbedId
+    await tx.listing.update({
+      where: { id: keptId },
+      data: {
+        ...Object.fromEntries(
+          emptied.map(field => [field, field === 'portalPhotos' ? [] : null])
+        ),
+        ...Object.fromEntries(
+          restored.map(([field, { before: value }]) => [
+            field,
+            storedValue(field, value),
+          ])
+        ),
+        ...(placeBack?.texts ?? {}),
+        ...(placeBack?.take
+          ? {
+              locationPlacement: (placeBack.placement ??
+                Prisma.DbNull) as Prisma.InputJsonValue,
+            }
+          : {}),
+        ...(principalStillThere
+          ? {
+              sellerType: 'unknown',
+              sellerName: null,
+              sellerReference: null,
+              sellerReferenceKey: null,
+            }
+          : {}),
+        notes,
+        ...(priceAfter === null
+          ? {}
+          : { price: new Prisma.Decimal(priceAfter) }),
+        fieldSources: provenance as Prisma.InputJsonValue,
+        updatedAt: now,
+      },
+    })
+    if (price.kind === 'apply') {
+      await tx.priceEvent.create({
+        data: priceEventData(keptId, price.from, price.to, 'listing', now),
+      })
+    }
+    const previous = moved.absorbedBefore
+    await tx.listing.update({
+      where: { id: absorbedId },
+      data: {
+        mergedIntoId: null,
+        mergedAt: null,
+        status: (previous?.status ??
+          'to_study') as Prisma.ListingUncheckedUpdateInput['status'],
+        discardReason: previous?.discardReason ?? null,
+        discardedAt: previous?.discardedAt
+          ? new Date(previous.discardedAt)
+          : null,
+      },
+    })
+    if (placeBack?.take && placeBack.place) {
+      await this.geo.restoreListingPlace(keptId, placeBack.place, tx)
+    }
+    await this.restorePairs(tx, member, keptId, absorbedId, moved)
+    await syncPrimaryLink(tx, keptId)
+    await syncPrimaryLink(tx, absorbedId)
+    await this.activity.record(
+      {
+        workspaceId: member.workspaceId,
+        listingId: keptId,
+        actorMemberId: member.id,
+        channel: 'web',
+        action: 'listing.unmerged',
+        before: priceAfter === null ? null : { facts: { price: keep.price } },
+        after: {
+          mergeId,
+          absorbedId,
+          absorbedTitle: merge.absorbed.title,
+          ...(priceAfter === null ? {} : { facts: { price: priceAfter } }),
+        },
+      },
+      tx
     )
+    await this.activity.record(
+      {
+        workspaceId: member.workspaceId,
+        listingId: absorbedId,
+        actorMemberId: member.id,
+        channel: 'web',
+        action: 'listing.unabsorbed',
+        after: { mergeId, keptId, keptTitle: merge.kept.title },
+      },
+      tx
+    )
+    return {
+      mergeId,
+      keptId,
+      keptTitle: merge.kept.title,
+      absorbedId,
+      absorbedTitle: merge.absorbed.title,
+      price,
+      priceText: null,
+      changed: [
+        ...emptied,
+        ...restored.map(([field]) => field),
+        ...(rentBack ||
+        moved.rentalPlan ||
+        Object.keys(moved.rentalPlanChanges).length
+          ? ['rentalPlan']
+          : []),
+      ],
+      locationChanged: placeBack?.take ?? false,
+      summary: `Fusion annulée : « ${merge.absorbed.title} » redevient une fiche à part`,
+    }
   }
 
   /**
@@ -567,76 +1140,420 @@ export class ListingMergeService {
         'Une fiche ne se compare pas avec elle-même.'
       )
     }
-    const [item, other] = await Promise.all([
-      this.listings.get(member, listingId),
-      this.listings.get(member, otherId),
-    ])
-    const pair = duplicatePairOf(listingId, otherId)
-    const now = new Date()
-    await this.prisma.$transaction(async tx => {
-      await tx.duplicatePair.upsert({
-        where: { listingAId_listingBId: pair },
-        create: {
-          workspaceId: member.workspaceId,
-          ...pair,
-          verdict: 'distinct',
-          askedById: member.id,
-          askedChannel: 'web',
-          decidedById: member.id,
-          decidedAt: now,
-        },
-        update: { verdict: 'distinct', decidedById: member.id, decidedAt: now },
-      })
-      for (const [self, that] of [
-        [item, other],
-        [other, item],
-      ] as const) {
-        await this.activity.record(
-          {
-            workspaceId: member.workspaceId,
-            listingId: self.listing.id,
-            actorMemberId: member.id,
-            channel: 'web',
-            action: 'listing.duplicate_denied',
-            after: { otherId: that.listing.id, otherTitle: that.listing.title },
-          },
-          tx
-        )
-      }
-    })
+    await this.declareDistinctPairs(member, [{ listingId, otherId }])
     return this.listings.get(member, listingId)
   }
 
-  /** Les deux fiches à jour après l'écriture (adéquation aux critères comprise), et la fusion. */
-  private async result(
+  /**
+   * Lot 36 : la même réponse pour plusieurs paires (un groupe entier, ou une
+   * fiche à part des autres), en une transaction. Une paire déjà tranchée
+   * n'est ni réécrite ni journalisée de nouveau : elle n'est pas rendue.
+   */
+  async declareDistinctPairs(
     member: Member,
-    mergeId: string,
-    channel: ActivityChannel,
-    price: FichePriceDecision,
-    summary: string,
-    absorbedId: string
-  ): Promise<ListingMergeResult> {
-    const merge = await this.prisma.listingMerge.findUniqueOrThrow({
-      where: { id: mergeId },
+    pairs: readonly { listingId: string; otherId: string }[]
+  ): Promise<DuplicatesDistinctResult> {
+    const now = new Date()
+    const written = await this.prisma.$transaction(async tx => {
+      const { titles, wanted, existing } = await this.pairsOf(tx, member, pairs)
+      const done: DuplicateDistinctPair[] = []
+      for (const [key, pair] of wanted) {
+        const before = existing.get(key)
+        if (before?.verdict === 'distinct') continue
+        const verdict = {
+          verdict: 'distinct' as const,
+          decidedById: member.id,
+          decidedAt: now,
+        }
+        await tx.duplicatePair.upsert({
+          where: { listingAId_listingBId: pair },
+          create: {
+            workspaceId: member.workspaceId,
+            ...pair,
+            ...verdict,
+            askedById: member.id,
+            askedChannel: 'web',
+          },
+          update: verdict,
+        })
+        for (const [self, that] of [
+          [pair.listingAId, pair.listingBId],
+          [pair.listingBId, pair.listingAId],
+        ] as const) {
+          await this.activity.record(
+            {
+              workspaceId: member.workspaceId,
+              listingId: self,
+              actorMemberId: member.id,
+              channel: 'web',
+              action: 'listing.duplicate_denied',
+              after: { otherId: that, otherTitle: titles.get(that) },
+            },
+            tx
+          )
+        }
+        done.push({
+          listingId: pair.listingAId,
+          otherId: pair.listingBId,
+          asked: before !== undefined,
+        })
+      }
+      return done
+    }, MERGE_TRANSACTION)
+    return { pairs: written, summary: distinctPairsText(pairs.length) }
+  }
+
+  /**
+   * Lot 36 : « Annuler » après « deux biens différents ». La question revient
+   * si elle était posée ; sinon la paire redevient inconnue. Journalisé ; une
+   * paire qui n'est plus tranchée ainsi est laissée telle quelle.
+   */
+  async reopenPairs(
+    member: Member,
+    pairs: readonly DuplicateDistinctPair[]
+  ): Promise<DuplicatesDistinctResult> {
+    const asked = new Map(
+      pairs.map(pair => [
+        pairKey(duplicatePairOf(pair.listingId, pair.otherId)),
+        pair.asked,
+      ])
+    )
+    const written = await this.prisma.$transaction(async tx => {
+      const { titles, wanted, existing } = await this.pairsOf(tx, member, pairs)
+      const done: DuplicateDistinctPair[] = []
+      for (const [key, pair] of wanted) {
+        const before = existing.get(key)
+        if (before?.verdict !== 'distinct') continue
+        const ask = asked.get(key) ?? false
+        if (ask) {
+          await tx.duplicatePair.update({
+            where: { id: before.id },
+            data: { verdict: 'pending', decidedById: null, decidedAt: null },
+          })
+        } else {
+          await tx.duplicatePair.delete({ where: { id: before.id } })
+        }
+        for (const [self, that] of [
+          [pair.listingAId, pair.listingBId],
+          [pair.listingBId, pair.listingAId],
+        ] as const) {
+          await this.activity.record(
+            {
+              workspaceId: member.workspaceId,
+              listingId: self,
+              actorMemberId: member.id,
+              channel: 'web',
+              action: 'listing.duplicate_reopened',
+              after: { otherId: that, otherTitle: titles.get(that) },
+            },
+            tx
+          )
+        }
+        done.push({
+          listingId: pair.listingAId,
+          otherId: pair.listingBId,
+          asked: ask,
+        })
+      }
+      return done
+    }, MERGE_TRANSACTION)
+    return { pairs: written, summary: 'Réponse annulée' }
+  }
+
+  /** Les paires demandées, leurs titres et ce qui en est déjà enregistré. */
+  private async pairsOf(
+    tx: Tx,
+    member: Member,
+    pairs: readonly { listingId: string; otherId: string }[]
+  ) {
+    const wanted = new Map(
+      pairs.map(({ listingId, otherId }) => {
+        const pair = duplicatePairOf(listingId, otherId)
+        return [pairKey(pair), pair] as const
+      })
+    )
+    const listingIds = [
+      ...new Set(pairs.flatMap(pair => [pair.listingId, pair.otherId])),
+    ]
+    const locked = await this.lock(tx, member, listingIds)
+    const gone = locked.find(row => row.mergedIntoId !== null)
+    if (gone) {
+      const kept = await tx.listing.findUnique({
+        where: { id: gone.mergedIntoId as string },
+        select: { title: true },
+      })
+      throw mergedListingConflict({
+        id: gone.mergedIntoId as string,
+        title: kept?.title ?? 'une autre fiche',
+      })
+    }
+    const [listings, rows] = await Promise.all([
+      tx.listing.findMany({
+        where: { id: { in: listingIds } },
+        select: { id: true, title: true },
+      }),
+      tx.duplicatePair.findMany({
+        where: { workspaceId: member.workspaceId, OR: [...wanted.values()] },
+        select: { id: true, listingAId: true, listingBId: true, verdict: true },
+      }),
+    ])
+    return {
+      wanted,
+      titles: new Map(listings.map(row => [row.id, row.title])),
+      existing: new Map(rows.map(row => [pairKey(row), row])),
+    }
+  }
+
+  /**
+   * Après la transaction : les données ouvertes de la fiche gardée si un fait
+   * ou le lieu a changé (une seule fois pour tout un groupe), puis
+   * l'adéquation aux critères et les questions de doublon. Rend la gardée.
+   */
+  private async afterMerge(
+    member: Member,
+    steps: readonly MergeStep[],
+    channel: ActivityChannel
+  ): Promise<EvaluatedListing> {
+    const { keptId } = steps[0] as MergeStep
+    const locationChanged = steps.some(step => step.locationChanged)
+    const needs = enrichmentNeeds(
+      steps.flatMap(step => step.changed),
+      { locationChanged }
+    )
+    if (needs.enrich) {
+      await this.enrichment.enrich(member, keptId, { dpe: needs.dpe, channel })
+    }
+    for (const { absorbedId } of steps) {
+      await this.listings.afterWrite(member, absorbedId, channel, 'status', {
+        quiet: true,
+        duplicates: 'add',
+      })
+    }
+    const prices = steps.flatMap(({ price }) =>
+      price.kind === 'apply' ? [price] : []
+    )
+    const [first] = prices
+    const last = prices.at(-1)
+    return this.listings.afterWrite(
+      member,
+      keptId,
+      channel,
+      first && last
+        ? priceTrigger(first.from, last.to)
+        : locationChanged
+          ? 'location'
+          : 'updated'
+    )
+  }
+
+  /** Les fusions enregistrées, dans l'ordre demandé. */
+  private async records(mergeIds: readonly string[]) {
+    const rows = await this.prisma.listingMerge.findMany({
+      where: { id: { in: [...mergeIds] } },
       include: MERGE_INCLUDE,
     })
-    await this.listings.afterWrite(member, absorbedId, channel, 'status', {
-      quiet: true,
+    const byId = new Map(rows.map(row => [row.id, toMergeRecord(row)]))
+    return mergeIds.flatMap(id => {
+      const record = byId.get(id)
+      return record ? [record] : []
     })
-    const listing = await this.listings.afterWrite(
-      member,
-      merge.keptId,
-      channel,
-      price.kind === 'apply' ? priceTrigger(price.from, price.to) : 'updated'
-    )
-    return { merge: toMergeRecord(merge), listing, summary }
+  }
+
+  /**
+   * Lot 36 : un lien dont l'agence n'a pas été lue prend celle de sa fiche
+   * tant qu'il est seul et qu'elle n'a qu'un vendeur : après la fusion, on ne
+   * saurait plus qui vend sur quel portail.
+   */
+  private async stampLinkSellers(
+    tx: Tx,
+    item: EvaluatedListing
+  ): Promise<void> {
+    const { principal, others } = sellersOf(item)
+    const [link] = item.links
+    if (
+      !link ||
+      item.links.length > 1 ||
+      others.length > 0 ||
+      isEmptySeller(principal) ||
+      link.readSellerName ||
+      link.readReference ||
+      (!principal.sellerName && !principal.sellerReference)
+    ) {
+      return
+    }
+    await tx.listingLink.update({
+      where: { id: link.id },
+      data: {
+        readSellerName: principal.sellerName,
+        readReference: principal.sellerReference,
+      },
+    })
+  }
+
+  /** Lot 36 : l'adresse et le repère de l'absorbée, si le plan les reprend. */
+  private async moveLocation(
+    tx: Tx,
+    plan: MergePlan
+  ): Promise<MergeMoved['location']> {
+    const { take, texts: taken } = plan.location
+    const keep = plan.keep.listing
+    const from = plan.absorb.listing.location
+    const after: Record<string, string | null> = { ...taken }
+    if (take) {
+      // Les sorties du géocodeur vont avec le repère, même vides.
+      after.addressNormalized = from.addressNormalized
+      after.banId = from.banId
+      after.inseeCode = from.inseeCode ?? keep.location.inseeCode
+    }
+    if (!take && Object.keys(after).length === 0) return null
+    const place = take ? await this.geo.listingPlace(keep.id, tx) : null
+    if (take) {
+      await this.geo.copyListingPlace(plan.absorb.listing.id, keep.id, tx)
+    }
+    await tx.listing.update({
+      where: { id: keep.id },
+      data: {
+        ...after,
+        ...(take
+          ? {
+              locationPlacement: (from.placement ??
+                Prisma.DbNull) as Prisma.InputJsonValue,
+            }
+          : {}),
+      },
+    })
+    const own = keep.location as unknown as Record<string, string | null>
+    return {
+      take,
+      before: Object.fromEntries(
+        Object.keys(after).map(field => [field, own[field] ?? null])
+      ),
+      after,
+      placement: keep.location.placement,
+      mark: take ? placeMark(from) : null,
+      place,
+    }
+  }
+
+  /**
+   * Les questions « même bien ? » (lots 30 et 36) : celle des deux fiches est
+   * tranchée ; celles que l'absorbée avait avec d'autres fiches passent à la
+   * gardée, une réponse « distinct » l'emportant sur une question en attente.
+   */
+  private async movePairs(
+    tx: Tx,
+    member: Member,
+    keepId: string,
+    absorbId: string
+  ): Promise<PairMoves> {
+    const involving = (id: string): Prisma.DuplicatePairWhereInput => ({
+      workspaceId: member.workspaceId,
+      OR: [
+        { listingAId: id, listingB: { mergedIntoId: null } },
+        { listingBId: id, listingA: { mergedIntoId: null } },
+        // La fiche absorbée est déjà réservée : sa paire avec la gardée.
+        duplicatePairOf(keepId, absorbId),
+      ],
+    })
+    const [ofAbsorbed, ofKept] = await Promise.all([
+      tx.duplicatePair.findMany({ where: involving(absorbId) }),
+      tx.duplicatePair.findMany({ where: involving(keepId) }),
+    ])
+    const moves: PairMoves = {
+      ownPair: null,
+      pairsCreated: [],
+      pairsDecided: [],
+    }
+    const otherOf = (
+      pair: { listingAId: string; listingBId: string },
+      id: string
+    ): string => (pair.listingAId === id ? pair.listingBId : pair.listingAId)
+    const known = new Map(ofKept.map(pair => [otherOf(pair, keepId), pair]))
+    for (const pair of ofAbsorbed) {
+      const third = otherOf(pair, absorbId)
+      if (third === keepId) {
+        await tx.duplicatePair.delete({ where: { id: pair.id } })
+        moves.ownPair = {
+          verdict: pair.verdict,
+          askedById: pair.askedById,
+          askedChannel: pair.askedChannel,
+          decidedById: pair.decidedById,
+          decidedAt: pair.decidedAt?.toISOString() ?? null,
+          createdAt: pair.createdAt.toISOString(),
+        }
+        continue
+      }
+      const own = known.get(third)
+      if (!own) {
+        const created = await tx.duplicatePair.create({
+          data: {
+            workspaceId: member.workspaceId,
+            ...duplicatePairOf(keepId, third),
+            verdict: pair.verdict,
+            askedById: pair.askedById,
+            askedChannel: pair.askedChannel,
+            decidedById: pair.decidedById,
+            decidedAt: pair.decidedAt,
+            createdAt: pair.createdAt,
+          },
+          select: { id: true, verdict: true },
+        })
+        moves.pairsCreated.push(created)
+      } else if (own.verdict === 'pending' && pair.verdict === 'distinct') {
+        await tx.duplicatePair.update({
+          where: { id: own.id },
+          data: {
+            verdict: 'distinct',
+            decidedById: pair.decidedById,
+            decidedAt: pair.decidedAt,
+          },
+        })
+        moves.pairsDecided.push(own.id)
+      }
+    }
+    return moves
+  }
+
+  /** Remet les questions telles qu'elles étaient avant la fusion. */
+  private async restorePairs(
+    tx: Tx,
+    member: Member,
+    keptId: string,
+    absorbedId: string,
+    moved: MergeMoved
+  ): Promise<void> {
+    for (const { id, verdict } of moved.pairsCreated) {
+      // Une réponse donnée depuis reste.
+      await tx.duplicatePair.deleteMany({
+        where: { id, verdict: verdict as 'pending' | 'distinct' },
+      })
+    }
+    await tx.duplicatePair.updateMany({
+      where: { id: { in: moved.pairsDecided }, verdict: 'distinct' },
+      data: { verdict: 'pending', decidedById: null, decidedAt: null },
+    })
+    const { ownPair } = moved
+    if (!ownPair) return
+    await tx.duplicatePair.createMany({
+      data: [
+        {
+          workspaceId: member.workspaceId,
+          ...duplicatePairOf(keptId, absorbedId),
+          ...ownPair,
+        },
+      ],
+      skipDuplicates: true,
+    })
   }
 
   /** Charge les deux fiches et calcule ce qui passerait de l'une à l'autre. */
   private async plan(
+    db: Tx,
     member: Member,
+    context: ListingReadContext,
     keepId: string,
-    absorbId: string
+    absorbId: string,
+    choice: MergeChoice = { fields: new Set() }
   ): Promise<MergePlan> {
     if (keepId === absorbId) {
       throw new BadRequestException(
@@ -644,53 +1561,60 @@ export class ListingMergeService {
       )
     }
     const [keep, absorb] = await Promise.all([
-      this.listings.get(member, keepId),
-      this.listings.get(member, absorbId),
+      this.listings.getWith(member, keepId, context, db),
+      this.listings.getWith(member, absorbId, context, db),
     ])
     const where = { listingId: { in: [keepId, absorbId] } }
     const [visits, offers, opinions, tasks, requests, checks, contacts, more] =
       await Promise.all([
-        this.prisma.visit.findMany({
+        db.visit.findMany({
           where,
           select: { id: true, listingId: true, prepTaskId: true },
         }),
-        this.prisma.offer.findMany({
+        db.offer.findMany({
           where,
           select: { id: true, listingId: true },
         }),
-        this.prisma.opinion.findMany({
+        db.opinion.findMany({
           where,
-          select: { id: true, listingId: true, memberId: true },
+          include: {
+            scores: { select: { criterionKey: true, score: true, word: true } },
+          },
         }),
-        this.prisma.task.findMany({
+        db.task.findMany({
           where,
           orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
           select: { id: true, listingId: true, label: true, requestId: true },
         }),
-        this.prisma.agencyRequest.findMany({
-          where: { listingId: absorbId },
-          select: { id: true },
+        db.agencyRequest.findMany({
+          where,
+          select: { id: true, listingId: true },
         }),
-        this.prisma.listingCheck.findMany({
+        db.listingCheck.findMany({
           where: { listingId: absorbId, linkId: { not: null } },
           select: { id: true },
         }),
-        this.prisma.listingContact.findMany({
-          where,
-          select: { listingId: true },
-        }),
+        db.listingContact.findMany({ where }),
         Promise.all([
-          this.prisma.listingDraft.findMany({
+          db.listingDraft.findMany({
             where: { listingId: absorbId },
             select: { id: true },
           }),
-          this.prisma.explorationCandidate.findMany({
+          db.explorationCandidate.findMany({
+            where: { listingId: absorbId },
+            select: { id: true },
+          }),
+          db.scenario.findMany({
+            where: { listingId: absorbId },
+            select: { id: true },
+          }),
+          db.rentComparable.findMany({
             where: { listingId: absorbId },
             select: { id: true },
           }),
         ]),
       ])
-    const [drafts, lines] = more
+    const [drafts, lines, scenarios, comparables] = more
     const of = <T extends { listingId: string }>(rows: T[], id: string): T[] =>
       rows.filter(row => row.listingId === id)
 
@@ -698,6 +1622,43 @@ export class ListingMergeService {
     const keptAuthors = new Set(of(opinions, keepId).map(o => o.memberId))
     const movedOpinions = of(opinions, absorbId).filter(
       opinion => !keptAuthors.has(opinion.memberId)
+    )
+    // Les autres y sont recopiés : même auteur, mêmes règles de lecture.
+    const twice = of(opinions, absorbId).flatMap(opinion => {
+      const own = of(opinions, keepId).find(
+        o => o.memberId === opinion.memberId
+      )
+      return own ? [{ own, opinion }] : []
+    })
+    const labels = new Map(
+      twice.length
+        ? effectiveOpinionCriteria(
+            await db.opinionCriterion.findMany({
+              where: { workspaceId: member.workspaceId },
+            })
+          ).map(({ key, label }) => [key, label] as const)
+        : []
+    )
+    const opinionFacts = (row: (typeof opinions)[number]) => ({
+      rating: row.rating,
+      text: row.text,
+      scores: row.scores.map(s => ({
+        key: s.criterionKey,
+        score: s.score,
+        word: s.word,
+      })),
+    })
+    const copies = twice.map(({ own, opinion }) => ({
+      id: own.id,
+      merged: mergedOpinionText(
+        opinionFacts(own),
+        opinionFacts(opinion),
+        absorb.listing.title,
+        labels
+      ),
+    }))
+    const copied = copies.flatMap(({ id, merged }) =>
+      merged !== null && merged !== 'tooLong' ? [{ id, ...merged }] : []
     )
     // Les tâches que la fiche gardée n'a pas déjà ; celles d'une question à
     // l'agence ou d'une visite suivent toujours leur demande ou leur visite.
@@ -713,22 +1674,67 @@ export class ListingMergeService {
       task =>
         byLabel.has(task.id) || task.requestId !== null || bound.has(task.id)
     )
-    const hasContact = (id: string): boolean =>
-      contacts.some(contact => contact.listingId === id)
+    const contactOf = (id: string) => of(contacts, id)[0]
+    const [ownContact, otherContact] = [contactOf(keepId), contactOf(absorbId)]
+    // Un contact repris d'une autre agence garde le nom de celle-ci.
+    const contactSide = (row: typeof ownContact, item: EvaluatedListing) => ({
+      contact: (row ?? {}) as MergeContact,
+      seller: row?.agencyName
+        ? {
+            sellerType: 'agency' as const,
+            sellerName: row.agencyName,
+            sellerReference: null,
+          }
+        : sellersOf(item).principal,
+    })
+    const contactPlan =
+      ownContact && otherContact
+        ? mergeContactPlan(
+            contactSide(ownContact, keep),
+            contactSide(otherContact, absorb)
+          )
+        : { fill: [], left: false }
+    const renovation =
+      keep.listing.renovation && absorb.listing.renovation
+        ? mergedRenovation(
+            keep.listing.renovation,
+            absorb.listing.renovation,
+            absorb.listing.title
+          )
+        : null
+    const rentalPlan =
+      keep.listing.rentalPlan && absorb.listing.rentalPlan
+        ? mergedRentalPlan(
+            keep.listing.rentalPlan,
+            absorb.listing.rentalPlan,
+            absorb.listing.title
+          )
+        : null
 
     const facts = {
       keep: factsOf(
         keep,
         of(visits, keepId).length,
-        of(opinions, keepId).length
+        of(opinions, keepId).length,
+        of(requests, keepId).length
       ),
       absorb: factsOf(
         absorb,
         movedVisits.length,
-        of(opinions, absorbId).length
+        of(opinions, absorbId).length,
+        of(requests, absorbId).length
       ),
     }
-    const fieldPlan = mergeFieldPlan(fieldValues(keep), fieldValues(absorb))
+    const fieldPlan = mergeFieldPlan(
+      mergeFieldValues(keep.listing),
+      mergeFieldValues(absorb.listing),
+      choice.fields
+    )
+    const location = mergeLocationPlan(
+      keep.listing.location,
+      absorb.listing.location,
+      choice.location
+    )
     const rentFill = mergeTargetRentFill(keep.listing, absorb.listing)
     const keepSellers = sellersOf(keep)
     const absorbSellers = sellersOf(absorb)
@@ -741,8 +1747,16 @@ export class ListingMergeService {
     const notes = mergedNotes(
       keep.listing.notes,
       absorb.listing.notes,
-      absorb.listing.title
+      absorb.listing.title,
+      absorb.listing.status === 'discarded'
+        ? absorb.listing.discardReason
+        : null
     )
+    const priceHistory = [...absorb.priceEvents, ...absorb.sourcePriceEvents]
+    const sourceKeys = [
+      ...Object.keys(fieldPlan.replaced),
+      ...(location.take ? LOCATION_SOURCE_KEYS : []),
+    ]
     const moved: MergePlan['moved'] = {
       linkIds: absorb.links.map(link => link.id),
       checkIds: checks.map(check => check.id),
@@ -757,8 +1771,14 @@ export class ListingMergeService {
       offerIds: of(offers, absorbId).map(offer => offer.id),
       opinionIds: movedOpinions.map(opinion => opinion.id),
       taskIds: movedTasks.map(task => task.id),
-      agencyRequestIds: requests.map(request => request.id),
-      contact: hasContact(absorbId) && !hasContact(keepId),
+      agencyRequestIds: of(requests, absorbId).map(request => request.id),
+      contact: otherContact !== undefined && ownContact === undefined,
+      contactFields: contactPlan.fill,
+      opinionNotes: copied.map(({ id, appended }) => ({ id, appended })),
+      renovationChanges: renovation?.changes ?? {},
+      renovationNotes: renovation?.notesAppended ?? null,
+      rentalPlanChanges: rentalPlan?.changes ?? {},
+      rentalPlanNotes: rentalPlan?.notesAppended ?? null,
       renovation:
         absorb.listing.renovation !== null && keep.listing.renovation === null,
       rentalPlan:
@@ -768,6 +1788,14 @@ export class ListingMergeService {
       explorationLineIds: lines.map(line => line.id),
       fields: fieldPlan.values,
       notesAppended: notes?.appended ?? null,
+      priceEventIds: priceHistory.map(event => event.id),
+      stampedPriceEventIds: absorb.priceEvents.map(event => event.id),
+      scenarioIds: scenarios.map(row => row.id),
+      comparableIds: comparables.map(row => row.id),
+      replaced: fieldPlan.replaced as MergeMoved['replaced'],
+      sourcesBefore: Object.fromEntries(
+        sourceKeys.map(key => [key, keep.listing.fieldSources[key] ?? null])
+      ),
     }
     const counts: ListingMergeCounts = {
       ...EMPTY_MERGE_COUNTS,
@@ -780,6 +1808,10 @@ export class ListingMergeService {
       agencyRequests: moved.agencyRequestIds.length,
       fields: fieldPlan.fills.length + (rentFill ? 1 : 0),
       notes: notes !== null,
+      photos: fieldPlan.photos.added,
+      prices: priceHistory.filter(event => event.oldPrice !== null).length,
+      studies: moved.scenarioIds.length + moved.comparableIds.length,
+      location: location.take,
     }
     return {
       keep,
@@ -790,10 +1822,19 @@ export class ListingMergeService {
       rentFill,
       sellersPlan,
       notes,
+      location,
       moved,
       counts,
+      contactAgency:
+        otherContact?.agencyName ??
+        (keepSellers.principal.sellerName ? absorb.listing.sellerName : null),
+      opinionTexts: copied.map(({ id, text }) => ({ id, text })),
+      renovation,
+      rentalPlan,
       left: {
-        opinionsKept: of(opinions, absorbId).length - movedOpinions.length,
+        opinionsCopied: copied.length,
+        opinionsDropped: copies.filter(c => c.merged === 'tooLong').length,
+        contactLeft: contactPlan.left,
         tasksKept: absorbTasks.length - movedTasks.length,
       },
     }
@@ -804,7 +1845,7 @@ export class ListingMergeService {
     tx: Tx,
     member: Member,
     plan: MergePlan
-  ): Promise<string[]> {
+  ): Promise<{ sellerIds: string[]; renovationItemIds: string[] }> {
     const keepId = plan.keep.listing.id
     const absorbId = plan.absorb.listing.id
     const { moved } = plan
@@ -814,10 +1855,30 @@ export class ListingMergeService {
       listingId: absorbId,
     })
     await tx.listingLink.updateMany({ where: from(moved.linkIds), data: to })
+    // Lot 36 : les prix gardent leur source ; ceux que l'absorbée tenait
+    // déjà d'une autre fusion gardent la leur.
+    await tx.priceEvent.updateMany({
+      where: from(moved.stampedPriceEventIds),
+      data: {
+        mergedFrom: plan.absorb.listing.title,
+        linkId: moved.linkIds.length === 1 ? (moved.linkIds[0] ?? null) : null,
+      },
+    })
+    await tx.priceEvent.updateMany({
+      where: from(moved.priceEventIds),
+      data: to,
+    })
+    await tx.scenario.updateMany({ where: from(moved.scenarioIds), data: to })
+    await tx.rentComparable.updateMany({
+      where: from(moved.comparableIds),
+      data: to,
+    })
     await tx.listingCheck.updateMany({ where: from(moved.checkIds), data: to })
-    await tx.visit.updateMany({ where: from(moved.visitIds), data: to })
+    await this.moveDated(tx, moved, absorbId, keepId)
     await tx.offer.updateMany({ where: from(moved.offerIds), data: to })
-    await tx.opinion.updateMany({ where: from(moved.opinionIds), data: to })
+    for (const { id, text } of plan.opinionTexts) {
+      await tx.opinion.update({ where: { id }, data: { text } })
+    }
     await tx.agencyRequest.updateMany({
       where: from(moved.agencyRequestIds),
       data: to,
@@ -838,7 +1899,40 @@ export class ListingMergeService {
     if (moved.contact) {
       await tx.listingContact.update({
         where: { listingId: absorbId },
-        data: to,
+        data: { ...to, agencyName: plan.contactAgency },
+      })
+    }
+    if (moved.contactFields.length) {
+      const source = await tx.listingContact.findUniqueOrThrow({
+        where: { listingId: absorbId },
+      })
+      await tx.listingContact.update({
+        where: { listingId: keepId },
+        data: pickFields(source, moved.contactFields),
+      })
+    }
+    const renovationItemIds: string[] = []
+    if (plan.renovation) {
+      const row = await tx.renovation.update({
+        where: { listingId: keepId },
+        data: columnsAfter(plan.renovation.changes),
+        select: { id: true },
+      })
+      const items = plan.renovation.takeItems
+        ? (plan.absorb.listing.renovation?.items ?? [])
+        : []
+      for (const { label, amount, position } of items) {
+        const item = await tx.renovationItem.create({
+          data: { renovationId: row.id, label, amount, position },
+          select: { id: true },
+        })
+        renovationItemIds.push(item.id)
+      }
+    }
+    if (Object.keys(moved.rentalPlanChanges).length) {
+      await tx.rentalPlan.update({
+        where: { listingId: keepId },
+        data: columnsAfter(moved.rentalPlanChanges),
       })
     }
     if (moved.renovation) {
@@ -848,6 +1942,16 @@ export class ListingMergeService {
       await tx.rentalPlan.update({ where: { listingId: absorbId }, data: to })
     }
     await tx.listingDraft.updateMany({ where: from(moved.draftIds), data: to })
+    // Lot 34 : la trace de l'annonce absorbée est reconnue, liée à la gardée :
+    // l'exploration ne la reproposera pas, même la fiche supprimée.
+    await tx.listingDraft.updateMany({
+      where: { id: absorbId, listingId: keepId },
+      data: {
+        status: 'merged',
+        decidedAt: new Date(),
+        decidedById: member.id,
+      },
+    })
     await tx.explorationCandidate.updateMany({
       where: from(moved.explorationLineIds),
       data: to,
@@ -863,32 +1967,80 @@ export class ListingMergeService {
       })
       sellerIds.push(created.id)
     }
-    return sellerIds
+    return { sellerIds, renovationItemIds }
+  }
+
+  /**
+   * Les visites et les avis changent de fiche sans changer de date : une
+   * écriture gardée hors ligne (mode visite) porte la date lue.
+   */
+  private async moveDated(
+    tx: Tx,
+    moved: Pick<MergeMoved, 'visitIds' | 'opinionIds'>,
+    fromId: string,
+    toId: string
+  ): Promise<void> {
+    await tx.$executeRaw`
+      UPDATE "app"."visits" SET "listing_id" = ${toId}
+      WHERE "id" = ANY(${moved.visitIds}) AND "listing_id" = ${fromId}`
+    await tx.$executeRaw`
+      UPDATE "app"."opinions" SET "listing_id" = ${toId}
+      WHERE "id" = ANY(${moved.opinionIds}) AND "listing_id" = ${fromId}`
   }
 
   /** Rend à la fiche absorbée ce qui en était venu et qui est encore sur la fiche gardée. */
   private async moveBack(
     tx: Tx,
-    keptId: string,
+    kept: EvaluatedListing,
     absorbedId: string,
     moved: MergeMoved
   ): Promise<void> {
+    const keptId = kept.listing.id
     const to = { listingId: absorbedId }
+    const trace = moved.absorbedTrace
     const from = (list: readonly string[]) => ({
       id: { in: [...list] },
       listingId: keptId,
     })
     await tx.listingLink.updateMany({ where: from(moved.linkIds), data: to })
+    await tx.priceEvent.updateMany({
+      where: from(moved.stampedPriceEventIds),
+      data: { mergedFrom: null, linkId: null },
+    })
+    await tx.priceEvent.updateMany({
+      where: from(moved.priceEventIds),
+      data: to,
+    })
+    await tx.scenario.updateMany({ where: from(moved.scenarioIds), data: to })
+    await tx.rentComparable.updateMany({
+      where: from(moved.comparableIds),
+      data: to,
+    })
     await tx.listingCheck.updateMany({ where: from(moved.checkIds), data: to })
-    await tx.visit.updateMany({ where: from(moved.visitIds), data: to })
+    await this.moveDated(tx, moved, keptId, absorbedId)
     await tx.offer.updateMany({ where: from(moved.offerIds), data: to })
-    await tx.opinion.updateMany({ where: from(moved.opinionIds), data: to })
+    for (const { id, appended } of moved.opinionNotes) {
+      const opinion = await tx.opinion.findUnique({ where: { id } })
+      if (!opinion) continue
+      const text = withoutMergedNotes(opinion.text, appended) ?? ''
+      if (text !== opinion.text) {
+        await tx.opinion.update({ where: { id }, data: { text } })
+      }
+    }
     await tx.agencyRequest.updateMany({
       where: from(moved.agencyRequestIds),
       data: to,
     })
     await tx.task.updateMany({ where: from(moved.taskIds), data: to })
     await tx.listingDraft.updateMany({ where: from(moved.draftIds), data: to })
+    await tx.listingDraft.updateMany({
+      where: { id: absorbedId, listingId: absorbedId },
+      data: {
+        status: trace?.status ?? 'accepted',
+        decidedAt: trace?.decidedAt ? new Date(trace.decidedAt) : null,
+        decidedById: trace?.decidedById ?? null,
+      },
+    })
     await tx.explorationCandidate.updateMany({
       where: from(moved.explorationLineIds),
       data: to,
@@ -899,8 +2051,53 @@ export class ListingMergeService {
     if (moved.contact) {
       await tx.listingContact.updateMany({
         where: { listingId: keptId },
-        data: to,
+        data: { ...to, agencyName: null },
       })
+    }
+    if (moved.contactFields.length) {
+      const [own, other] = await Promise.all([
+        tx.listingContact.findUnique({ where: { listingId: keptId } }),
+        tx.listingContact.findUnique({ where: { listingId: absorbedId } }),
+      ])
+      const back = moved.contactFields.filter(
+        field =>
+          own &&
+          other &&
+          own[field as keyof typeof own] === other[field as keyof typeof other]
+      )
+      if (back.length) {
+        await tx.listingContact.update({
+          where: { listingId: keptId },
+          data: Object.fromEntries(back.map(field => [field, null])),
+        })
+      }
+    }
+    const { renovation, rentalPlan } = kept.listing
+    if (renovation) {
+      const data = columnsBack(
+        renovation,
+        moved.renovationChanges,
+        moved.renovationNotes
+      )
+      if (Object.keys(data).length) {
+        await tx.renovation.update({ where: { listingId: keptId }, data })
+      }
+      await tx.renovationItem.deleteMany({
+        where: {
+          id: { in: moved.renovationItemIds },
+          renovation: { listingId: keptId },
+        },
+      })
+    }
+    if (rentalPlan) {
+      const data = columnsBack(
+        rentalPlan,
+        moved.rentalPlanChanges,
+        moved.rentalPlanNotes
+      )
+      if (Object.keys(data).length) {
+        await tx.rentalPlan.update({ where: { listingId: keptId }, data })
+      }
     }
     if (moved.renovation) {
       await tx.renovation.updateMany({ where: { listingId: keptId }, data: to })
@@ -911,23 +2108,135 @@ export class ListingMergeService {
   }
 }
 
-/** Les champs du bien qu'une fusion peut compléter, lus sur une annonce vue. */
-function fieldValues(item: EvaluatedListing): MergeFieldValues {
-  const listing = item.listing as unknown as Record<string, unknown>
+/** Les champs du bien qu'une fusion peut compléter, lus sur une annonce. */
+export function mergeFieldValues(listing: ListingDto): MergeFieldValues {
+  const values = listing as unknown as Record<string, unknown>
   return Object.fromEntries(
-    MERGE_FILL_FIELDS.map(field => [field, listing[field]])
+    MERGE_FILL_FIELDS.map(field => [field, values[field]])
   )
+}
+
+const pickFields = (row: object, fields: readonly string[]) =>
+  Object.fromEntries(
+    fields.map(field => [field, (row as Record<string, unknown>)[field]])
+  )
+
+/** Les colonnes complétées par une fusion, telles qu'elles deviennent. */
+const columnsAfter = (changes: MergedDetails['changes']) =>
+  Object.fromEntries(
+    Object.entries(changes).map(([field, { after }]) => [field, after])
+  )
+
+/** Les mêmes à l'annulation : celles qui n'ont pas été retouchées depuis. */
+function columnsBack(
+  current: object,
+  changes: MergeMoved['replaced'],
+  notesAppended: string | null
+): Record<string, unknown> {
+  const now = current as Record<string, unknown>
+  const back: Record<string, unknown> = {}
+  for (const [field, { before, after }] of Object.entries(changes)) {
+    if (field === 'notes') {
+      const notes = now.notes as string | null
+      back.notes = notesAppended
+        ? withoutMergedNotes(notes, notesAppended)
+        : notes
+    } else if (JSON.stringify(now[field]) === JSON.stringify(after)) {
+      back[field] = before
+    }
+  }
+  return back
+}
+
+const DATE_COLUMNS = new Set(['publishedAt', 'dpeDate'])
+
+/** Une valeur du contrat, telle que la colonne la reçoit. */
+function storedValue(field: string, value: unknown): unknown {
+  return DATE_COLUMNS.has(field) && typeof value === 'string'
+    ? new Date(value)
+    : value
+}
+
+const pairKey = (pair: { listingAId: string; listingBId: string }): string =>
+  `${pair.listingAId}_${pair.listingBId}`
+
+/** Un repère et sa précision, pour savoir s'il a bougé depuis la fusion. */
+const placeMark = (
+  location: Pick<ListingDto['location'], 'point' | 'precision'>
+): string => JSON.stringify([location.point?.coordinates, location.precision])
+
+/** Ce que l'annulation remet du lieu de la fiche gardée, s'il n'a pas été corrigé depuis. */
+function locationBack(moved: MergeMoved['location'], keep: ListingDto) {
+  if (!moved) return null
+  const now = keep.location as unknown as Record<string, unknown>
+  const same = (field: string): boolean =>
+    (now[field] ?? null) === (moved.after[field] ?? null)
+  const fields = MERGE_LOCATION_TEXTS.filter(field => field in moved.after)
+  if (moved.take) {
+    // Un repère replacé depuis (autre adresse, point posé) reste.
+    if (!fields.every(same) || placeMark(keep.location) !== moved.mark) {
+      return null
+    }
+    return {
+      take: true,
+      texts: moved.before,
+      placement: moved.placement,
+      place: moved.place,
+    }
+  }
+  return {
+    take: false,
+    texts: Object.fromEntries(
+      fields.filter(same).map(field => [field, moved.before[field] ?? null])
+    ),
+    placement: null,
+    place: null,
+  }
+}
+
+/** Ce que la fiche absorbée disait et que la fusion ne retient pas (journal). */
+function notRetainedLines(plan: MergePlan) {
+  const keep = plan.keep.listing.location.addressRaw
+  const other = plan.absorb.listing.location.addressRaw
+  return [
+    ...plan.fieldPlan.differences,
+    ...(plan.rentalPlan?.differences ?? []),
+    ...(plan.left.contactLeft
+      ? [
+          {
+            field: 'contact',
+            label: 'Contact de l’annonceur',
+            kept: 'celui de cette fiche',
+            other: 'non repris',
+          },
+        ]
+      : []),
+    ...(keep && other && keep !== other
+      ? [
+          plan.location.take
+            ? {
+                field: 'addressRaw',
+                label: 'Adresse',
+                kept: other,
+                other: keep,
+              }
+            : { field: 'addressRaw', label: 'Adresse', kept: keep, other },
+        ]
+      : []),
+  ]
 }
 
 function factsOf(
   item: EvaluatedListing,
   visits: number,
-  opinions: number
+  opinions: number,
+  agencyRequests: number
 ): MergeListingFacts {
   return {
     id: item.listing.id,
     title: item.listing.title,
     status: item.listing.status,
+    neverKept: item.neverKept,
     createdAt: item.listing.createdAt,
     mergedIntoId: item.mergedInto?.id ?? null,
     locationPrecision: item.listing.location.precision,
@@ -937,7 +2246,9 @@ function factsOf(
       offers: item.offers.length,
       opinions,
       tasks: item.tasks.length,
+      agencyRequests,
     },
+    filledFields: mergeFilledFields(mergeFieldValues(item.listing)),
   }
 }
 

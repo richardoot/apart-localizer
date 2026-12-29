@@ -12,6 +12,7 @@ import {
   outboxSummary,
   outcomeOf,
   releaseHolds,
+  redirectListing,
   resolveVisitRef,
   retryEntry,
   succeed,
@@ -47,7 +48,10 @@ export interface OutboxDeps {
 }
 
 const defaultApi: OutboxApi = {
-  tasks: { update: (l, t, u) => api.tasks.update(l, t, u) },
+  tasks: {
+    update: (l, t, u) => api.tasks.update(l, t, u),
+    list: async l => (await api.listings.get(l)).tasks,
+  },
   visits: {
     list: l => api.visits.list(l),
     get: (l, v) => api.visits.get(l, v),
@@ -238,6 +242,16 @@ function createOutbox(deps: OutboxDeps = {}) {
         } catch (error) {
           const status = statusOf(error)
           if (isNetworkError(error)) reachable.value = false
+          // Lot 36 : l'annonce a été fusionnée depuis ; la suite part sur la
+          // fiche gardée, à commencer par cette écriture.
+          const { listingId } = entry.op
+          const keptId =
+            error instanceof ApiError ? error.mergedIntoId : undefined
+          if (keptId && keptId !== listingId) {
+            data.value = redirectListing(data.value, listingId, keptId)
+            await persist()
+            continue
+          }
           data.value = fail(
             data.value,
             entry.id,

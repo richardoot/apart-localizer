@@ -3,7 +3,7 @@
   import { cardClasses } from '@/lib/ui'
   import { computed } from 'vue'
   import type { Assumptions, ListingMetrics } from '@apart/contracts'
-  import { costShares } from '@apart/domain'
+  import { costShares, knownMetrics, priceKnown } from '@apart/domain'
   import type { CostShareKey, MonthlyPaymentSplit } from '@apart/domain'
   import DefinitionButton from '@/components/ui/DefinitionButton.vue'
   import {
@@ -20,6 +20,7 @@
    * l'emprunt et la mensualité, dont l'assurance (`monthlyPaymentSplit`).
    */
   const props = defineProps<{
+    /** Tels que calculés : ce qui n'a pas de sens sans prix se lit « — ». */
     metrics: ListingMetrics
     assumptions: Assumptions | null
     payment: MonthlyPaymentSplit | null
@@ -28,7 +29,10 @@
   }>()
   const emit = defineEmits<{ works: [] }>()
 
-  const shares = computed(() => costShares(props.metrics))
+  const known = computed(() => knownMetrics(props.metrics))
+  const shares = computed(() =>
+    priceKnown(props.metrics) ? costShares(props.metrics) : []
+  )
   const BAR: Record<CostShareKey, string> = {
     price: 'bg-accent',
     notary: 'bg-accent/50',
@@ -54,7 +58,7 @@
       <strong
         class="font-display text-[28px] leading-none font-bold tabular-nums"
         data-testid="total-cost"
-        >{{ formatEuros(metrics.totalCost) }}</strong
+        >{{ formatEuros(known.totalCost) }}</strong
       >
       <span class="inline-flex items-center gap-1.5 text-sm text-muted"
         >coût tout compris <DefinitionButton term="total_cost"
@@ -83,7 +87,7 @@
           <span aria-hidden="true" :class="[swatch, BAR.price]" />Prix affiché
         </dt>
         <dd class="m-0 font-semibold">
-          {{ formatEuros(metrics.price) }}
+          {{ formatEuros(known.price) }}
           <span
             v-if="feesAmount"
             class="block text-xs font-normal text-muted"
@@ -101,8 +105,13 @@
           <DefinitionButton term="notary_fees" />
         </dt>
         <dd class="m-0 font-semibold">
-          <span v-if="metrics.notaryFeesDetail.estimated">≈ </span
-          >{{ formatEuros(metrics.notaryFees) }}
+          <span
+            v-if="
+              known.notaryFeesDetail.estimated &&
+              Number.isFinite(known.notaryFees)
+            "
+            >≈ </span
+          >{{ formatEuros(known.notaryFees) }}
         </dd>
       </div>
       <div class="grid content-start gap-0.5" data-row="renovation">
@@ -110,7 +119,7 @@
           <span aria-hidden="true" :class="[swatch, BAR.renovation]" />Travaux
         </dt>
         <dd class="m-0 font-semibold">
-          {{ formatEuros(metrics.renovationTotal) }} ·
+          {{ formatEuros(known.renovationTotal) }} ·
           <UiButton
             variant="link"
             class="font-normal"
@@ -122,7 +131,7 @@
         </dd>
       </div>
       <div
-        v-if="metrics.furnitureValue > 0"
+        v-if="known.furnitureValue > 0"
         class="grid content-start gap-0.5"
         data-row="furniture"
       >
@@ -130,7 +139,7 @@
           <span aria-hidden="true" :class="[swatch, BAR.furniture]" />Mobilier
         </dt>
         <dd class="m-0 font-semibold">
-          {{ formatEuros(metrics.furnitureValue) }}
+          {{ formatEuros(known.furnitureValue) }}
         </dd>
       </div>
       <div class="grid content-start gap-0.5" data-row="loan">
@@ -142,11 +151,11 @@
         </dt>
         <dd class="m-0 font-semibold">
           <span data-testid="loan-amount">{{
-            formatEuros(metrics.loanAmount)
+            formatEuros(known.loanAmount)
           }}</span>
           →
           <span data-testid="monthly-payment">{{
-            formatEurosPerMonth(metrics.monthlyPayment)
+            formatEurosPerMonth(known.monthlyPayment)
           }}</span>
           <span
             v-if="assumptions"

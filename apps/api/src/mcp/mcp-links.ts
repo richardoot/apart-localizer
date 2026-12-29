@@ -16,9 +16,12 @@ import {
   linkStateText,
   priceGapText,
   sellerText,
+  shown,
 } from '@apart/domain'
 import type { McpToolContext } from './mcp-tools'
 import { describeCriteriaChanges, describeListing } from './mcp-tools'
+import { writtenListing } from './mcp-compact'
+import { toolConfig } from './mcp-catalog'
 import { answer, dataResult, writeRefusal } from './tool-results'
 
 /**
@@ -64,7 +67,7 @@ export function describeLinksAndSeller(
     `Vendeur : ${sellerText(l)}${l.sellerType === 'unknown' ? ' (à relever sur la page, jamais deviné)' : ''}.`,
     item.links.length
       ? `Liens (${linkCountText(item.links)}) :`
-      : 'Aucun lien : ajoutez celui de la page avec add_listing_link.',
+      : 'Aucun lien : ajoute celui de la page avec add_listing_link.',
     ...item.links.map(link => describeLink(link, item.links, now)),
   ].join('\n')
 }
@@ -74,7 +77,7 @@ export function describeLinkWrite(result: ListingLinkWriteResult): string {
   return [
     `${result.summary}${result.link ? ` [lien ${result.link.id}]` : ''}.`,
     result.priceProposal
-      ? `${result.priceProposal.text} Non appliqué : le prix de la fiche a été saisi à la main ; proposez-le au membre (update_listing ou record_price_change après son accord).`
+      ? `${result.priceProposal.text} Non appliqué : le prix de la fiche a été saisi à la main ; propose-le au membre (update_listing ou record_price_change après son accord).`
       : null,
     `Annonce : ${describeListing(result.listing)}`,
     describeCriteriaChanges(result.listing.criteriaChanges),
@@ -90,20 +93,7 @@ export function registerLinkTools(
 ): void {
   server.registerTool(
     'add_listing_link',
-    {
-      title: 'Ajouter un lien (même annonce, autre portail)',
-      description:
-        "Rattache à une annonce enregistrée le lien de la MÊME annonce sur un autre portail (Leboncoin, SeLoger, Bien'ici, PAP, Logic-Immo, site d'agence), que VOUS avez lue dans le navigateur de l'utilisateur. N'appelez cet outil que si l'agence ET la référence lues sur la page sont celles de la fiche (get_listing : vendeur, référence) ; une référence seule ne suffit pas, et pour un particulier (pas de référence) ou au moindre doute, déposez l'annonce dans « À valider » avec record_exploration. " +
-        "Donnez `url`, ce que la page affiche : `price` (prix affiché sur ce portail), `sellerType` (agency, mandatary, private), `sellerName` (agence ou réseau, jamais le nom d'une personne), `reference` (« Réf. EX-2041 »), `externalId` (numéro de l'annonce sur ce portail), `publishedAt`, `evidence` (extrait court qui prouve que c'est la même : référence, prix ; 500 caractères, téléphones et e-mails masqués), `online` (vrai par défaut) ; `portal` est reconnu d'après le lien. Garde-fou : `expectedUpdatedAt` (lu avec get_listing). " +
-        'Le lien rejoint « Où la trouver » ; le prix de la fiche devient le plus bas des liens en ligne (un changement de prix ordinaire, historique compris ; jamais à la place d’un prix saisi à la main : il est alors proposé) ; un écart entre portails est noté dans l’Historique de la fiche (« +5 000 € : frais inclus ? »), jamais résolu ; le vendeur et la référence lus complètent la fiche s’ils étaient inconnus ; l’autre membre est prévenu. Refusé (réponse lisible) si le lien est déjà celui d’une autre annonce (son nom est donné), déjà sur cette fiche (vérifiez-le avec apply_listing_check et linkId), ou si l’agence ou la référence lues contredisent la fiche. Le serveur ne télécharge jamais la page. Aucune suppression. Portée listings:write.',
-      inputSchema: McpAddListingLinkInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
-    },
+    toolConfig('add_listing_link', McpAddListingLinkInputSchema),
     async ({ listingId, ...input }) =>
       answer(async () => {
         const denied = writeRefusal(ctx.scopes)
@@ -113,7 +103,10 @@ export function registerLinkTools(
           origin: 'claude',
           strictSeller: true,
         })
-        return dataResult(describeLinkWrite(result), result)
+        return dataResult(describeLinkWrite(shown(result)), {
+          ...result,
+          listing: writtenListing(result.listing),
+        })
       })
   )
 }

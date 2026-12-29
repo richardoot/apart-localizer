@@ -69,7 +69,11 @@ export interface DemoExploration {
   lines: DemoExplorationLine[]
 }
 
-/** Un brouillon né d'une exploration (en attente, écarté ou, lot 18, reconnu et rattaché d'office). */
+/**
+ * Une annonce trouvée par une exploration : à valider (`pending`), écartée à
+ * cette étape (`dismissed`) ou, lot 18, reconnue et rattachée d'office
+ * (`merged`). Lot 34 : les deux premières sont de vraies annonces.
+ */
 export interface DemoExplorationDraft {
   id: string
   explorationId: string
@@ -120,6 +124,8 @@ interface Context {
     channel: 'mcp' | 'web'
     action: string
     listingKey: string | null
+    foundId?: string | null
+    before?: Record<string, unknown> | null
     after?: Record<string, unknown> | null
   }) => void
 }
@@ -359,14 +365,11 @@ export function buildDemoExplorations(ctx: Context): {
     at: at(8, 21),
     actor: 'demo2',
     channel: 'web',
-    action: 'draft.dismissed',
+    action: 'listing.status_changed',
     listingKey: null,
-    after: {
-      draftId: oldDraftId,
-      url: rdc.url,
-      origin: 'exploration',
-      reason: 'rez-de-chaussée sur rue',
-    },
+    foundId: oldDraftId,
+    before: { status: 'to_validate' },
+    after: { status: 'discarded', reason: 'rez-de-chaussée sur rue' },
   })
 
   // L'exploration d'hier, à midi : toutes les sortes de lignes.

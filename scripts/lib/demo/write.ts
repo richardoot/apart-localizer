@@ -14,6 +14,8 @@ import {
   CriteriaMatchService,
   fitRuleOf,
 } from '../../../apps/api/src/listings/criteria-match.service.js'
+import { foundQuestions } from '../../../apps/api/src/listings/found-listings.service.js'
+import { insertListing } from '../../../apps/api/src/listings/listing-writes.js'
 import { NotificationQueueService } from '../../../apps/api/src/notifications/notification-queue.service.js'
 import type { PrismaService } from '../../../apps/api/src/prisma/prisma.service.js'
 import { currentAssumptions } from './dataset.js'
@@ -36,8 +38,8 @@ import { demoId } from './ids.js'
  *    par le module geo de l'API (le SQL géographique n'est écrit que là),
  *    adéquation aux critères (lot 14 : mesures PostGIS et décision de
  *    `domain` par le service de l'API, dans la transaction), lot 16 :
- *    explorations fictives, leurs brouillons et les lignes de leur compte
- *    rendu, journal et notifications (règles de `domain`) ; lot 18 : les
+ *    explorations fictives, les annonces qu'elles ont trouvées (lot 34 : à
+ *    valider ou écartées, écrites comme l'API) et leur compte rendu, journal et notifications (règles de `domain`) ; lot 18 : les
  *    liens de chaque annonce sur les portails, le vendeur, le lien
  *    rattaché d'office par une exploration ; lot 20 : les critères des
  *    avis de l'espace (huit par défaut et un ajouté), les notes par critère
@@ -63,9 +65,11 @@ export interface DemoSeedReport {
   criteriaMatches: number
   /** Lot 14 : lignes d'adéquation par niveau (critère × annonce). */
   criteriaFit: CriteriaFitCounts
-  /** Lot 16 : explorations fictives, et brouillons « À valider » (e-mail et explorations). */
+  /** Lot 16 : explorations fictives. */
   explorations: number
-  drafts: number
+  /** Lot 34 : annonces trouvées (e-mail et explorations) : à valider, écartées à cette étape. */
+  toValidate: number
+  foundDiscarded: number
   activity: number
   notifications: number
   /** Les autres espaces, avant et après (identiques, sinon la transaction est annulée). */
@@ -183,6 +187,45 @@ export async function writeDemoDataset(
           opinionScores:
             counts.opinionScores +
             listing.opinions.reduce((n, o) => n + o.scores.length, 0),
+        }
+      }
+
+      // Lot 34 : les annonces trouvées, par l'écriture de l'API (lien,
+      // vendeur, premier prix, question « même bien ? », jamais gardées).
+      const found = foundListings(dataset)
+      for (const f of found) {
+        await insertListing(tx, {
+          id: f.id,
+          workspaceId,
+          memberId: null,
+          listing: {
+            ...f.input,
+            url: f.url,
+            status: f.discarded ? 'discarded' : 'to_validate',
+            discardReason: f.discarded?.reason ?? null,
+          },
+          placement: null,
+          provenance: 'listing',
+          channel: f.channel,
+          linkOrigin: f.linkOrigin,
+          tasks: [],
+          neverKept: true,
+          ask: f.discarded ? [] : foundQuestions(f.duplicates),
+          createdAt: new Date(f.receivedAt),
+        })
+        await tx.listing.update({
+          where: { id: f.id },
+          data: {
+            updatedAt: new Date(f.discarded?.at ?? f.receivedAt),
+            discardedAt: f.discarded ? new Date(f.discarded.at) : null,
+          },
+        })
+        if (f.input.location.point) {
+          await geo.setListingPoint(
+            f.id,
+            f.input.location.point,
+            f.input.location.precision
+          )
         }
       }
 
@@ -361,6 +404,14 @@ export async function writeDemoDataset(
       // annonces aux critères dans la transaction (mesures PostGIS, décision
       // de `domain`) ; les lignes et le journal sont datés comme le jeu.
       const listingsById = new Map(dataset.listings.map(l => [l.id, l]))
+      const datedById = new Map<string, FitTarget>([
+        ...dataset.listings.map((l): [string, FitTarget] => [l.id, l]),
+        // Lot 34 : comparées aussi, sans ligne au journal.
+        ...found.map((f): [string, FitTarget] => [
+          f.id,
+          { id: f.id, key: null, createdAt: f.receivedAt },
+        ]),
+      ])
       const criteriaRows = await tx.searchCriteria.findMany({
         where: { workspaceId, active: true },
         orderBy: { createdAt: 'asc' },
@@ -384,7 +435,7 @@ export async function writeDemoDataset(
       const criteriaFit = { ...EMPTY_FIT_COUNTS }
       let criteriaMatches = 0
       for (const { row, fits } of computed) {
-        const listing = listingsById.get(row.id)
+        const listing = datedById.get(row.id)
         if (!listing) continue
         let latest = new Date(listing.createdAt)
         for (const c of dataset.criteria) {
@@ -410,12 +461,12 @@ export async function writeDemoDataset(
           criteriaFit[fit.level]++
           if (fit.level === 'out') continue
           criteriaMatches++
-          if (listing.createdAt > c.createdAt) {
+          if (listing.key && listing.createdAt > c.createdAt) {
             matchActivity.push({
               id: demoId(`activity:match:${c.key}:${listing.key}`),
               at: at.toISOString(),
-              actor: listing.createdBy,
-              channel: listing.channel,
+              actor: listing.createdBy ?? null,
+              channel: listing.channel ?? 'web',
               action: 'criteria.matched',
               listingKey: listing.key,
               before: {
@@ -475,7 +526,9 @@ export async function writeDemoDataset(
           id: d.id,
           workspaceId,
           origin: 'email' as const,
-          status: 'pending' as const,
+          // La trace de l'annonce, sous le même identifiant (ADR 0052).
+          status: 'accepted' as const,
+          listingId: d.id,
           extractedBy: 'parser' as const,
           input: json(d.input),
           duplicates: json([]),
@@ -488,7 +541,7 @@ export async function writeDemoDataset(
         })),
       })
 
-      // Lot 16 : les explorations fictives, leurs brouillons et leurs lignes.
+      // Lot 16 : les explorations fictives, leurs traces et leurs lignes.
       await tx.exploration.createMany({
         data: dataset.explorations.map(e => ({
           id: e.id,
@@ -511,7 +564,7 @@ export async function writeDemoDataset(
           id: d.id,
           workspaceId,
           origin: 'exploration' as const,
-          status: d.status,
+          status: d.status === 'merged' ? 'merged' : 'accepted',
           extractedBy: 'claude' as const,
           input: json(d.input),
           duplicates: json(d.duplicates),
@@ -526,7 +579,7 @@ export async function writeDemoDataset(
           decidedById: d.decidedBy ? idOf(d.decidedBy) : null,
           decidedAt: d.decidedAt ? new Date(d.decidedAt) : null,
           // Lot 18 : reconnu et rattaché d'office à une annonce suivie.
-          listingId: d.listingId,
+          listingId: d.status === 'merged' ? d.listingId : d.id,
           attachedLinkId: d.attachedLinkId,
           attachedAt: d.attachedAt ? new Date(d.attachedAt) : null,
           mergedCheckId: d.mergedCheckId,
@@ -540,8 +593,7 @@ export async function writeDemoDataset(
           workspaceId,
           listingId: d.listingKey
             ? (listingIdByKey.get(d.listingKey) ?? null)
-            : null,
-          draftId: d.draftId,
+            : d.foundId,
           authorId: idOf(d.author),
           choice: d.choice,
           reason: d.reason,
@@ -593,7 +645,7 @@ export async function writeDemoDataset(
             level: line.level,
             listingId: line.listingKey
               ? (listingIdByKey.get(line.listingKey) ?? null)
-              : null,
+              : line.draftId,
             draftId: line.draftId,
             excerpt: line.excerpt,
           }))
@@ -604,13 +656,15 @@ export async function writeDemoDataset(
       const activity = [...dataset.activity, ...matchActivity].sort(
         (a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id)
       )
-      const listingIdOf = (key: string | null) =>
-        key ? (dataset.listings.find(l => l.key === key)?.id ?? null) : null
+      const listingIdOf = (a: DemoActivity) =>
+        a.listingKey
+          ? (dataset.listings.find(l => l.key === a.listingKey)?.id ?? null)
+          : (a.foundId ?? null)
       await tx.activityLog.createMany({
         data: activity.map(a => ({
           id: a.id,
           workspaceId,
-          listingId: listingIdOf(a.listingKey),
+          listingId: listingIdOf(a),
           actorMemberId: a.actor ? idOf(a.actor) : null,
           channel: a.channel,
           action: a.action,
@@ -629,7 +683,7 @@ export async function writeDemoDataset(
       const sinceOf = new Map(dataset.members.map(m => [m.id, m.whatsNewSince]))
       const notifications: Prisma.NotificationCreateManyInput[] = []
       for (const a of activity) {
-        const listingId = listingIdOf(a.listingKey)
+        const listingId = listingIdOf(a)
         const event = {
           action: a.action,
           channel: a.channel,
@@ -639,11 +693,14 @@ export async function writeDemoDataset(
           listingId,
         }
         const listingTitle = listingId
-          ? (listingsById.get(listingId)?.input.title ?? null)
+          ? (listingsById.get(listingId)?.input.title ??
+            found.find(f => f.id === listingId)?.input.title ??
+            null)
           : null
         for (const draft of notificationsForActivity(event, {
           members,
           listingTitle,
+          listingNeverKept: found.some(f => f.id === listingId),
         })) {
           const since = sinceOf.get(draft.recipientId) ?? a.at
           notifications.push({
@@ -684,16 +741,59 @@ export async function writeDemoDataset(
         criteriaMatches,
         criteriaFit,
         explorations: dataset.explorations.length,
-        drafts: dataset.drafts.length + dataset.explorationDrafts.length,
+        toValidate: found.filter(f => !f.discarded).length,
+        foundDiscarded: found.filter(f => f.discarded).length,
         activity: activity.length,
         notifications: notifications.length,
         otherWorkspaces: after,
         agencyRequests: dataset.agencyRequests.length,
-        links: dataset.listings.reduce((n, l) => n + l.links.length, 0),
+        links:
+          dataset.listings.reduce((n, l) => n + l.links.length, 0) +
+          found.length,
       }
     },
     { timeout: 120_000, maxWait: 10_000 }
   )
+}
+
+/** Ce que l'adéquation date : une annonce suivie, ou trouvée (sans clé). */
+interface FitTarget {
+  id: string
+  key: string | null
+  createdAt: string
+  createdBy?: DemoHandle
+  channel?: DemoListing['channel']
+}
+
+/** Lot 34 : les annonces à valider ou écartées à cette étape, d'où qu'elles viennent. */
+function foundListings(dataset: DemoDataset) {
+  return [
+    ...dataset.drafts.map(d => ({
+      id: d.id,
+      input: d.input,
+      url: d.url,
+      receivedAt: d.receivedAt,
+      channel: 'system' as const,
+      linkOrigin: 'email' as const,
+      duplicates: [],
+      discarded: null,
+    })),
+    ...dataset.explorationDrafts
+      .filter(d => d.status !== 'merged')
+      .map(d => ({
+        id: d.id,
+        input: d.input,
+        url: d.url,
+        receivedAt: d.receivedAt,
+        channel: 'mcp' as const,
+        linkOrigin: 'exploration' as const,
+        duplicates: d.duplicates,
+        discarded:
+          d.status === 'dismissed'
+            ? { reason: d.dismissReason, at: d.decidedAt ?? d.receivedAt }
+            : null,
+      })),
+  ]
 }
 
 async function otherWorkspaces(

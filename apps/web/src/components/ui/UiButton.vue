@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import { safeHref } from '@/lib/safe-href'
   import { computed } from 'vue'
   import type { RouteLocationRaw } from 'vue-router'
   import { buttonClasses } from '@/lib/ui'
@@ -58,7 +59,7 @@
     <slot />
     <UiIcon v-if="iconRight" :name="iconRight" />
   </RouterLink>
-  <a v-else-if="href !== undefined" :href="href" :class="classes">
+  <a v-else-if="href !== undefined" :href="safeHref(href)" :class="classes">
     <UiIcon v-if="icon" :name="icon" />
     <slot />
     <UiIcon v-if="iconRight" :name="iconRight" />

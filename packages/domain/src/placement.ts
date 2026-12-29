@@ -951,6 +951,79 @@ export function placementImproves(
   return !samePoint(current.point, next.point) || !sameArea
 }
 
+/** Vrai si le repère proposé est moins précis que le repère actuel. */
+export function lessPrecisePlacement(
+  current: { point: Point | null; precision: LocationPrecision | null },
+  next: { precision: LocationPrecision }
+): boolean {
+  return (
+    current.point !== null &&
+    current.precision !== null &&
+    PRECISION_RANK[next.precision] < PRECISION_RANK[current.precision]
+  )
+}
+
+/**
+ * La fiche doit-elle être géocodée quand on la complète ? Oui sans placement
+ * connu, ou avec une adresse que le géocodeur n'a pas encore reconnue ; jamais
+ * un point saisi.
+ */
+export function needsAddressLookup(location: {
+  addressRaw: string | null
+  commune: string | null
+  banId: string | null
+  placement: ListingPlacement | null
+}): boolean {
+  if (location.placement?.method === 'manual') return false
+  if (location.addressRaw?.trim()) {
+    return !location.placement || !location.banId
+  }
+  return !location.placement && Boolean(location.commune?.trim())
+}
+
+/**
+ * Un repère retrouvé en complétant une fiche remplace-t-il l'actuel ? Jamais
+ * un point saisi ni un repère plus précis ; à précision égale, seulement s'il
+ * apporte quelque chose (placement inconnu, autre point).
+ */
+export function completionReplaces(
+  current: {
+    point: Point | null
+    precision: LocationPrecision | null
+    placement: ListingPlacement | null
+  },
+  next: { point: Point; precision: LocationPrecision }
+): boolean {
+  if (!current.point) return true
+  if (current.placement?.method === 'manual') return false
+  if (lessPrecisePlacement(current, next)) return false
+  return (
+    !current.placement ||
+    current.precision !== next.precision ||
+    !samePoint(current.point, next.point)
+  )
+}
+
+/** Avant de rappeler un service externe qui n'a pas répondu, en millisecondes. */
+export const EXTERNAL_RETRY_MS = 10 * 60 * 1000
+
+/**
+ * Le géocodage et la recherche du DPE d'une annonce restent-ils à faire ?
+ * Jamais faits : oui, pour une annonce à valider (`firstTime`). Un service
+ * muet n'est pas « fait » : on le rappelle, dix minutes plus tard au plus tôt.
+ */
+export function externalLookupDue(
+  dpe: { status: string; searchedAt: string } | null | undefined,
+  now: Date,
+  options: { firstTime: boolean }
+): boolean {
+  if (!dpe) return options.firstTime
+  return (
+    dpe.status === 'unavailable' &&
+    now.getTime() - Date.parse(dpe.searchedAt) >= EXTERNAL_RETRY_MS
+  )
+}
+
 // ---------------------------------------------------------------------------
 // Textes : pastille de précision et réserves « ≈ »
 // ---------------------------------------------------------------------------

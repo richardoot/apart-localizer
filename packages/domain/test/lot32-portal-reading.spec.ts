@@ -8,7 +8,7 @@ import { ExplorationCandidateSchema, PORTAL_PHOTOS_MAX } from '@apart/contracts'
 import {
   READING_FACTS,
   candidateWarnings,
-  connectorReadingInstructions,
+  connectorInstructions,
   describeReadingGaps,
   draftInputFromCandidate,
   formatActivityValue,
@@ -99,10 +99,9 @@ describe('consignes de lecture', () => {
   })
 
   it('les instructions du serveur : ouvrir la page, tout relever, ne rien estimer', () => {
-    const text = connectorReadingInstructions()
-    expect(text).toContain('ouvre la page de l’annonce')
-    expect(text).toContain('N’invente et n’estime rien')
-    expect(text).toContain('Non relevé')
+    const text = connectorInstructions()
+    expect(text).toContain('relève TOUT ce qu’elle affiche')
+    expect(text).toContain('n’invente et n’estime rien')
     expect(text).toContain(readingChecklist())
   })
 })
@@ -189,16 +188,18 @@ describe('fusion et journal', () => {
     })
   })
 
-  it('la fiche gardée garde ses photos ; une absorbée sans photo n’apporte rien', () => {
+  it('la fiche gardée garde ses photos et reçoit les autres (lot 36) ; une absorbée sans photo n’apporte rien', () => {
     const plan = mergeFieldPlan(
       { portalPhotos: [photo(1)] },
       { portalPhotos: [photo(2), photo(3)] }
     )
     expect(plan.values).not.toHaveProperty('portalPhotos')
-    expect(plan.differences[0]).toMatchObject({
-      kept: '1 photo',
-      other: '2 photos',
-    })
+    expect(plan.differences).toEqual([])
+    expect(plan.replaced.portalPhotos?.after).toEqual([
+      photo(1),
+      photo(2),
+      photo(3),
+    ])
     expect(
       mergeFieldPlan({ portalPhotos: [photo(1)] }, { portalPhotos: [] }).fills
     ).toEqual([])

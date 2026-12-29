@@ -21,6 +21,7 @@ import { AssumptionsService } from '../assumptions/assumptions.service'
 import { Prisma } from '../generated/prisma'
 import type { Member } from '../generated/prisma'
 import { toRentComparableDto } from './study.mapper'
+import { assertListingOpen } from '../listings/merged-guard'
 
 const dec = (value: number): Prisma.Decimal => new Prisma.Decimal(value)
 
@@ -72,6 +73,7 @@ export class RentComparablesService {
     input: RentComparableInput,
     channel: ActivityChannel = 'web'
   ): Promise<RentComparableWriteResult> {
+    await assertListingOpen(this.prisma, member, listingId)
     const existing = await this.rows(member, listingId)
     if (existing.length >= RENT_COMPARABLES_MAX) {
       throw new BadRequestException(
@@ -115,6 +117,7 @@ export class RentComparablesService {
     patch: RentComparableUpdate,
     channel: ActivityChannel = 'web'
   ): Promise<RentComparableWriteResult> {
+    await assertListingOpen(this.prisma, member, listingId)
     const current = await this.find(member, listingId, comparableId)
     if (Object.keys(patch).length === 0) {
       throw new BadRequestException('Aucun champ à modifier')
@@ -148,6 +151,7 @@ export class RentComparablesService {
     listingId: string,
     comparableId: string
   ): Promise<RentComparableList> {
+    await assertListingOpen(this.prisma, member, listingId)
     const current = await this.find(member, listingId, comparableId)
     await this.prisma.$transaction(async tx => {
       await tx.rentComparable.delete({ where: { id: comparableId } })

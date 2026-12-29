@@ -16,13 +16,6 @@ import { SupabaseGuard } from '../auth/guards/supabase.guard'
 import { CurrentMember } from '../auth/decorators/current-member.decorator'
 import type { Member } from '../generated/prisma'
 import {
-  ListingDraftAcceptResultDto,
-  ListingDraftBatchAcceptDto,
-  ListingDraftBatchAcceptResultDto,
-  ListingDraftDecisionDto,
-  ListingDraftDto,
-} from '../inbound/dto/inbound.dto'
-import {
   EvaluatedListingDto,
   ListingStatusChangeDto,
 } from '../listings/dto/listing.dto'
@@ -37,6 +30,8 @@ import {
   DecisionSessionResultDto,
   DecisionSettingsUpdateDto,
   DecisionSettleDto,
+  KeepInCriteriaRequestDto,
+  KeepInCriteriaResultDto,
   WorkflowOverviewDto,
 } from './dto/decisions.dto'
 
@@ -81,7 +76,7 @@ export class DecisionsController {
   @HttpCode(200)
   @ApiOperation({
     summary:
-      'Garder ou écarter un brouillon, passer une annonce À visiter, écarter une annonce : une proposition si l’espace décide à plusieurs, sinon appliqué tout de suite',
+      'Garder ou écarter une annonce à valider, passer une annonce À visiter, écarter une annonce : une proposition si l’espace décide à plusieurs, sinon appliqué tout de suite',
   })
   @ZodResponse({ status: 200, type: DecisionResultDto })
   decide(
@@ -89,6 +84,20 @@ export class DecisionsController {
     @Body() body: DecisionInputDto
   ): Promise<DecisionResultDto> {
     return this.decisions.decide(member, body)
+  }
+
+  @Post('keep-in-criteria')
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'Garde les annonces à valider « dans les critères », sans doublon probable à trancher ; à plusieurs, une proposition par annonce et une seule notification',
+  })
+  @ZodResponse({ status: 200, type: KeepInCriteriaResultDto })
+  keepInCriteria(
+    @CurrentMember() member: Member,
+    @Body() body: KeepInCriteriaRequestDto
+  ): Promise<KeepInCriteriaResultDto> {
+    return this.decisions.keepInCriteria(member, body)
   }
 
   @Post('sessions/:sessionId/finish')
@@ -177,7 +186,7 @@ export class DecisionsController {
   @HttpCode(200)
   @ApiOperation({
     summary:
-      '« Annuler » la dernière décision d’une session : retire la proposition, la réponse, ou remet le statut de départ ; refusé quand un brouillon est devenu une annonce',
+      '« Annuler » la dernière décision d’une session : retire la proposition, la réponse, ou remet le statut de départ',
   })
   @ZodResponse({ status: 200, type: DecisionResultDto })
   undo(
@@ -188,7 +197,7 @@ export class DecisionsController {
   }
 }
 
-/** Les routes historiques du statut et des brouillons, à la même règle. */
+/** La route historique du statut, à la même règle, et le réglage de l'espace. */
 @ApiTags('decisions')
 @ApiBearerAuth()
 @UseGuards(SupabaseGuard)
@@ -213,48 +222,6 @@ export class DecisionRulesController {
   ): Promise<EvaluatedListingDto> {
     const { item } = await this.decisions.changeStatus(member, id, body)
     return item
-  }
-
-  @Post('listing-drafts/accept-in-criteria')
-  @HttpCode(200)
-  @ApiOperation({
-    summary:
-      'Lot 16 : ajoute à la liste les brouillons à valider « dans les critères », sans doublon probable à trancher ; lot 21 : à plusieurs, une proposition par brouillon et une seule notification',
-  })
-  @ZodResponse({ status: 200, type: ListingDraftBatchAcceptResultDto })
-  acceptInCriteria(
-    @CurrentMember() member: Member,
-    @Body() body: ListingDraftBatchAcceptDto
-  ): Promise<ListingDraftBatchAcceptResultDto> {
-    return this.decisions.keepInCriteria(member, body)
-  }
-
-  @Post('listing-drafts/:id/accept')
-  @HttpCode(200)
-  @ApiOperation({
-    summary:
-      'Lot 16 : « Ajouter à la liste » : l’annonce est créée depuis la fiche pré-remplie ; lot 21 : à plusieurs, une proposition, l’annonce naît à l’accord complet',
-  })
-  @ZodResponse({ status: 200, type: ListingDraftAcceptResultDto })
-  accept(
-    @CurrentMember() member: Member,
-    @Param('id', ParseUUIDPipe) id: string
-  ): Promise<ListingDraftAcceptResultDto> {
-    return this.decisions.keepDraft(member, id)
-  }
-
-  @Patch('listing-drafts/:id')
-  @ApiOperation({
-    summary:
-      "Valide (avec l'annonce créée), écarte (raison facultative ; obligatoire à plusieurs, où c'est une proposition) ou remet « à valider » un brouillon écarté ; journalisé",
-  })
-  @ZodResponse({ status: 200, type: ListingDraftDto })
-  decideDraft(
-    @CurrentMember() member: Member,
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: ListingDraftDecisionDto
-  ): Promise<ListingDraftDto> {
-    return this.decisions.decideDraft(member, id, body)
   }
 
   @Patch('workspace/decisions')

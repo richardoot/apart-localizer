@@ -134,4 +134,29 @@ describe('auth store', () => {
     expect(auth.isAuthenticated).toBe(false)
     expect(mocked.signOut).toHaveBeenCalledOnce()
   })
+
+  it('efface le tri en cours à la déconnexion, d’ici ou d’ailleurs, et rien d’autre', async () => {
+    mocked.getSession.mockResolvedValue({ data: { session: null } })
+    const fill = () => {
+      localStorage.setItem('apart.tri.s1', '{}')
+      localStorage.setItem('apart.tri.dernier.w1', '{}')
+      localStorage.setItem('apart.autre', 'x')
+    }
+    const keys = () =>
+      Object.keys(localStorage).filter(k => k.startsWith('apart.'))
+    const auth = useAuthStore()
+    await auth.initialize()
+    fill()
+    await auth.signOut()
+    expect(keys()).toEqual(['apart.autre'])
+    fill()
+    const listener = mocked.onAuthStateChange.mock.calls[0]?.[0] as (
+      event: string,
+      session: unknown
+    ) => void
+    listener('TOKEN_REFRESHED', null)
+    expect(keys()).toHaveLength(3)
+    listener('SIGNED_OUT', null)
+    expect(keys()).toEqual(['apart.autre'])
+  })
 })

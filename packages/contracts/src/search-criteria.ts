@@ -55,7 +55,7 @@ export const CriteriaFiltersSchema = z.object({
     .nullable()
     .default(null)
     .describe(
-      'Surface minimale en m² (une surface inconnue rend « à confirmer », lot 14)'
+      'Surface minimale en m² (une surface inconnue rend « à confirmer »)'
     ),
   roomsMin: z
     .number()
@@ -64,12 +64,12 @@ export const CriteriaFiltersSchema = z.object({
     .nullable()
     .default(null)
     .describe(
-      'Nombre de pièces minimal (un nombre de pièces inconnu rend « à confirmer », lot 14)'
+      'Nombre de pièces minimal (un nombre de pièces inconnu rend « à confirmer »)'
     ),
   dpeMax: DpeClassSchema.nullable()
     .default(null)
     .describe(
-      'Classe DPE la plus basse acceptée (D = A à D) ; un DPE inconnu rend « à confirmer » (lot 14)'
+      'Classe DPE la plus basse acceptée (D = A à D) ; un DPE inconnu rend « à confirmer »'
     ),
   verdicts: z
     .array(VerdictSchema)
@@ -79,7 +79,7 @@ export const CriteriaFiltersSchema = z.object({
     .array(ListingStatusSchema)
     .default([])
     .describe(
-      'Statuts comptés et montrés par le critère ; vide = statuts actifs (à étudier, à visiter, visité, offre faite, offre acceptée). Le statut ne fait pas partie de l’adéquation (lot 14)'
+      'Statuts comptés et montrés par le critère ; vide = statuts actifs (à étudier, à visiter, visité, offre faite, offre acceptée). Le statut ne fait pas partie de l’adéquation'
     ),
   maxTramDistanceMeters: z
     .number()
@@ -221,7 +221,7 @@ export const SearchCriteriaInputSchema = z.object({
   portals: CriteriaPortalsSchema.nullable()
     .default(null)
     .describe(
-      'Lot 16 : portails que Claude parcourt pour ce critère (leboncoin, seloger, bienici, pap, logicimmo) ; null = tous'
+      'Portails que Claude parcourt pour ce critère (leboncoin, seloger, bienici, pap, logicimmo) ; null = tous'
     ),
 })
 export type SearchCriteriaInput = z.infer<typeof SearchCriteriaInputSchema>

@@ -1,7 +1,7 @@
 /**
  * Lot 21, décider à plusieurs sur PostGIS réel : proposition sur une annonce
- * et sur un brouillon, accord complet qui applique, brouillon créé à l'accord
- * seulement, désaccord puis tranché, retrait, décider sans attendre,
+ * et sur une annonce à valider (lot 34), accord complet qui applique, annonce
+ * suivie à l'accord seulement, désaccord puis tranché, retrait, décider sans attendre,
  * caducité, espace à un membre, réglage réservé aux propriétaires, une seule
  * proposition ouverte, membre retiré, journal, une notification par session,
  * isolation entre espaces, export. Données fictives.
@@ -18,6 +18,7 @@ import {
 } from 'vitest'
 import request from 'supertest'
 import { ListingInputSchema } from '@apart/contracts'
+import { LegacyDraftsService } from '../src/listings/legacy-drafts.service'
 import { ListingsService } from '../src/listings/listings.service'
 import { createE2eApp, e2eIdentity } from './e2e-app'
 import type { E2eContext, E2eIdentity } from './e2e-app'
@@ -55,7 +56,8 @@ describe('Lot 21 : décider à plusieurs (e2e)', () => {
     return res.body.listing.id as string
   }
 
-  async function draft(title = '[Exemple] T2 Bastide'): Promise<string> {
+  /** Une annonce à valider : un ancien brouillon, converti à la lecture (lot 34). */
+  async function found(title = '[Exemple] T2 Bastide'): Promise<string> {
     const row = await ctx.prisma.listingDraft.create({
       data: {
         workspaceId,
@@ -70,6 +72,9 @@ describe('Lot 21 : décider à plusieurs (e2e)', () => {
         url: `https://exemple.invalid/annonces/0000000${Math.floor(Math.random() * 1000)}`,
       },
     })
+    await ctx.app
+      .get(LegacyDraftsService)
+      .ensure(workspaceId, { complete: true })
     return row.id
   }
 
@@ -580,7 +585,7 @@ describe('Lot 21 : décider à plusieurs (e2e)', () => {
 
     it('une proposition vise une annonce ou un brouillon, jamais les deux', async () => {
       const id = await listingWith()
-      const draftId = await draft()
+      const draftId = await found()
       await expect(
         ctx.prisma.decisionProposal.create({
           data: {
@@ -674,33 +679,32 @@ describe('Lot 21 : décider à plusieurs (e2e)', () => {
     })
   })
 
-  describe('sur un brouillon', () => {
-    it('l’aperçu compte les brouillons comme la liste les lit (ADR 0048)', async () => {
-      const proposedId = await draft('[Exemple] T2 Saint-Michel')
-      await draft('[Exemple] T2 Chartrons')
+  describe('sur une annonce à valider', () => {
+    it('l’aperçu compte les annonces à valider comme la liste les lit (ADR 0048)', async () => {
+      const proposedId = await found('[Exemple] T2 Saint-Michel')
+      await found('[Exemple] T2 Chartrons')
       const proposed = await decide(
         richard,
-        { kind: 'draft', id: proposedId },
+        { kind: 'listing', id: proposedId },
         'keep'
       ).expect(200)
       const [overview, list] = await Promise.all([
         api().get('/decisions/overview').set(ctx.auth(richard)).expect(200),
         api()
-          .get('/listing-drafts?status=pending')
+          .get('/listings?status=to_validate&fit=in,to_confirm,margin,out')
           .set(ctx.auth(richard))
           .expect(200),
       ])
-      const drafts = list.body as Array<{
-        id: string
-        fit: { level: string } | null
+      const items = list.body.items as Array<{
+        listing: { id: string }
         decision: { id: string } | null
       }>
       const stage = overview.body.stages.find(
         (s: { stage: string }) => s.stage === 'a-valider'
       )
-      expect(stage.count + stage.outOfCriteria).toBe(drafts.length)
-      expect(stage.toSort).toBe(drafts.filter(d => !d.decision).length)
-      expect(drafts.find(d => d.id === proposedId)?.decision?.id).toBe(
+      expect(stage.count + stage.outOfCriteria).toBe(items.length)
+      expect(stage.toSort).toBe(items.filter(d => !d.decision).length)
+      expect(items.find(d => d.listing.id === proposedId)?.decision?.id).toBe(
         proposed.body.proposal.id
       )
       expect(
@@ -710,65 +714,102 @@ describe('Lot 21 : décider à plusieurs (e2e)', () => {
       ).toBe(true)
     })
 
-    it('l’annonce naît à l’accord complet seulement', async () => {
-      const id = await draft()
+    it('à étudier à l’accord complet seulement, sous le même identifiant ; « Annuler » la remet à valider', async () => {
+      const id = await found()
       const proposed = await decide(
         richard,
-        { kind: 'draft', id },
+        { kind: 'listing', id },
         'keep'
       ).expect(200)
       expect(proposed.body.outcome).toBe('proposed')
-      expect(await ctx.prisma.listing.count({ where: { workspaceId } })).toBe(0)
-      const stored = await ctx.prisma.listingDraft.findUniqueOrThrow({
-        where: { id },
-      })
-      expect(stored.status).toBe('pending')
+      expect(await statusOf(id)).toBe('to_validate')
 
       const res = await respond(chloe, proposed.body.proposal.id, {
         agree: true,
       }).expect(200)
-      expect(res.body.outcome).toBe('applied')
-      expect(res.body.createdListing).toBe(true)
-      expect(res.body.undoable).toBe(false)
-      const listing = await ctx.prisma.listing.findFirstOrThrow({
-        where: { workspaceId },
+      expect(res.body).toMatchObject({
+        outcome: 'applied',
+        listingId: id,
+        undoable: true,
       })
-      expect(listing.id).toBe(res.body.listingId)
-      expect(listing.status).toBe('to_study')
-      const after = await ctx.prisma.listingDraft.findUniqueOrThrow({
-        where: { id },
-      })
-      expect(after.status).toBe('accepted')
-      expect(after.listingId).toBe(listing.id)
+      expect(await ctx.prisma.listing.count({ where: { workspaceId } })).toBe(1)
+      expect(await statusOf(id)).toBe('to_study')
+      expect(
+        await ctx.prisma.task.count({ where: { listingId: id } })
+      ).toBeGreaterThan(0)
       const page = await api()
-        .get(`/listings/${listing.id}/activity`)
+        .get(`/listings/${id}/activity`)
         .set(ctx.auth(richard))
       expect(
         page.body.items.map((e: { summary: string }) => e.summary)
       ).toContain('a confirmé : À valider vers À étudier, proposé par Richard')
-      // Pas d'annulation : on ne supprime pas une annonce.
-      const refused = await api()
+      // Rien n'a été créé : garder s'annule comme tout changement d'étape.
+      await api()
         .post(`/decisions/${proposed.body.proposal.id}/undo`)
         .set(ctx.auth(chloe))
-        .expect(409)
-      expect(refused.body.message).toContain('ouvre sa fiche')
+        .expect(200)
+      const back = await ctx.prisma.listing.findUniqueOrThrow({ where: { id } })
+      expect(back).toMatchObject({ status: 'to_validate', neverKept: true })
+      expect(await ctx.prisma.task.count({ where: { listingId: id } })).toBe(0)
     })
 
-    it('écarter un brouillon d’un commun accord ; il n’est plus reproposé', async () => {
-      const id = await draft()
-      await decide(richard, { kind: 'draft', id }, 'discard').expect(400)
-      const proposed = await decide(richard, { kind: 'draft', id }, 'discard', {
-        reason: 'Déjà vue',
-      }).expect(200)
+    it('sans accord à demander : gardée tout de suite, et « Annuler » du tri la remet à valider', async () => {
+      const id = await found()
+      await api()
+        .patch('/workspace/decisions')
+        .set(ctx.auth(richard))
+        .send({ decideTogether: false })
+        .expect(200)
+      const kept = await decide(
+        richard,
+        { kind: 'listing', id },
+        'keep'
+      ).expect(200)
+      expect(kept.body.outcome).toBe('applied')
+      expect(await statusOf(id)).toBe('to_study')
+      // Ce que le tri envoie quand la garde n'a pas créé de proposition.
+      const back = () =>
+        api()
+          .post(`/listings/${id}/status`)
+          .set(ctx.auth(richard))
+          .send({ status: 'to_validate', reason: null })
+      await back().expect(200)
+      const row = await ctx.prisma.listing.findUniqueOrThrow({ where: { id } })
+      expect(row).toMatchObject({ status: 'to_validate', neverKept: true })
+      expect(await ctx.prisma.task.count({ where: { listingId: id } })).toBe(0)
+    })
+
+    it('l’identifiant d’un ancien brouillon mène à son annonce', async () => {
+      const id = await found()
+      const proposed = await decide(richard, { kind: 'draft', id }, 'keep')
+      expect(proposed.status).toBe(200)
+      const row = await ctx.prisma.decisionProposal.findUniqueOrThrow({
+        where: { id: proposed.body.proposal.id },
+      })
+      expect(row).toMatchObject({ listingId: id, draftId: null })
+    })
+
+    it('écarter d’un commun accord ; elle n’est plus reproposée', async () => {
+      const id = await found()
+      await decide(richard, { kind: 'listing', id }, 'discard').expect(400)
+      const proposed = await decide(
+        richard,
+        { kind: 'listing', id },
+        'discard',
+        { reason: 'Déjà vue' }
+      ).expect(200)
       await respond(chloe, proposed.body.proposal.id, { agree: true }).expect(
         200
       )
-      const stored = await ctx.prisma.listingDraft.findUniqueOrThrow({
+      const stored = await ctx.prisma.listing.findUniqueOrThrow({
         where: { id },
       })
-      expect(stored.status).toBe('dismissed')
-      expect(stored.dismissReason).toBe('Déjà vue')
-      // Il se retrouve aux archives, avec sa raison.
+      expect(stored).toMatchObject({
+        status: 'discarded',
+        discardReason: 'Déjà vue',
+        neverKept: true,
+      })
+      // Elle se retrouve aux archives, avec sa raison.
       const overview = await api()
         .get('/decisions/overview')
         .set(ctx.auth(richard))
@@ -779,91 +820,53 @@ describe('Lot 21 : décider à plusieurs (e2e)', () => {
         ).count
       ).toBeGreaterThanOrEqual(1)
       const archived = await api()
-        .get('/listing-drafts?status=dismissed')
+        .get('/listings?status=discarded&fit=in,to_confirm,margin,out')
         .set(ctx.auth(richard))
         .expect(200)
       expect(
-        archived.body.find((d: { id: string }) => d.id === id).dismissReason
+        archived.body.items.find(
+          (i: { listing: { id: string } }) => i.listing.id === id
+        ).listing.discardReason
       ).toBe('Déjà vue')
-      // Annuler l'écart : le brouillon revient à valider, à confirmer.
+      // Annuler l'écart : l'annonce revient à valider, à confirmer.
       await api()
         .post(`/decisions/${proposed.body.proposal.id}/undo`)
         .set(ctx.auth(chloe))
         .expect(200)
-      const back = await ctx.prisma.listingDraft.findUniqueOrThrow({
-        where: { id },
-      })
-      expect(back.status).toBe('pending')
+      expect(await statusOf(id)).toBe('to_validate')
     })
 
-    it('« Ajouter à la liste » et l’écart historiques deviennent des propositions', async () => {
-      const id = await draft()
+    it('le changement de statut historique devient une proposition', async () => {
+      const id = await found()
       const res = await api()
-        .post(`/listing-drafts/${id}/accept`)
+        .post(`/listings/${id}/status`)
         .set(ctx.auth(richard))
+        .send({ status: 'to_study' })
         .expect(200)
-      expect(res.body.listingId).toBeNull()
-      expect(res.body.draft.decision.choice).toBe('keep')
-      const other = await draft('[Exemple] T3 Nansouty')
+      expect(res.body.listing.status).toBe('to_validate')
+      expect(res.body.decision.choice).toBe('keep')
+      // Une autre étape que « À étudier » n'existe pas avant d'être gardée.
+      const other = await found('[Exemple] T3 Nansouty')
       await api()
-        .patch(`/listing-drafts/${other}`)
+        .post(`/listings/${other}/status`)
         .set(ctx.auth(richard))
-        .send({ status: 'dismissed' })
-        .expect(400)
-      const dismissed = await api()
-        .patch(`/listing-drafts/${other}`)
-        .set(ctx.auth(richard))
-        .send({ status: 'dismissed', reason: 'Trop petit' })
-        .expect(200)
-      expect(dismissed.body.status).toBe('pending')
-      expect(dismissed.body.decision.choice).toBe('discard')
-      // L'ajout par formulaire ne contourne pas l'accord.
-      await api()
-        .patch(`/listing-drafts/${other}`)
-        .set(ctx.auth(richard))
-        .send({
-          status: 'accepted',
-          listingId: '99999999-9999-4999-8999-999999999999',
-        })
+        .send({ status: 'visited' })
         .expect(409)
+      expect(await statusOf(other)).toBe('to_validate')
     })
 
     it('« c’est la même » s’applique tout de suite et rend la proposition caduque', async () => {
       const listingId = await listingWith('[Exemple] T3 suivi')
-      const row = await ctx.prisma.listingDraft.create({
-        data: {
-          workspaceId,
-          origin: 'email',
-          extractedBy: 'parser',
-          input: ListingInputSchema.parse({
-            title: '[Exemple] même bien',
-            price: 170_000,
-          }),
-          duplicates: [
-            {
-              listingId,
-              title: '[Exemple] T3 suivi',
-              price: 172_000,
-              surface: 62,
-              commune: 'Bordeaux',
-              url: null,
-              status: 'to_study',
-              reasons: [{ kind: 'same_url', score: 1, detail: 'même lien' }],
-              certain: true,
-              score: 1,
-            },
-          ],
-        },
-      })
+      const id = await found('[Exemple] même bien')
       const proposed = await decide(
         richard,
-        { kind: 'draft', id: row.id },
+        { kind: 'listing', id },
         'keep'
       ).expect(200)
       await api()
-        .post(`/listing-drafts/${row.id}/merge`)
+        .post(`/listings/${listingId}/merge`)
         .set(ctx.auth(chloe))
-        .send({ listingId })
+        .send({ absorbedId: id })
         .expect(200)
       const closed = await ctx.prisma.decisionProposal.findUniqueOrThrow({
         where: { id: proposed.body.proposal.id },
@@ -871,30 +874,31 @@ describe('Lot 21 : décider à plusieurs (e2e)', () => {
       expect(closed.state).toBe('stale')
     })
 
-    it('la lecture d’un brouillon porte ses chiffres et sa proposition', async () => {
-      const id = await draft()
-      await decide(richard, { kind: 'draft', id }, 'keep').expect(200)
+    it('la lecture porte ses chiffres et sa proposition', async () => {
+      const id = await found()
+      await decide(richard, { kind: 'listing', id }, 'keep').expect(200)
       const list = await api()
-        .get('/listing-drafts')
+        .get('/listings?status=to_validate&fit=in,to_confirm,margin,out')
         .set(ctx.auth(chloe))
         .expect(200)
-      expect(list.body[0].decision.viewer.canRespond).toBe(true)
-      expect(list.body[0].evaluation.metrics.price).toBe(176_000)
+      expect(list.body.items[0].decision.viewer.canRespond).toBe(true)
+      expect(list.body.items[0].evaluation.metrics.price).toBe(176_000)
     })
 
-    it('ajouter celles « dans les critères » : une proposition chacune, une notification', async () => {
-      await draft('[Exemple] A')
-      await draft('[Exemple] B')
+    it('garder celles « dans les critères » : une proposition chacune, une notification', async () => {
+      await found('[Exemple] A')
+      await found('[Exemple] B')
       const before = (await notificationsFor(chloeId)).length
       const res = await api()
-        .post('/listing-drafts/accept-in-criteria')
+        .post('/decisions/keep-in-criteria')
         .set(ctx.auth(richard))
         .send({})
         .expect(200)
-      expect(res.body.proposed).toBe(2)
-      expect(res.body.accepted).toHaveLength(2)
-      expect(res.body.accepted[0].listingId).toBeNull()
-      expect(await ctx.prisma.listing.count({ where: { workspaceId } })).toBe(0)
+      expect(res.body).toMatchObject({ proposed: 2, skipped: 0 })
+      expect(res.body.kept).toHaveLength(2)
+      expect(
+        await ctx.prisma.listing.count({ where: { status: 'to_validate' } })
+      ).toBe(2)
       const notes = await notificationsFor(chloeId)
       expect(notes.length - before).toBe(1)
       expect(notes.at(-1)?.title).toBe('Richard a trié 2 annonces')
@@ -915,10 +919,14 @@ describe('Lot 21 : décider à plusieurs (e2e)', () => {
       ).expect(200)
       expect(res.body.outcome).toBe('applied')
       expect(await statusOf(id)).toBe('to_visit')
-      const draftId = await draft()
-      const kept = await decide(richard, { kind: 'draft', id: draftId }, 'keep')
+      const draftId = await found()
+      const kept = await decide(
+        richard,
+        { kind: 'listing', id: draftId },
+        'keep'
+      )
       expect(kept.body.outcome).toBe('applied')
-      expect(kept.body.createdListing).toBe(true)
+      expect(await statusOf(draftId)).toBe('to_study')
       expect(
         await ctx.prisma.decisionProposal.count({ where: { workspaceId } })
       ).toBe(0)
@@ -1033,7 +1041,7 @@ describe('Lot 21 : décider à plusieurs (e2e)', () => {
     it('une seule notification à la fin, puis plus rien', async () => {
       const a = await listingWith('[Exemple] A')
       const b = await listingWith('[Exemple] B')
-      const d = await draft('[Exemple] C')
+      const d = await found('[Exemple] C')
       const sessionId = randomUUID()
       const before = (await notificationsFor(chloeId)).length
       await decide(richard, { kind: 'listing', id: a }, 'to_visit', {
@@ -1043,7 +1051,7 @@ describe('Lot 21 : décider à plusieurs (e2e)', () => {
         reason: 'Trop cher',
         sessionId,
       }).expect(200)
-      await decide(richard, { kind: 'draft', id: d }, 'keep', {
+      await decide(richard, { kind: 'listing', id: d }, 'keep', {
         sessionId,
       }).expect(200)
       // Rien avant la fin de la session.
@@ -1130,12 +1138,12 @@ describe('Lot 21 : décider à plusieurs (e2e)', () => {
 
     it('décider sans attendre à la fin d’une session : tout s’applique, une notification', async () => {
       const a = await listingWith('[Exemple] A')
-      const d = await draft('[Exemple] B')
+      const d = await found('[Exemple] B')
       const sessionId = randomUUID()
       await decide(richard, { kind: 'listing', id: a }, 'to_visit', {
         sessionId,
       }).expect(200)
-      await decide(richard, { kind: 'draft', id: d }, 'keep', {
+      await decide(richard, { kind: 'listing', id: d }, 'keep', {
         sessionId,
       }).expect(200)
       const before = (await notificationsFor(chloeId)).length
@@ -1180,7 +1188,7 @@ describe('Lot 21 : décider à plusieurs (e2e)', () => {
     it('étapes et « Ce qui t’attend » selon le membre, sans note révélée', async () => {
       const toStudy = await listingWith('[Exemple] A')
       await listingWith('[Exemple] B')
-      await draft('[Exemple] brouillon')
+      await found('[Exemple] brouillon')
       await decide(richard, { kind: 'listing', id: toStudy }, 'to_visit')
 
       const forRichard = await api()

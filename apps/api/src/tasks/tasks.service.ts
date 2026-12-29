@@ -16,6 +16,7 @@ import { PrismaService } from '../prisma/prisma.service'
 import { ActivityService } from '../activity/activity.service'
 import { toTaskDto } from '../listings/listing.mapper'
 import type { Member, Task as TaskRow } from '../generated/prisma'
+import { assertListingOpen } from '../listings/merged-guard'
 
 /**
  * Les tâches d'une annonce : la checklist par défaut posée à la création,
@@ -85,6 +86,7 @@ export class TasksService {
     input: TaskInput,
     channel: ActivityChannel = 'web'
   ): Promise<Task> {
+    await assertListingOpen(this.prisma, member, listingId)
     await this.ensureListing(member, listingId)
     if (input.assigneeId) await this.ensureMember(member, input.assigneeId)
     const created = await this.prisma.$transaction(async tx => {
@@ -136,6 +138,7 @@ export class TasksService {
     update: TaskUpdate,
     channel: ActivityChannel = 'web'
   ): Promise<Task> {
+    await assertListingOpen(this.prisma, member, listingId)
     const task = await this.findTask(member, listingId, taskId)
     if (update.assigneeId) await this.ensureMember(member, update.assigneeId)
     const saved = await this.prisma.$transaction(async tx => {
@@ -189,6 +192,7 @@ export class TasksService {
     taskId: string,
     channel: ActivityChannel = 'web'
   ): Promise<void> {
+    await assertListingOpen(this.prisma, member, listingId)
     const task = await this.findTask(member, listingId, taskId)
     if (task.origin !== 'manual' && task.origin !== 'opinion') {
       throw new BadRequestException(

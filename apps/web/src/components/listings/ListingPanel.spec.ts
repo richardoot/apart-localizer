@@ -39,6 +39,7 @@ const apiMock = vi.hoisted(() => ({
     criteriaFitHistory: vi.fn(),
   },
   links: { list: vi.fn() },
+  decisions: { decideNow: vi.fn(), undo: vi.fn(), overview: vi.fn() },
   searchCriteria: { list: vi.fn() },
   study: { compliance: vi.fn(), comparables: vi.fn() },
   scenarios: { list: vi.fn() },
@@ -68,6 +69,8 @@ vi.mock('@/lib/api', async () => {
 
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { ApiError } from '@/lib/api'
+import { useFeedbackStore } from '@/stores/feedback'
+import type { DecisionProposal, EvaluatedListing } from '@apart/contracts'
 import { installLeaveGuard } from '@/composables/useLeaveGuard'
 import { useLeaveGuardStore } from '@/stores/leave-guard'
 import { fakeContext } from '@/test/criteria-fixtures'
@@ -394,6 +397,48 @@ describe('ListingPanel (lot 19 : une fiche, sept questions)', () => {
     window.confirm = original
   })
 
+  it('lot 34 : ouverte par l’identifiant d’un brouillon absorbé, l’URL prend celui de l’annonce rendue', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { render: () => null } },
+        {
+          path: '/annonces/:id',
+          name: 'listing',
+          component: { render: () => null },
+        },
+      ],
+    })
+    const absorbed = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+    await router.push('/')
+    await router.push(`/annonces/${absorbed}?onglet=bien`)
+    mount(ListingPanel, {
+      props: { id: absorbed, tab: 'bien' },
+      attachTo: document.body,
+      global: {
+        plugins: [
+          router,
+          [
+            VueQueryPlugin,
+            {
+              queryClient: new QueryClient({
+                defaultOptions: { queries: { retry: false } },
+              }),
+            },
+          ],
+        ],
+      },
+    })
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe(
+      `/annonces/${item.listing.id}?onglet=bien`
+    )
+    // Remplacée, pas empilée : le retour ne repasse pas par l'ancienne.
+    router.back()
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/')
+  })
+
   it('lot 22 : le bouton retour sur une section modifiée montre le même bandeau, puis navigue si on abandonne', async () => {
     const router = createRouter({
       history: createMemoryHistory(),
@@ -598,6 +643,36 @@ describe('ListingPanel (lot 19 : une fiche, sept questions)', () => {
       status: 'offer_made',
       reason: null,
       expectedStatus: 'to_study',
+    })
+  })
+
+  it('lot 34 : une annonce à valider a la fiche complète, avec garder et écarter en tête', async () => {
+    const found = {
+      ...item,
+      neverKept: true,
+      listing: { ...item.listing, status: 'to_validate' },
+    }
+    apiMock.listings.get.mockResolvedValue(found)
+    apiMock.listings.markSeen.mockResolvedValue(found)
+    mountPanel()
+    await flushPromises()
+    expect(document.querySelectorAll('[role="tab"]')).toHaveLength(7)
+    const section = query('[data-testid="found-section"]')
+    expect(section?.textContent).toContain('À valider')
+    // Le menu ne propose que là où elle peut aller.
+    const options = [
+      ...document.querySelectorAll(
+        'select[aria-label="Changer le statut"] option'
+      ),
+    ].map(o => o.getAttribute('value'))
+    expect(options).toContain('to_study')
+    expect(options).not.toContain('offer_made')
+    section?.querySelector<HTMLElement>('[data-action="keep"]')?.click()
+    await flushPromises()
+    expect(apiMock.listings.setStatus).toHaveBeenCalledWith(item.listing.id, {
+      status: 'to_study',
+      reason: null,
+      expectedStatus: 'to_validate',
     })
   })
 
@@ -829,5 +904,152 @@ describe('ListingPanel (lot 19 : une fiche, sept questions)', () => {
       query('[data-testid="tab-a-faire"]')?.getAttribute('aria-selected')
     ).toBe('true')
     expect(query('[data-testid="visit-form"]')).not.toBeNull()
+  })
+
+  describe('décider dans la fiche', () => {
+    /** La fiche lue, puis ce que le serveur rend après la décision. */
+    function serve(before: EvaluatedListing): void {
+      apiMock.listings.get.mockResolvedValue(before)
+      apiMock.listings.markSeen.mockResolvedValue(before)
+    }
+    const notes = () => useFeedbackStore().messages.map(m => m.text)
+    const undo = async () => {
+      const last = useFeedbackStore().messages.at(-1)
+      expect(last?.action?.label).toBe('Annuler')
+      await useFeedbackStore().act(last?.id ?? 0)
+      await flushPromises()
+    }
+    const lost = () =>
+      document.activeElement === null ||
+      document.activeElement === document.body ||
+      document.activeElement.getAttribute('role') === 'dialog'
+
+    beforeEach(() => useFeedbackStore().clear())
+
+    it('repêcher une jamais gardée : À valider, un message et « Annuler »', async () => {
+      const discarded = fakeEvaluated(
+        { status: 'discarded', discardReason: 'Trop cher' },
+        { neverKept: true }
+      )
+      serve(discarded)
+      const back = fakeEvaluated({ status: 'to_validate' })
+      apiMock.listings.setStatus.mockResolvedValue(back)
+      mountPanel()
+      await flushPromises()
+      expect(text()).toContain('Elle revient À valider')
+      await click('[data-testid="answer-action"]')
+      expect(apiMock.listings.setStatus).toHaveBeenCalledWith(
+        discarded.listing.id,
+        expect.objectContaining({ status: 'to_validate' })
+      )
+      expect(notes()).toEqual(['« T2 fictif » revient À valider.'])
+      await undo()
+      expect(apiMock.listings.setStatus).toHaveBeenLastCalledWith(
+        discarded.listing.id,
+        expect.objectContaining({
+          status: 'discarded',
+          reason: 'Trop cher',
+          expectedStatus: 'to_validate',
+        })
+      )
+    })
+
+    it('écarter : le focus suit la question, puis ne se perd pas ; « Annuler » la remet', async () => {
+      const found = fakeEvaluated({ status: 'to_validate' })
+      serve(found)
+      apiMock.listings.setStatus.mockImplementation(() => {
+        const after = fakeEvaluated(
+          { status: 'discarded', discardReason: 'Trop cher' },
+          { neverKept: true }
+        )
+        serve(after)
+        return Promise.resolve(after)
+      })
+      mountPanel()
+      await flushPromises()
+      query('[data-testid="found-section"] [data-action="discard"]')?.focus()
+      await click('[data-testid="found-section"] [data-action="discard"]')
+      expect(document.activeElement?.getAttribute('data-action')).toBe('reason')
+      // « Revenir » rend le focus au bouton de départ.
+      await click('[data-action="reason-cancel"]')
+      expect(document.activeElement?.getAttribute('data-action')).toBe(
+        'discard'
+      )
+      await click('[data-testid="found-section"] [data-action="discard"]')
+      await click('[data-action="reason"]')
+      await flushPromises()
+      expect(query('[data-testid="found-section"]')).toBeNull()
+      expect(lost()).toBe(false)
+      expect(notes()).toEqual(['« T2 fictif » est écartée.'])
+      await undo()
+      expect(apiMock.listings.setStatus).toHaveBeenLastCalledWith(
+        found.listing.id,
+        expect.objectContaining({
+          status: 'to_validate',
+          expectedStatus: 'discarded',
+        })
+      )
+    })
+
+    it('« Décider sans attendre » : « C’est appliqué » remplace « C’est proposé », avec « Annuler »', async () => {
+      const proposal = {
+        id: '77777777-7777-4777-8777-777777777777',
+        target: 'listing',
+        listingId: item.listing.id,
+        title: 'T2 fictif',
+        choice: 'discard',
+        choiceLabel: 'Écarter',
+        reason: 'Trop cher',
+        state: 'open',
+        fromStatus: 'to_validate',
+        author: { id: MEMBERS[0]?.id, displayName: 'Richard' },
+        createdAt: '2026-11-08T10:00:00.000Z',
+        responses: [],
+        waitingFor: [{ id: MEMBERS[1]?.id, displayName: 'Chloé' }],
+        settleOptions: [],
+        viewer: {
+          isAuthor: true,
+          canWithdraw: true,
+          canDecideNow: true,
+          canRespond: false,
+        },
+      } as unknown as DecisionProposal
+      const proposed = fakeEvaluated(
+        { status: 'to_validate' },
+        { decision: proposal }
+      )
+      serve(fakeEvaluated({ status: 'to_validate' }))
+      apiMock.listings.setStatus.mockImplementation(() => {
+        serve(proposed)
+        return Promise.resolve(proposed)
+      })
+      apiMock.decisions.decideNow.mockImplementation(() => {
+        serve(fakeEvaluated({ status: 'discarded' }, { neverKept: true }))
+        return Promise.resolve({
+          outcome: 'applied',
+          message: 'C’est appliqué : elle est écartée.',
+          proposal: { ...proposal, state: 'applied' },
+          listingId: item.listing.id,
+          draftId: null,
+          undoable: true,
+        })
+      })
+      apiMock.decisions.undo.mockResolvedValue({ message: 'Décision annulée.' })
+      mountPanel()
+      await flushPromises()
+      await click('[data-testid="found-section"] [data-action="discard"]')
+      await click('[data-action="reason"]')
+      expect(notes()).toEqual(['C’est proposé. En attente de Chloé.'])
+      expect(lost()).toBe(false)
+      query('[data-action="decide-now"]')?.focus()
+      await click('[data-action="decide-now"]')
+      await flushPromises()
+      expect(query('[data-testid="decision-banner"]')).toBeNull()
+      expect(notes()).toEqual(['C’est appliqué : elle est écartée.'])
+      expect(lost()).toBe(false)
+      await undo()
+      expect(apiMock.decisions.undo).toHaveBeenCalledWith(proposal.id)
+      expect(lost()).toBe(false)
+    })
   })
 })

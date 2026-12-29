@@ -2,7 +2,13 @@
   import { computed, ref } from 'vue'
   import { TAX_REGIME_LABELS } from '@apart/contracts'
   import type { Assumptions, TaxRegime } from '@apart/contracts'
-  import { projection, regimesFor, wealthSeries } from '@apart/domain'
+  import {
+    compute,
+    profitabilityKnown,
+    projection,
+    regimesFor,
+    wealthSeries,
+  } from '@apart/domain'
   import type { StudyInput } from '@apart/domain'
   import DefinitionButton from '@/components/ui/DefinitionButton.vue'
   import ScrollTable from '@/components/ui/ScrollTable.vue'
@@ -61,6 +67,10 @@
     ...['0', '11', '30', '41', '45'].map(t => ({ value: t, label: `${t} %` })),
   ])
 
+  /** Sans prix ou sans loyer, une projection ne voudrait rien dire (ADR 0055). */
+  const known = computed(() =>
+    profitabilityKnown(compute(props.input.financials, props.assumptions))
+  )
   const report = computed(() =>
     projection(
       props.input,
@@ -83,7 +93,11 @@
 </script>
 
 <template>
-  <div class="grid gap-3 text-sm" data-testid="projection">
+  <p v-if="!known" class="text-sm text-muted" data-testid="projection-unknown">
+    Il manque le prix ou le loyer visé : sans eux, la projection ne se calcule
+    pas.
+  </p>
+  <div v-else class="grid gap-3 text-sm" data-testid="projection">
     <div class="grid gap-2 sm:grid-cols-3">
       <UiField
         id="pj-horizon"

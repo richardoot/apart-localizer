@@ -128,14 +128,14 @@ describe('Lot 20 : nos avis au connecteur MCP (e2e)', () => {
       description: string
       inputSchema: { required?: string[]; properties: Record<string, unknown> }
     }>
-    expect(tools).toHaveLength(49)
+    expect(tools).toHaveLength(51)
     const add = tools.find(t => t.name === 'add_opinion')
     expect(add?.inputSchema.required).toEqual(['listingId'])
     expect(Object.keys(add?.inputSchema.properties ?? {})).toEqual(
       expect.arrayContaining(['rating', 'text', 'criteria', 'member'])
     )
-    expect(add?.description).toContain('notes dictées')
-    expect(add?.description).toContain('ne note jamais à sa place')
+    expect(add?.description).toContain('te DICTE')
+    expect(add?.description).toContain('Ne note jamais à sa place')
 
     const first = await callTool(chloe, 'add_opinion', {
       listingId: id,

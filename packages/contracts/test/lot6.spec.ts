@@ -6,7 +6,6 @@ import {
   EXPORT_FORMAT_VERSION,
   ExportQuerySchema,
   InboundEmailSchema,
-  ListingDraftDecisionSchema,
   McpAddVisitInputSchema,
   McpWhatsNewInputSchema,
   NotificationQuerySchema,
@@ -283,17 +282,11 @@ describe('partage et alertes e-mail', () => {
     })
   })
 
-  it('refuse un e-mail sans contenu et lit une décision de brouillon', () => {
+  it('refuse un e-mail sans contenu', () => {
     expect(InboundEmailSchema.safeParse({ subject: 'x' }).success).toBe(false)
     expect(
       InboundEmailSchema.parse({ subject: 'x', text: 'y' }).receivedAt
     ).toBeNull()
-    expect(
-      ListingDraftDecisionSchema.safeParse({ status: 'accepted' }).success
-    ).toBe(false)
-    expect(
-      ListingDraftDecisionSchema.parse({ status: 'dismissed' }).status
-    ).toBe('dismissed')
   })
 })
 

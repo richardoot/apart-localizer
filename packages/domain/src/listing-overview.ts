@@ -17,6 +17,7 @@ import {
   type RequestLike,
 } from './agency-requests.js'
 import { formatEuros, formatPercent } from './format.js'
+import { knownMetrics } from './known-figures.js'
 import { marketGap } from './listing-reading.js'
 import { opinionHighlights, opinionNextStepText } from './opinions.js'
 
@@ -114,7 +115,7 @@ const withoutFinalDot = (text: string): string => text.replace(/\.\s*$/, '')
  * retrouve dans les onglets.
  */
 export function listingHighlights(input: HighlightsInput): ListingHighlights {
-  const m = input.metrics
+  const m = input.metrics ? knownMetrics(input.metrics) : null
   const asked = new Set(input.askedFields ?? [])
   const approx = input.approximate ? '≈ ' : ''
   const good: Highlight[] = []
@@ -230,6 +231,7 @@ export function listingHighlights(input: HighlightsInput): ListingHighlights {
   const tp = input.targetPrice
   if (
     m &&
+    m.verdict !== null &&
     m.verdict !== 'target' &&
     tp &&
     tp.targetPrice !== null &&

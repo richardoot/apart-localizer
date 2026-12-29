@@ -176,7 +176,8 @@ const CRITERIA: readonly TargetCriterion[] = [
  * Prix cible : minimum des prix maximaux des critères actifs, critère liant,
  * décote nécessaire par rapport au prix affiché et son classement. Chaque
  * critère rend aussi le coût tout compris qu'entraîne son prix maximal, et
- * l'annonce est évaluée au prix cible (`atTarget`, lot 9).
+ * l'annonce est évaluée au prix cible (`atTarget`, lot 9). Sans loyer, pas de
+ * prix cible.
  */
 export function targetPrice(
   input: ListingFinancials,
@@ -207,10 +208,13 @@ export function targetPrice(
     }
   })
 
+  // Sans loyer, seuls l'effort et le marché donneraient un prix, le même pour
+  // toutes les annonces : aucun prix cible (`known-figures.ts`).
+  const rentKnown = netOperating(input, a).rent > 0
   let target: number | null = null
   let binding: TargetCriterion | null = null
   for (const c of criteria) {
-    if (!c.active || c.maxPrice === null) continue
+    if (!rentKnown || !c.active || c.maxPrice === null) continue
     if (target === null || c.maxPrice < target) {
       target = c.maxPrice
       binding = c.criterion

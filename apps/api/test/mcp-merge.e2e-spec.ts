@@ -155,7 +155,7 @@ describe('Lot 27 : fusion des doublons et autres agences au connecteur MCP (e2e)
     doubleId = await create(DOUBLE)
   })
 
-  it('déclare les trois outils : une lecture, deux écritures sans suppression', async () => {
+  it('déclare les trois outils : une lecture, deux écritures', async () => {
     const list = await rpc(richard, 'tools/list')
     const tools = list.body.result.tools as Array<{
       name: string
@@ -166,7 +166,8 @@ describe('Lot 27 : fusion des doublons et autres agences au connecteur MCP (e2e)
     expect(tool('find_similar_listings')?.annotations.readOnlyHint).toBe(true)
     expect(tool('merge_listings')?.annotations).toMatchObject({
       readOnlyHint: false,
-      destructiveHint: false,
+      // Lot 38 : la fiche absorbée est supprimée au bout de sept jours.
+      destructiveHint: true,
     })
     expect(tool('merge_listings')?.inputSchema.required).toEqual(
       expect.arrayContaining([
@@ -191,7 +192,7 @@ describe('Lot 27 : fusion des doublons et autres agences au connecteur MCP (e2e)
     })
     expect(result.isError).toBeUndefined()
     const text = n(result.content[0]?.text)
-    expect(text).toContain('1 annonce ressemblante, dont 1 très proche')
+    expect(text).toContain('1 annonce ressemblante')
     expect(text).toContain(
       '« [Exemple] Appartement 3 pièces Caudéran » (209 000 €, 68 m², Bordeaux, À étudier)'
     )
@@ -201,7 +202,7 @@ describe('Lot 27 : fusion des doublons et autres agences au connecteur MCP (e2e)
     )
     expect(data.items[0]).toMatchObject({
       listingId: doubleId,
-      level: 'very_close',
+      level: 'close',
     })
     // Des caractéristiques lues sur une page, sans annonce enregistrée.
     const read = fenced<{ items: Array<{ listingId: string }> }>(

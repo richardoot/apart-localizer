@@ -1,14 +1,15 @@
 import { Injectable } from '@nestjs/common'
-import { NEIGHBOURHOOD_TERRITORY } from '@apart/contracts'
 import type {
   Assumptions,
   ListingCriteriaFit,
   ListingInput,
-  ListingPlacement,
-  LocationPrecision,
-  Point,
 } from '@apart/contracts'
-import { NO_MEASURES, criteriaFit, listingCriteriaFit } from '@apart/domain'
+import {
+  NO_MEASURES,
+  criteriaFit,
+  knownVerdict,
+  listingCriteriaFit,
+} from '@apart/domain'
 import type { CriteriaFitCandidate, CriteriaFitMeasures } from '@apart/domain'
 import { GeoService } from '../geo/geo.service'
 import type { CandidateGeo, ListingAreaRef } from '../geo/geo.service'
@@ -19,7 +20,6 @@ import {
 } from '../listings/criteria-match.service'
 import type { FitRule } from '../listings/criteria-match.service'
 import { evaluateListing } from '../listings/evaluate'
-import { listingAreaRef, metropoleInseeOf } from '../opendata/placement.service'
 
 /** Une annonce pas enregistrée à comparer aux critères : sa fiche et sa zone. */
 export interface CandidateFitInput {
@@ -37,8 +37,7 @@ export interface CandidateFitContext {
 
 /**
  * L'adéquation aux critères actifs (lot 14) d'annonces pas enregistrées
- * (lot 16) : annonces lues par Claude sur un portail, brouillons « À
- * valider ». Même chemin qu'une annonce enregistrée : mesures PostGIS du
+ * (lot 16) : celles que Claude vient de lire sur un portail. Même chemin qu'une annonce enregistrée : mesures PostGIS du
  * module geo (une ligne virtuelle par annonce), décision par `domain`
  * (`criteriaFit`, `listingCriteriaFit`). Sans loyer visé, le verdict est
  * inconnu (un filtre de verdict rend « à confirmer »). Rien n'est écrit,
@@ -119,40 +118,6 @@ export class CandidateFitService {
     }
     return result
   }
-
-  /**
-   * La zone et, faute de repère, un repère hors ligne d'une fiche déjà
-   * localisée (brouillon) : le placement enregistré donne la zone ; une
-   * fiche sans repère dont la commune est dans la métropole prend le point
-   * intérieur et le contour de sa commune (sans géocodeur).
-   */
-  async offlineLocation(
-    listing: ListingInput,
-    placement: ListingPlacement | null
-  ): Promise<{ listing: ListingInput; area: ListingAreaRef | null }> {
-    const location = listing.location
-    if (location.point) {
-      return {
-        listing,
-        area: listingAreaRef({
-          precision: location.precision,
-          inseeCode: location.inseeCode,
-          placement,
-        }),
-      }
-    }
-    const inseeCode = location.inseeCode ?? metropoleInseeOf(location.commune)
-    if (!inseeCode) return { listing, area: null }
-    const point: Point | null = await this.geo
-      .communeInteriorPoint(NEIGHBOURHOOD_TERRITORY, inseeCode)
-      .catch(() => null)
-    if (!point) return { listing, area: null }
-    const precision: LocationPrecision = 'commune'
-    return {
-      listing: { ...listing, location: { ...location, point, precision } },
-      area: { kind: 'commune', territory: NEIGHBOURHOOD_TERRITORY, inseeCode },
-    }
-  }
 }
 
 /** Ce que les filtres d'un critère lisent d'une fiche pas enregistrée. */
@@ -160,17 +125,12 @@ export function candidateOf(
   listing: ListingInput,
   base: Assumptions
 ): CriteriaFitCandidate {
-  const rent = listing.rentalPlan?.targetRent ?? null
-  const verdict =
-    rent !== null && rent > 0
-      ? evaluateListing(listing, base).metrics.verdict
-      : null
   return {
     price: listing.price,
     surface: listing.surface,
     rooms: listing.rooms,
     dpeClass: listing.dpeClass,
     commune: listing.location.commune,
-    verdict,
+    verdict: knownVerdict(evaluateListing(listing, base).metrics),
   }
 }

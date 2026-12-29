@@ -1,5 +1,14 @@
 import { listingFiltersToQuery } from '@apart/contracts'
 import type {
+  DuplicateGroup,
+  DuplicateGroupsResult,
+  DuplicatesDistinctInput,
+  DuplicatesDistinctResult,
+  DuplicatesReopenInput,
+  ListingMergeGroupInput,
+  ListingMergeGroupResult,
+  ListingMergesUndoInput,
+  ListingMergesUndoResult,
   ClaudeStatus,
   ListingMergeInput,
   ListingMergePreview,
@@ -42,13 +51,9 @@ import type {
   ListingCheckPreview,
   ListingCheckPreviewRequestInput,
   ListingCheckWriteResult,
+  KeepInCriteriaRequest,
+  KeepInCriteriaResult,
   ListingDraft,
-  ListingDraftAcceptResult,
-  ListingDraftBatchAccept,
-  ListingDraftBatchAcceptResult,
-  ListingDraftDecision,
-  ListingDraftMerge,
-  ListingDraftStatus,
   ExplorationDetail,
   ExplorationSummary,
   SearchBrief,
@@ -155,7 +160,9 @@ export class ApiError extends Error {
   constructor(
     public readonly status: number,
     message: string,
-    public readonly requestId?: string
+    public readonly requestId?: string,
+    /** Lot 36 : la fiche visée a été fusionnée ; celle qui est suivie. */
+    public readonly mergedIntoId?: string
   ) {
     super(message)
     this.name = 'ApiError'
@@ -207,18 +214,21 @@ export async function apiFetch<T>(
   if (!response.ok) {
     let message = `Erreur ${response.status}`
     let requestId: string | undefined
+    let mergedIntoId: string | undefined
     try {
       const body = (await response.json()) as {
         message?: unknown
         requestId?: string
+        mergedIntoId?: string
       }
       if (Array.isArray(body.message)) message = body.message.join(', ')
       else if (typeof body.message === 'string') message = body.message
       requestId = body.requestId
+      mergedIntoId = body.mergedIntoId
     } catch {
       // Pas de corps JSON : le statut suffit.
     }
-    throw new ApiError(response.status, message, requestId)
+    throw new ApiError(response.status, message, requestId, mergedIntoId)
   }
   if (response.status === 204) return undefined as T
   return (await response.json()) as T
@@ -390,6 +400,11 @@ export const api = {
       }),
     markSeen: (id: string) =>
       apiFetch<EvaluatedListing>(`/listings/${id}/seen`, { method: 'POST' }),
+    /** Lot 37 : complète une annonce à valider (repère, données ouvertes), sans la marquer vue. */
+    complete: (id: string) =>
+      apiFetch<EvaluatedListing>(`/listings/${id}/complete`, {
+        method: 'POST',
+      }),
     recordPriceChange: (id: string, input: PriceEventInput) =>
       apiFetch<EvaluatedListing>(`/listings/${id}/price-events`, {
         method: 'POST',
@@ -475,21 +490,43 @@ export const api = {
       ),
   },
 
+  /** Lot 36 : « Doublons à confirmer » : les groupes, leur fusion en une action, et l'annulation. */
+  duplicates: {
+    groups: () => apiFetch<DuplicateGroupsResult>('/duplicates/groups'),
+    compare: (ids: readonly string[]) =>
+      apiFetch<DuplicateGroup>(`/duplicates/compare?ids=${ids.join(',')}`),
+    mergeGroup: (keepId: string, input: ListingMergeGroupInput) =>
+      apiFetch<ListingMergeGroupResult>(`/listings/${keepId}/merge-group`, {
+        method: 'POST',
+        json: input,
+      }),
+    undoMerges: (input: ListingMergesUndoInput) =>
+      apiFetch<ListingMergesUndoResult>('/listing-merges/undo', {
+        method: 'POST',
+        json: input,
+      }),
+    distinct: (input: DuplicatesDistinctInput) =>
+      apiFetch<DuplicatesDistinctResult>('/duplicates/distinct', {
+        method: 'POST',
+        json: input,
+      }),
+    reopen: (input: DuplicatesReopenInput) =>
+      apiFetch<unknown>('/duplicates/reopen', { method: 'POST', json: input }),
+  },
+
   /**
    * Lot 27 : retrouver une annonce « déjà vue » par ressemblance, fusionner
    * deux fiches du même bien (annulable), enregistrer une autre agence.
    */
   merges: {
-    /** Les annonces suivies qui ressemblent à une annonce, à un brouillon, ou à un texte cherché. */
+    /** Les annonces suivies qui ressemblent à une annonce, ou à un texte cherché. */
     similar: (query: {
       listingId?: string | undefined
-      draftId?: string | undefined
       q?: string | undefined
       limit?: number | undefined
     }) => {
       const params = new URLSearchParams()
       if (query.listingId) params.set('listingId', query.listingId)
-      if (query.draftId) params.set('draftId', query.draftId)
       if (query.q) params.set('q', query.q)
       if (query.limit) params.set('limit', String(query.limit))
       return apiFetch<SimilarListingsResult>(`/listings/similar?${params}`)
@@ -777,44 +814,13 @@ export const api = {
       }),
   },
 
-  /** Lot 6 : annonces reçues par e-mail, à valider ; lot 16 : trouvées par Claude. */
-  drafts: {
-    list: (status: ListingDraftStatus = 'pending') =>
-      apiFetch<ListingDraft[]>(`/listing-drafts?status=${status}`),
-    /** Lot 18 : les liens rattachés d'office (même agence, même référence) des derniers jours. */
-    attached: () =>
+  /** Lot 18 : les liens rattachés d'office (même agence, même référence) des derniers jours. */
+  attachedLinks: {
+    list: () =>
       apiFetch<ListingDraft[]>('/listing-drafts?status=merged&attached=true'),
-    get: (id: string) => apiFetch<ListingDraft>(`/listing-drafts/${id}`),
-    decide: (id: string, decision: ListingDraftDecision) =>
-      apiFetch<ListingDraft>(`/listing-drafts/${id}`, {
-        method: 'PATCH',
-        json: decision,
-      }),
-    /** « Ajouter à la liste » sans repasser par le formulaire. */
-    accept: (id: string) =>
-      apiFetch<ListingDraftAcceptResult>(`/listing-drafts/${id}/accept`, {
-        method: 'POST',
-      }),
-    /** « Ajouter celles « dans les critères » ». */
-    acceptInCriteria: (request: ListingDraftBatchAccept = {}) =>
-      apiFetch<ListingDraftBatchAcceptResult>(
-        '/listing-drafts/accept-in-criteria',
-        { method: 'POST', json: request }
-      ),
-    /** « C'est la même : ajouter ce lien à la fiche » (ou la mettre à jour, sans lien). */
-    merge: (id: string, request: ListingDraftMerge) =>
-      apiFetch<ListingDraft>(`/listing-drafts/${id}/merge`, {
-        method: 'POST',
-        json: request,
-      }),
-    /** Lot 18 : « Ce n'est pas la même » sur un lien rattaché d'office. */
+    /** « Ce n'est pas la même » : le lien quitte la fiche, l'annonce est à valider. */
     detach: (id: string) =>
       apiFetch<ListingDraft>(`/listing-drafts/${id}/detach`, {
-        method: 'POST',
-      }),
-    /** « C'en est une autre ». */
-    distinct: (id: string) =>
-      apiFetch<ListingDraft>(`/listing-drafts/${id}/distinct`, {
         method: 'POST',
       }),
   },
@@ -826,6 +832,12 @@ export const api = {
       apiFetch<DecisionCard[]>(`/decisions/cards?kind=${kind}`),
     decide: (input: DecisionInput) =>
       apiFetch<DecisionResult>('/decisions', { method: 'POST', json: input }),
+    /** Lot 34 : « Garder celles « dans les critères » ». */
+    keepInCriteria: (request: KeepInCriteriaRequest = {}) =>
+      apiFetch<KeepInCriteriaResult>('/decisions/keep-in-criteria', {
+        method: 'POST',
+        json: request,
+      }),
     respond: (id: string, input: DecisionRespond) =>
       apiFetch<DecisionResult>(`/decisions/${id}/respond`, {
         method: 'POST',

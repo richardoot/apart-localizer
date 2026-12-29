@@ -1,7 +1,7 @@
-import type { EvaluatedListing, ListingStatus } from '@apart/contracts'
-import { precisionBadge } from '@apart/domain'
+import type { EvaluatedListing, ListingStatus, Verdict } from '@apart/contracts'
+import { knownVerdict, precisionBadge, verdictLabel } from '@apart/domain'
 import type { PrecisionTone } from '@apart/domain'
-import { LISTING_STATUS_LABELS, VERDICT_COLORS, VERDICT_LABELS } from './labels'
+import { LISTING_STATUS_LABELS, VERDICT_COLORS } from './labels'
 
 /** Les repères de la carte des annonces (ADR 0050) : couleurs, légende, groupes. */
 
@@ -12,6 +12,7 @@ const OUT_COLOR = 'color-mix(in srgb, var(--muted) 50%, var(--line))'
 
 /** Une couleur par sens : « à visiter » et « visitée » se distinguent. */
 export const STATUS_COLORS: Record<ListingStatus, string> = {
+  to_validate: 'var(--ai)',
   to_study: 'var(--muted)',
   to_visit: 'var(--info)',
   visited: 'var(--accent)',
@@ -22,13 +23,17 @@ export const STATUS_COLORS: Record<ListingStatus, string> = {
   sold_or_withdrawn: OUT_COLOR,
 }
 
+/** Sans prix ou sans loyer : ni bon ni mauvais, « À confirmer ». */
+const verdictColor = (verdict: Verdict | null): string =>
+  verdict === null ? 'var(--info)' : VERDICT_COLORS[verdict]
+
 export function markerColor(
   item: EvaluatedListing,
   colorBy: MarkerColorBy
 ): string {
   return colorBy === 'status'
     ? STATUS_COLORS[item.listing.status]
-    : VERDICT_COLORS[item.evaluation.metrics.verdict]
+    : verdictColor(knownVerdict(item.evaluation.metrics))
 }
 
 export interface MarkerLegendEntry {
@@ -45,19 +50,19 @@ export function markerLegend(
   const order =
     colorBy === 'status'
       ? Object.keys(STATUS_COLORS)
-      : Object.keys(VERDICT_COLORS)
+      : [...Object.keys(VERDICT_COLORS), 'unknown']
   const entries = new Map<string, MarkerLegendEntry>()
   for (const item of items) {
     if (!item.listing.location.point) continue
     const status = item.listing.status
-    const verdict = item.evaluation.metrics.verdict
-    const key = colorBy === 'status' ? status : verdict
+    const verdict = knownVerdict(item.evaluation.metrics)
+    const key = colorBy === 'status' ? status : (verdict ?? 'unknown')
     const entry = entries.get(key) ?? {
       color: markerColor(item, colorBy),
       label:
         colorBy === 'status'
           ? LISTING_STATUS_LABELS[status]
-          : VERDICT_LABELS[verdict],
+          : verdictLabel(verdict),
       count: 0,
     }
     entry.count++

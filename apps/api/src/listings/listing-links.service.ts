@@ -44,6 +44,7 @@ import { Prisma } from '../generated/prisma'
 import type { Member } from '../generated/prisma'
 import { ListingEnrichmentService } from './enrichment.service'
 import {
+  createListingSeller,
   assertLinkFree,
   priceEventData,
   syncPrimaryLink,
@@ -56,8 +57,9 @@ import {
   ListingChecksService,
 } from './listing-checks.service'
 import { toListingCheckDto } from './listing.mapper'
-import { createListingSeller, sellersOf } from './listing-sellers.service'
+import { sellersOf } from './listing-sellers.service'
 import { ListingsService } from './listings.service'
+import { assertListingOpen } from './merged-guard'
 
 /** Qui écrit : un membre, ou le système (alerte e-mail, `id` null). */
 export type LinkActor = Pick<Member, 'workspaceId'> & { id: string | null }
@@ -376,6 +378,7 @@ export class ListingLinksService {
     linkId: string,
     patch: ListingLinkPatch
   ): Promise<ListingLinkWriteResult> {
+    await assertListingOpen(this.prisma, member, listingId)
     const item = await this.listings.get(member, listingId)
     const link = item.links.find(l => l.id === linkId)
     if (!link) throw new NotFoundException('Lien introuvable sur cette annonce')
@@ -461,6 +464,7 @@ export class ListingLinksService {
     listingId: string,
     linkId: string
   ): Promise<ListingLinkWriteResult> {
+    await assertListingOpen(this.prisma, member, listingId)
     const item = await this.listings.get(member, listingId)
     if (!item.links.some(l => l.id === linkId)) {
       throw new NotFoundException('Lien introuvable sur cette annonce')

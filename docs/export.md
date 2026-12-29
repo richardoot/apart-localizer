@@ -93,7 +93,7 @@ ancienne : membre, canal, dates, critères, bilan par portail, compteurs, résum
 lignes du compte rendu — lien, portail, titre, prix, surface, pièces, commune, quartier, résultat,
 raison, niveau d'adéquation, annonce et brouillon liés, extrait court masqué ; une liste vide
 quand un export antérieur n'en a pas) et `portals` de chaque critère (portails cochés, tous par
-défaut). Les brouillons « à valider » ne sont pas exportés. Le CSV est inchangé.
+défaut). Les annonces « à valider », et celles écartées sans avoir été gardées, ne sont pas exportées (lot 34). Le CSV est inchangé.
 Le lot 17 non
 plus : `contact` par annonce (le contact de l'annonceur, `null` s'il n'y en a pas ou dans un
 export antérieur), `agencyRequests` (les demandes à l'annonceur : message, tâches posées,
@@ -160,6 +160,7 @@ Le CSV ne change pas.
     opinionSummary: OpinionSummary | null,  // lot 20 : note commune, désaccords, bilan
     tasks: Task[],
     priceEvents: PriceEvent[],
+    sourcePriceEvents: SourcePriceEvent[],  // lot 36 : prix des fiches fusionnées, avec leur source
     offers: Offer[],
     visits: Visit[],                        // sans `photos` ; `photoCount` seulement
     rentComparables: RentComparable[],

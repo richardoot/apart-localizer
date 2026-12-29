@@ -231,6 +231,22 @@ describe('ce qui plaît, à surveiller', () => {
     )
   })
 
+  it('lot 37 : sans loyer, ni décote ni prix cible inventés', () => {
+    const metrics = compute(financials({ price: 400_000 }), A)
+    const watch = (rent: number) =>
+      listingHighlights(
+        input({
+          metrics: { ...metrics, rent, verdict: 'off_target' },
+          targetPrice: {
+            targetPrice: 44_000,
+            discount: 0.7,
+          } as HighlightsInput['targetPrice'],
+        })
+      ).watch.map(h => h.key)
+    expect(watch(600)).toContain('discount')
+    expect(watch(0)).not.toContain('discount')
+  })
+
   it('un drive à vérifier, un tram loin ou un DPE sans classe ne comptent pas', () => {
     const metrics = compute(financials({ price: 400_000 }), A)
     const result = listingHighlights(

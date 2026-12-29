@@ -41,6 +41,7 @@ import { PrismaService } from '../prisma/prisma.service'
 import { Prisma } from '../generated/prisma'
 import type { Member } from '../generated/prisma'
 import { listingInclude, toListingDto } from './listing.mapper'
+import { assertListingOpen } from './merged-guard'
 
 /** Clé de provenance du loyer de référence majoré de la phase 2 (définie dans `domain`). */
 export { REFERENCE_RENT_KEY, TARGET_RENT_KEY }
@@ -57,6 +58,16 @@ export interface EnrichOptions {
   /** Interroger l'ADEME (réseau) ; faux = garder la dernière recherche. */
   dpe: boolean
   channel: ActivityChannel
+  /**
+   * Le géocodeur n'a pas répondu : sans identifiant d'adresse, la recherche du
+   * DPE reste à refaire (`unavailable`), avec le géocodage.
+   */
+  geocoderDown?: boolean
+  /**
+   * Lot 34 : faux pour les annonces qu'une exploration vient d'enregistrer :
+   * une ligne au journal pour toute l'exploration, pas trente.
+   */
+  journal?: boolean
 }
 
 export interface EnrichResult {
@@ -69,6 +80,13 @@ export interface EnrichResult {
   targetRentEstimated?: number | null
   dpeApplied: DpeCandidate | null
 }
+
+const sameQuery = (
+  a: Record<string, string>,
+  b: Record<string, string>
+): boolean =>
+  Object.keys(a).length === Object.keys(b).length &&
+  Object.entries(a).every(([key, value]) => b[key] === value)
 
 /** Vrai si le logement est en copropriété d'après la fiche (lots, charges) ; null si on ne sait pas. */
 function inCoOwnership(listing: ListingDto): boolean | null {
@@ -244,7 +262,19 @@ export class ListingEnrichmentService {
     ])
     let dpeResult: DpeSearchResult | null = listing.openDataContext?.dpe ?? null
     let dpeApplied: DpeCandidate | null = null
-    if (options.dpe) {
+    if (options.dpe && options.geocoderDown && !listing.location.banId) {
+      dpeResult = {
+        status: 'unavailable',
+        method: 'none',
+        query: {},
+        candidates: [],
+        total: 0,
+        searchedAt: computedAt,
+        message:
+          'Géocodeur indisponible : l’adresse et le DPE seront cherchés de nouveau à une prochaine ouverture.',
+      }
+    } else if (options.dpe) {
+      const previous = dpeResult
       const found = await this.dpe.search(
         {
           banId: listing.location.banId,
@@ -256,7 +286,14 @@ export class ListingEnrichmentService {
         },
         now
       )
-      dpeResult = found.result
+      // Une panne n'efface pas la réponse déjà reçue à la même question.
+      dpeResult =
+        found.result.status === 'unavailable' &&
+        previous !== null &&
+        previous.status !== 'unavailable' &&
+        sameQuery(previous.query, found.result.query)
+          ? previous
+          : found.result
       dpeApplied = found.apply
     }
 
@@ -396,6 +433,9 @@ export class ListingEnrichmentService {
       data.fieldSources = fieldSources as Prisma.InputJsonValue
 
       await tx.listing.update({ where: { id }, data })
+      if (options.journal === false) {
+        return { referenceRentApplied, dpeWritten, targetRentEstimated }
+      }
       await this.activity.record(
         {
           workspaceId: member.workspaceId,
@@ -499,6 +539,7 @@ export class ListingEnrichmentService {
     id: string,
     channel: ActivityChannel
   ): Promise<void> {
+    await assertListingOpen(this.prisma, member, id)
     await this.enrichOrThrow(member, id, { dpe: true, channel })
   }
 
@@ -512,6 +553,7 @@ export class ListingEnrichmentService {
     number: string,
     channel: ActivityChannel
   ): Promise<DpeCandidate> {
+    await assertListingOpen(this.prisma, member, id)
     const listing = await this.load(member, id)
     const search = listing.openDataContext?.dpe
     const candidate = search?.candidates.find(c => c.number === number)

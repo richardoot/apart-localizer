@@ -27,7 +27,6 @@ import {
   InboundEmailDto,
   InboundEmailResultDto,
   ListingDraftDto,
-  ListingDraftMergeDto,
   ListingDraftQueryDto,
 } from './dto/inbound.dto'
 
@@ -48,7 +47,7 @@ export class InboundEmailController {
   })
   @ApiOperation({
     summary:
-      "Reçoit un e-mail d'alerte transféré (sujet, texte, HTML) : annonces repérées, brouillons à valider, doublons signalés, membres prévenus",
+      "Reçoit un e-mail d'alerte transféré (sujet, texte, HTML) : annonces repérées, annonces à valider, doublons signalés, membres prévenus",
   })
   @ZodResponse({ status: 202, type: InboundEmailResultDto })
   receive(
@@ -69,7 +68,7 @@ export class DraftsController {
   @Get()
   @ApiOperation({
     summary:
-      'Annonces à valider, reçues par e-mail ou trouvées par Claude en explorant les portails (status=pending par défaut), avec leur adéquation aux critères calculée à la lecture ; lot 18 : attached=true donne les liens rattachés d’office (même agence, même référence) des derniers jours',
+      'Annonces à valider, reçues par e-mail ou trouvées par Claude en explorant les portails (status=pending par défaut), telles que le connecteur les lit (lot 34 : ce sont des annonces, voir GET /listings?status=to_validate) ; lot 18 : attached=true donne les liens rattachés d’office (même agence, même référence) des derniers jours',
   })
   @ZodResponse({ status: 200, type: [ListingDraftDto] })
   list(
@@ -94,26 +93,11 @@ export class DraftsController {
     return this.drafts.get(member, id)
   }
 
-  @Post(':id/merge')
-  @HttpCode(200)
-  @ApiOperation({
-    summary:
-      'Lot 16 : « C’est la même : mettre à jour la fiche » : les faits lus s’appliquent à l’annonce suivie par une vérification (lot 15), le brouillon est reconnu (merged) ; journalisé',
-  })
-  @ZodResponse({ status: 200, type: ListingDraftDto })
-  merge(
-    @CurrentMember() member: Member,
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: ListingDraftMergeDto
-  ): Promise<ListingDraftDto> {
-    return this.drafts.merge(member, id, body)
-  }
-
   @Post(':id/detach')
   @HttpCode(200)
   @ApiOperation({
     summary:
-      'Lot 18 : « Ce n’est pas la même » sur un lien rattaché d’office : le lien est retiré de la fiche (le prix de la fiche suit ses liens restants), le brouillon revient « à valider » ; journalisé',
+      'Lot 18 : « Ce n’est pas la même » sur un lien rattaché d’office : le lien est retiré de la fiche (le prix de la fiche suit ses liens restants), l’annonce lue est enregistrée « à valider » ; journalisé',
   })
   @ZodResponse({ status: 200, type: ListingDraftDto })
   detach(
@@ -121,19 +105,5 @@ export class DraftsController {
     @Param('id', ParseUUIDPipe) id: string
   ): Promise<ListingDraftDto> {
     return this.drafts.detach(member, id)
-  }
-
-  @Post(':id/distinct')
-  @HttpCode(200)
-  @ApiOperation({
-    summary:
-      'Lot 16 : « C’en est une autre » : les doublons probables du brouillon ne sont plus proposés ; journalisé',
-  })
-  @ZodResponse({ status: 200, type: ListingDraftDto })
-  distinct(
-    @CurrentMember() member: Member,
-    @Param('id', ParseUUIDPipe) id: string
-  ): Promise<ListingDraftDto> {
-    return this.drafts.distinct(member, id)
   }
 }

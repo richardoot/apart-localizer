@@ -8,7 +8,6 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_ASSUMPTIONS, ListingInputSchema } from '@apart/contracts'
 import { EMPTY_EXPLORATION_COUNTS } from '@apart/domain'
 import { Prisma } from '../generated/prisma'
-import { observedFromDraft } from '../inbound/drafts.service'
 import { candidateOf } from './candidate-fit.service'
 import {
   toExplorationDetail,
@@ -133,47 +132,5 @@ describe('adéquation d’une fiche pas enregistrée', () => {
       DEFAULT_ASSUMPTIONS
     )
     expect(rented.verdict).not.toBeNull()
-  })
-})
-
-describe('faits d’un brouillon', () => {
-  it('seuls les champs lus sur la page', () => {
-    const input = ListingInputSchema.parse({
-      title: '[Exemple] T3',
-      price: 210_000,
-      surface: 66,
-      rooms: 3,
-      dpeClass: 'C',
-      annualCharges: 1_680,
-      propertyTax: 900,
-      fieldSources: {
-        price: { source: 'listing' },
-        surface: { source: 'listing' },
-        rooms: { source: 'listing' },
-        dpeClass: { source: 'listing' },
-        annualCharges: { source: 'listing' },
-        propertyTax: { source: 'listing' },
-      },
-    })
-    expect(observedFromDraft(input)).toEqual({
-      price: 210_000,
-      surface: 66,
-      rooms: 3,
-      dpeClass: 'C',
-      annualCharges: 1_680,
-      propertyTax: 900,
-    })
-    expect(observedFromDraft({ ...input, fieldSources: {} })).toEqual({})
-    expect(
-      observedFromDraft({
-        ...input,
-        price: 0,
-        surface: null,
-        rooms: null,
-        dpeClass: null,
-        annualCharges: null,
-        propertyTax: null,
-      })
-    ).toEqual({})
   })
 })

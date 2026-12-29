@@ -167,7 +167,12 @@ export class AssumptionsService {
       { strict: false }
     )
     const rows = await this.prisma.listing.findMany({
-      where: { workspaceId: member.workspaceId, rentalPlan: { isNot: null } },
+      where: {
+        workspaceId: member.workspaceId,
+        rentalPlan: { isNot: null },
+        // Lot 34 : une annonce écartée sans avoir été gardée attend d'être repêchée.
+        NOT: { status: 'discarded', neverKept: true },
+      },
       select: { id: true },
       orderBy: { createdAt: 'asc' },
     })

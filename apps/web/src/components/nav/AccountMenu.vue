@@ -55,6 +55,12 @@
       <UiIcon name="spark" class="size-4 text-muted" /> Claude : brancher,
       demander, suivre
     </UiMenuItem>
+    <UiMenuItem
+      data-testid="account-duplicates"
+      @select="go('/annonces/doublons')"
+    >
+      <UiIcon name="copy" class="size-4 text-muted" /> Doublons à confirmer
+    </UiMenuItem>
     <UiMenuItem data-testid="account-workspace" @select="go('/espace')">
       <UiIcon name="users" class="size-4 text-muted" /> Espace et membres
     </UiMenuItem>

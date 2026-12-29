@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ExternalUrlSchema } from './external-url.js'
 import { ExtractionImageSchema, ExtractionQualitySchema } from './ai.js'
 import {
   DpeClassSchema,
@@ -73,6 +74,22 @@ export const ListingCheckChannelSchema = z
     'Canal : Claude par le connecteur MCP, un membre dans le web, le système (alerte e-mail)'
   )
 export type ListingCheckChannel = z.infer<typeof ListingCheckChannelSchema>
+
+/**
+ * Lot 35 (ADR 0053) : au-delà de ces écarts, une page lue au même lien par une
+ * exploration ou une alerte ne parle sans doute plus du même bien (lien
+ * réutilisé, lecture ratée) : ses valeurs attendent la confirmation d'un membre.
+ */
+export const LISTING_CHECK_HOLD = {
+  /** Écart de prix, en part du prix enregistré. */
+  price: 0.25,
+  /** Écart de surface à lui seul. */
+  surface: 0.12,
+  /** Écart de surface quand le nombre de pièces diffère aussi. */
+  surfaceWithRooms: 0.05,
+  /** Écart du nombre de pièces à lui seul. */
+  rooms: 2,
+} as const
 
 export const ListingCheckFieldSchema = z
   .enum([
@@ -180,14 +197,9 @@ export const ListingObservedSchema = z
       .describe('Description de l’annonce telle qu’affichée'),
     publishedAt: observedDate('Date de publication affichée'),
     sourceUpdatedAt: observedDate('Date de mise à jour affichée'),
-    url: z
-      .string()
-      .url()
-      .max(2000)
-      .optional()
-      .describe(
-        'Lien actuel de l’annonce, s’il diffère du lien enregistré (annonce republiée sous un autre lien)'
-      ),
+    url: ExternalUrlSchema.optional().describe(
+      'Lien actuel de l’annonce, s’il diffère du lien enregistré (annonce republiée sous un autre lien)'
+    ),
     // Lot 18 : le vendeur lu sur la page (appliqué s'il était inconnu,
     // proposé s'il contredit la fiche).
     sellerType: ObservedSellerTypeSchema.optional(),
@@ -328,7 +340,7 @@ const checkedLinkId = z
   .uuid()
   .optional()
   .describe(
-    'Lot 18 : le lien vérifié (identifiant rendu par get_listing, `links`) ; absent = le lien dont l’URL est `checkedUrl`, sinon le lien principal'
+    'Le lien vérifié (identifiant rendu par get_listing, `links`) ; absent = le lien dont l’URL est `checkedUrl`, sinon le lien principal'
   )
 
 const evidenceInput = z
@@ -351,12 +363,7 @@ export const ListingCheckInputSchema = z.object({
   ),
   linkId: checkedLinkId,
   evidence: evidenceInput,
-  checkedUrl: z
-    .string()
-    .url()
-    .max(2000)
-    .optional()
-    .describe('URL réellement consultée'),
+  checkedUrl: ExternalUrlSchema.optional().describe('URL réellement consultée'),
   republishedListingId: z
     .string()
     .uuid()
@@ -416,7 +423,7 @@ export const ListingCheckPreviewRequestSchema = z
       value.images.length > 0,
     {
       message:
-        'Donnez observed (valeurs lues sur la page) ou pageText (texte de la page)',
+        'Donne observed (valeurs lues sur la page) ou pageText (texte de la page)',
       path: ['observed'],
     }
   )

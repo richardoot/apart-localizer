@@ -7,21 +7,24 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import type {
   DecisionProposal,
-  ListingDraft,
+  DuplicateSide,
+  EvaluatedListing,
   SimilarListing,
 } from '@apart/contracts'
-import { fakeDraft } from '@/test/exploration-fixtures'
+import { useFeedbackStore } from '@/stores/feedback'
 import { fakeEvaluated } from '@/test/fixtures'
 
 const state = vi.hoisted(() => ({
   listings: [] as unknown[],
+  /** Une liste qui change pendant le test ; null : `listings`. */
+  listData: null as unknown,
   similar: [] as unknown[],
-  drafts: [] as unknown[],
   cards: [] as unknown[],
   overview: null as unknown,
-  draftsError: null as Error | null,
+  listError: null as Error | null,
   refetch: vi.fn(),
 }))
 
@@ -34,45 +37,47 @@ const actions = vi.hoisted(() => ({
   refreshAll: vi.fn(),
 }))
 
-/** Lot 27 : « Déjà vue » (rattacher un brouillon, fusionner deux fiches). */
+/** Lot 27 : « Déjà vue » (fusionner deux fiches). */
 const mergeMock = vi.hoisted(() => ({
-  draftMerge: vi.fn(),
-  merge: vi.fn(),
-  undo: vi.fn(),
   targets: [] as unknown[],
 }))
 
 const apiMock = vi.hoisted(() => ({
-  listings: { setStatus: vi.fn() },
-  drafts: { decide: vi.fn() },
+  listings: {
+    setStatus: vi.fn(),
+    complete: vi.fn(),
+    context: vi.fn(),
+    update: vi.fn(),
+    get: vi.fn(),
+  },
+  tasks: { create: vi.fn() },
+  duplicates: {
+    compare: vi.fn(),
+    mergeGroup: vi.fn(),
+    undoMerges: vi.fn(),
+    distinct: vi.fn(),
+    reopen: vi.fn(),
+  },
 }))
 
-vi.mock('@/composables/useDrafts', () => ({
-  useDrafts: () => ({
-    data: ref(state.draftsError ? undefined : state.drafts),
-    isPending: ref(state.draftsError === null && false),
-    isError: ref(state.draftsError !== null),
-    error: ref(state.draftsError),
-    isFetching: ref(false),
-    refetch: state.refetch,
-    merge: { mutateAsync: mergeMock.draftMerge },
-  }),
-  useDismissedDrafts: () => ({ data: ref([]) }),
-}))
 vi.mock('@/composables/useListings', () => ({
   useListingList: () => ({
-    data: ref({ items: state.listings }),
+    data:
+      state.listData ??
+      ref(state.listError ? undefined : { items: state.listings }),
     isPlaceholderData: ref(false),
     isPending: ref(false),
-    isError: ref(false),
-    error: ref(null),
+    isError: ref(state.listError !== null),
+    error: ref(state.listError),
+    isFetching: ref(false),
+    refetch: state.refetch,
   }),
+  listingKeys: {
+    all: ['listings'],
+    detail: (id: string) => ['listings', 'detail', id],
+  },
 }))
 vi.mock('@/composables/useListingMerge', () => ({
-  useListingMerge: () => ({
-    merge: { mutateAsync: mergeMock.merge },
-    undo: { mutateAsync: mergeMock.undo },
-  }),
   useSimilarListings: (target: { value: unknown }) => {
     mergeMock.targets.push(target.value)
     return {
@@ -109,26 +114,136 @@ vi.mock('@/lib/api', async importOriginal => ({
 
 import TriagePage from './TriagePage.vue'
 
+const FOUND_ID = '77777777-7777-4777-8777-777777777777'
 const SESSION = '99999999-9999-4999-8999-999999999999'
 const CHLOE = {
   id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
   displayName: 'Chloé',
 }
 
-const draftAt = (index: number, over: Partial<ListingDraft> = {}) =>
-  fakeDraft({
-    id: `dddddddd-dddd-4ddd-8ddd-dddddddddd0${index}`,
-    listing: { ...fakeDraft().listing, title: `[Exemple] Annonce ${index}` },
-    ...over,
+/** L'API des doublons : les fiches demandées, comparées ; la carte n'est jamais préférée. */
+const compareSide = (
+  id: string,
+  over: Partial<DuplicateSide> = {}
+): DuplicateSide => ({
+  id,
+  title: id === FOUND_ID ? '[Exemple] T3 déjà suivie' : `[Exemple] ${id[0]}`,
+  status: id === FOUND_ID ? 'to_study' : 'to_validate',
+  neverKept: id !== FOUND_ID,
+  price: id === FOUND_ID ? 209_000 : 214_000,
+  surface: 68,
+  rooms: 3,
+  bedrooms: null,
+  floor: 2,
+  floorsTotal: null,
+  dpeClass: null,
+  constructionYear: null,
+  annualCharges: null,
+  commune: 'Bordeaux',
+  district: null,
+  address: null,
+  locationPrecision: null,
+  manualPoint: false,
+  photos: [],
+  photoCount: 0,
+  excerpt: null,
+  sellers: [],
+  links: [],
+  counts: {
+    links: 1,
+    visits: 0,
+    offers: 0,
+    opinions: 0,
+    tasks: 0,
+    agencyRequests: 0,
+  },
+  priceSource: null,
+  hasContact: false,
+  filledFields: 5,
+  createdAt: '2026-11-01T10:00:00.000Z',
+  updatedAt:
+    id === FOUND_ID ? '2026-11-10T10:00:00.000Z' : '2026-11-11T09:00:00.000Z',
+  ...over,
+})
+function serveDuplicates(keepId = FOUND_ID): void {
+  for (const fn of Object.values(apiMock.duplicates)) fn.mockReset()
+  apiMock.duplicates.compare.mockImplementation((ids: string[]) =>
+    Promise.resolve({
+      key: ids.join('_'),
+      sides: ids.map(id => compareSide(id)),
+      pairs: ids.slice(1).map(id => ({
+        listingAId: ids[0],
+        listingBId: id,
+        verdict: 'pending',
+        askedAt: null,
+        askedChannel: null,
+        score: 0.92,
+        level: 'very_close',
+        matches: [],
+        differences: [],
+      })),
+      fields: [],
+      suggestedKeepId: keepId,
+      suggestionReason: 'c’est la fiche déjà suivie',
+      hidden: 0,
+    })
+  )
+  apiMock.duplicates.mergeGroup.mockImplementation(
+    (id: string, input: { absorbedIds: string[] }) =>
+      Promise.resolve({
+        merges: input.absorbedIds.map((_, i) => ({ id: `merge-${i + 1}` })),
+        listing: toValidate(1, {}, id),
+        summary: 'Fusionnée',
+      })
+  )
+  apiMock.duplicates.undoMerges.mockResolvedValue({
+    merges: [],
+    summary: 'Fusion annulée',
   })
+  apiMock.duplicates.distinct.mockImplementation(
+    (input: { pairs: { listingId: string; otherId: string }[] }) =>
+      Promise.resolve({
+        pairs: input.pairs.map(pair => ({ ...pair, asked: true })),
+        summary: 'C’est noté',
+      })
+  )
+  apiMock.duplicates.reopen.mockResolvedValue({ pairs: [], summary: '' })
+}
+/** La fusion attendue : la fiche connue gardée, la carte absorbée. */
+const mergedInto = (keepId: string, absorbedId: string, choices = {}) =>
+  [
+    keepId,
+    {
+      absorbedIds: [absorbedId],
+      choices: { location: keepId, price: keepId, ...choices },
+      expected: {
+        [keepId]: compareSide(keepId).updatedAt,
+        [absorbedId]: compareSide(absorbedId).updatedAt,
+      },
+    },
+  ] as const
+
+const toValidate = (
+  index: number,
+  over: Partial<EvaluatedListing> = {},
+  id = idAt(index)
+) =>
+  fakeEvaluated(
+    {
+      id,
+      title: `[Exemple] Annonce ${index}`,
+      status: 'to_validate',
+      updatedAt: '2026-11-11T09:00:00.000Z',
+    },
+    over
+  )
+const idAt = (index: number) => `dddddddd-dddd-4ddd-8ddd-dddddddddd0${index}`
 
 const proposed = {
   outcome: 'proposed',
   message: 'C’est proposé. En attente de Chloé.',
   proposal: { id: 'proposal-1' },
   listingId: null,
-  draftId: 'x',
-  createdListing: false,
   undoable: true,
 }
 
@@ -170,9 +285,20 @@ async function mountPage(query: Record<string, string>) {
   const wrapper = mount(TriagePage, {
     attachTo: document.body,
     global: {
-      plugins: [router],
+      plugins: [
+        router,
+        [
+          VueQueryPlugin,
+          {
+            queryClient: new QueryClient({
+              defaultOptions: { queries: { retry: false } },
+            }),
+          },
+        ],
+      ],
       // Lot 27 : le panneau « Déjà vue » rendu sur place (sans portail).
       stubs: {
+        ContextMap: true,
         SidePanel: {
           props: ['title'],
           emits: ['close'],
@@ -193,15 +319,12 @@ const press = async (key: string, target: EventTarget = window) => {
 
 describe('le mode tri', () => {
   beforeEach(() => {
-    sessionStorage.clear()
-    state.listings = []
+    localStorage.clear()
+    serveDuplicates()
     state.similar = []
     mergeMock.targets.length = 0
-    for (const fn of [mergeMock.draftMerge, mergeMock.merge, mergeMock.undo]) {
-      fn.mockReset()
-    }
-    state.draftsError = null
-    state.drafts = [draftAt(1), draftAt(2)]
+    state.listError = null
+    state.listings = [toValidate(1), toValidate(2)]
     state.cards = []
     state.overview = overview()
     for (const fn of Object.values(actions)) fn.mockReset()
@@ -241,8 +364,9 @@ describe('le mode tri', () => {
     await press('a')
     expect(actions.decide).toHaveBeenCalledWith(
       expect.objectContaining({
-        target: { kind: 'draft', id: draftAt(1).id },
+        target: { kind: 'listing', id: idAt(1) },
         choice: 'keep',
+        expectedStatus: 'to_validate',
         sessionId: SESSION,
       })
     )
@@ -307,41 +431,16 @@ describe('le mode tri', () => {
     wrapper.unmount()
   })
 
-  it('Annuler n’est pas offert sur un brouillon devenu annonce', async () => {
-    state.overview = overview(false)
-    actions.decide.mockResolvedValue({
-      outcome: 'applied',
-      message: 'C’est appliqué : elle passe À étudier.',
-      proposal: null,
-      listingId: '11111111-1111-4111-8111-111111111111',
-      draftId: draftAt(1).id,
-      createdListing: true,
-      undoable: false,
-    })
-    const { wrapper } = await mountPage({
-      etape: 'a-valider',
-      session: SESSION,
-    })
-    await press('a')
-    expect(wrapper.find('[data-testid="triage-undo"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="undo-blocked"]').text()).toContain(
-      'pour l’écarter, ouvre sa fiche'
-    )
-    wrapper.unmount()
-  })
-
-  it('Annuler une décision immédiate remet le brouillon', async () => {
+  it('lot 34 : garder ou écarter tout de suite s’annule, l’annonce est de nouveau à valider', async () => {
     state.overview = overview(false)
     actions.decide.mockResolvedValue({
       outcome: 'applied',
       message: 'C’est appliqué.',
       proposal: null,
       listingId: null,
-      draftId: draftAt(1).id,
-      createdListing: false,
       undoable: true,
     })
-    apiMock.drafts.decide.mockResolvedValue({})
+    apiMock.listings.setStatus.mockResolvedValue({})
     const { wrapper } = await mountPage({
       etape: 'a-valider',
       session: SESSION,
@@ -351,8 +450,9 @@ describe('le mode tri', () => {
     await flushPromises()
     await wrapper.get('[data-testid="triage-undo"]').trigger('click')
     await flushPromises()
-    expect(apiMock.drafts.decide).toHaveBeenCalledWith(draftAt(1).id, {
-      status: 'pending',
+    expect(apiMock.listings.setStatus).toHaveBeenCalledWith(idAt(1), {
+      status: 'to_validate',
+      reason: null,
     })
     wrapper.unmount()
   })
@@ -444,7 +544,7 @@ describe('le mode tri', () => {
   })
 
   it('lot 22 : réseau coupé pendant le tri, l’erreur et « Réessayer », jamais « Chargement… »', async () => {
-    state.draftsError = new TypeError('Failed to fetch')
+    state.listError = new TypeError('Failed to fetch')
     state.refetch.mockReset()
     const { wrapper } = await mountPage({
       etape: 'a-valider',
@@ -460,14 +560,13 @@ describe('le mode tri', () => {
   })
 
   it('rien à trier', async () => {
-    state.drafts = []
+    state.listings = []
     const { wrapper } = await mountPage({
       etape: 'a-valider',
       session: SESSION,
     })
-    expect(wrapper.get('[data-testid="triage-empty"]').text()).toBe(
-      'Rien à trier ici.'
-    )
+    expect(wrapper.get('h1').text()).toBe('Rien à trier ici.')
+    expect(wrapper.find('[data-testid="triage-empty"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -527,11 +626,11 @@ describe('le mode tri', () => {
     })
     await press('a')
     expect(wrapper.get('h1').text()).toBe('[Exemple] Annonce 2')
-    refuse(new ApiError(400, 'Brouillon déjà traité'))
+    refuse(new ApiError(400, 'Annonce déjà traitée'))
     await flushPromises()
     expect(wrapper.get('h1').text()).toBe('[Exemple] Annonce 1')
     expect(wrapper.get('[data-testid="triage-failure"]').text()).toContain(
-      'Brouillon déjà traité'
+      'Annonce déjà traitée'
     )
     wrapper.unmount()
   })
@@ -542,9 +641,9 @@ describe('le passage du second membre', () => {
     over: Partial<DecisionProposal> = {}
   ): DecisionProposal => ({
     id: '77777777-7777-4777-8777-777777777777',
-    target: 'draft',
-    listingId: null,
-    draftId: draftAt(1).id,
+    target: 'listing',
+    listingId: idAt(1),
+    draftId: null,
     title: '[Exemple] Annonce 1',
     choice: 'keep',
     choiceLabel: 'À étudier',
@@ -552,7 +651,7 @@ describe('le passage du second membre', () => {
     state: 'open',
     resolution: null,
     appliedChoice: null,
-    fromStatus: null,
+    fromStatus: 'to_validate',
     fromStage: 'a-valider',
     author: {
       id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -579,21 +678,21 @@ describe('le passage du second membre', () => {
   })
 
   beforeEach(() => {
-    sessionStorage.clear()
+    localStorage.clear()
+    serveDuplicates()
     state.overview = overview()
     state.cards = [
-      { proposal: proposal(), listing: null, draft: draftAt(1) },
+      { proposal: proposal(), listing: toValidate(1) },
       {
         proposal: proposal({
           id: '88888888-8888-4888-8888-888888888888',
-          draftId: draftAt(2).id,
+          listingId: idAt(2),
           title: '[Exemple] Annonce 2',
           choice: 'discard',
           choiceLabel: 'Écarter',
           reason: 'trop de travaux',
         }),
-        listing: null,
-        draft: draftAt(2),
+        listing: toValidate(2),
       },
     ]
     for (const fn of Object.values(actions)) fn.mockReset()
@@ -602,8 +701,6 @@ describe('le passage du second membre', () => {
       message: 'C’est appliqué.',
       proposal: null,
       listingId: null,
-      draftId: null,
-      createdListing: false,
       undoable: true,
     })
     actions.finishSession.mockResolvedValue({
@@ -700,8 +797,6 @@ describe('le passage du second membre', () => {
       message: 'C’est noté.',
       proposal: null,
       listingId: null,
-      draftId: null,
-      createdListing: false,
       undoable: true,
     })
     const { wrapper } = await mountPage({ mode: 'confirmer', session: SESSION })
@@ -735,7 +830,6 @@ describe('le passage du second membre', () => {
   })
 })
 
-const FOUND_ID = '77777777-7777-4777-8777-777777777777'
 const found = (over: Partial<SimilarListing> = {}): SimilarListing => ({
   listingId: FOUND_ID,
   title: '[Exemple] T3 déjà suivie',
@@ -759,19 +853,15 @@ const found = (over: Partial<SimilarListing> = {}): SimilarListing => ({
 
 describe('lot 27 : « Déjà vue » dans le tri', () => {
   beforeEach(() => {
-    sessionStorage.clear()
-    state.draftsError = null
-    state.drafts = [draftAt(1), draftAt(2)]
-    state.listings = []
+    localStorage.clear()
+    serveDuplicates()
+    state.listError = null
+    state.listings = [toValidate(1), toValidate(2)]
     state.similar = [found()]
     state.cards = []
     state.overview = overview()
     mergeMock.targets.length = 0
     for (const fn of Object.values(actions)) fn.mockReset()
-    for (const fn of [mergeMock.draftMerge, mergeMock.merge, mergeMock.undo]) {
-      fn.mockReset()
-    }
-    mergeMock.draftMerge.mockResolvedValue({})
   })
 
   it('D ouvre la recherche : les annonces suivies ressemblantes, avec pourquoi', async () => {
@@ -789,8 +879,8 @@ describe('lot 27 : « Déjà vue » dans le tri', () => {
     const panel = wrapper.get('[data-testid="already-seen-panel"]')
     expect(panel.text()).toContain('Retrouve « [Exemple] Annonce 1 »')
     expect(panel.text()).toContain('écartées comprises')
-    // La recherche part du brouillon de la carte.
-    expect(mergeMock.targets.at(-1)).toEqual({ draftId: draftAt(1).id })
+    // La recherche part de l'annonce de la carte.
+    expect(mergeMock.targets.at(-1)).toEqual({ listingId: idAt(1) })
     const row = panel.get(`[data-similar="${FOUND_ID}"]`)
     expect(row.get('[data-testid="similar-level"]').text()).toBe(
       'Très proche · 92 %'
@@ -811,7 +901,7 @@ describe('lot 27 : « Déjà vue » dans le tri', () => {
     wrapper.unmount()
   })
 
-  it('un brouillon est rattaché à l’annonce retrouvée, la carte passe', async () => {
+  it('lot 34 : une annonce à valider est fusionnée dans l’annonce retrouvée, la carte passe', async () => {
     const { wrapper } = await mountPage({
       etape: 'a-valider',
       session: SESSION,
@@ -819,14 +909,9 @@ describe('lot 27 : « Déjà vue » dans le tri', () => {
     await wrapper.get('[data-action="already-seen"]').trigger('click')
     await wrapper.get('[data-action="pick-similar"]').trigger('click')
     await flushPromises()
-    expect(mergeMock.draftMerge).toHaveBeenCalledWith({
-      id: draftAt(1).id,
-      request: {
-        listingId: FOUND_ID,
-        expectedUpdatedAt: '2026-11-10T10:00:00.000Z',
-      },
-    })
-    expect(mergeMock.merge).not.toHaveBeenCalled()
+    expect(apiMock.duplicates.mergeGroup).toHaveBeenCalledWith(
+      ...mergedInto(FOUND_ID, idAt(1))
+    )
     expect(wrapper.find('[data-testid="already-seen-panel"]').exists()).toBe(
       false
     )
@@ -834,8 +919,6 @@ describe('lot 27 : « Déjà vue » dans le tri', () => {
     expect(wrapper.get('[data-testid="triage-live"]').text()).toContain(
       'Déjà vue : « [Exemple] T3 déjà suivie »'
     )
-    // Un rattachement ne s'annule pas depuis le tri (il se détache sur la fiche).
-    expect(wrapper.find('[data-testid="triage-undo"]').exists()).toBe(false)
     await press('p')
     const summary = wrapper.get('[data-testid="triage-summary"]')
     expect(summary.get('[data-testid="summary-totals"]').text()).toContain(
@@ -847,8 +930,38 @@ describe('lot 27 : « Déjà vue » dans le tri', () => {
     wrapper.unmount()
   })
 
+  it('un doublon à trancher se voit sur la carte : « C’est la même » fusionne', async () => {
+    state.listings = [
+      toValidate(1, {
+        duplicateQuestions: [
+          {
+            id: '99999999-9999-4999-8999-999999999990',
+            otherId: FOUND_ID,
+            otherTitle: '[Exemple] T3 déjà suivie',
+            askedAt: '2026-11-10T10:00:00.000Z',
+            askedChannel: 'mcp',
+          },
+        ],
+      }),
+    ]
+    const { wrapper } = await mountPage({
+      etape: 'a-valider',
+      session: SESSION,
+    })
+    expect(wrapper.get('[data-testid="triage-duplicate"]').text()).toContain(
+      '« [Exemple] T3 déjà suivie »'
+    )
+    await wrapper.get('[data-action="same"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.duplicates.mergeGroup).toHaveBeenCalledWith(
+      ...mergedInto(FOUND_ID, idAt(1))
+    )
+    expect(wrapper.find('[data-testid="triage-summary"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('un refus reste dans le panneau, la carte ne bouge pas', async () => {
-    mergeMock.draftMerge.mockRejectedValue(new Error('réseau coupé'))
+    apiMock.duplicates.mergeGroup.mockRejectedValue(new Error('réseau coupé'))
     const { wrapper } = await mountPage({
       etape: 'a-valider',
       session: SESSION,
@@ -871,12 +984,6 @@ describe('lot 27 : « Déjà vue » dans le tri', () => {
       updatedAt: '2026-11-11T09:00:00.000Z',
     })
     state.listings = [card]
-    mergeMock.merge.mockResolvedValue({
-      merge: { id: 'merge-1', keptId: FOUND_ID },
-      listing: card,
-      summary: 'Fusionnée',
-    })
-    mergeMock.undo.mockResolvedValue({ summary: 'Fusion annulée' })
     const { wrapper } = await mountPage({
       etape: 'a-etudier',
       session: SESSION,
@@ -892,15 +999,9 @@ describe('lot 27 : « Déjà vue » dans le tri', () => {
     await panel.get('[data-action="pick-similar"]').trigger('click')
     await flushPromises()
     // L'annonce retrouvée, déjà vue, est celle qu'on garde.
-    expect(mergeMock.merge).toHaveBeenCalledWith({
-      keepId: FOUND_ID,
-      input: {
-        absorbedId: card.listing.id,
-        expectedUpdatedAt: '2026-11-10T10:00:00.000Z',
-        expectedAbsorbedUpdatedAt: '2026-11-11T09:00:00.000Z',
-      },
-    })
-    expect(mergeMock.draftMerge).not.toHaveBeenCalled()
+    expect(apiMock.duplicates.mergeGroup).toHaveBeenCalledWith(
+      ...mergedInto(FOUND_ID, card.listing.id)
+    )
     expect(wrapper.find('[data-testid="triage-summary"]').exists()).toBe(true)
     const undo = wrapper.get('[data-testid="triage-undo"]')
     expect(undo.attributes('aria-label')).toBe(
@@ -908,8 +1009,507 @@ describe('lot 27 : « Déjà vue » dans le tri', () => {
     )
     await undo.trigger('click')
     await flushPromises()
-    expect(mergeMock.undo).toHaveBeenCalledWith('merge-1')
+    expect(apiMock.duplicates.undoMerges).toHaveBeenCalledWith({
+      mergeIds: ['merge-1'],
+    })
     expect(wrapper.get('h1').text()).toBe('[Exemple] Doublon à étudier')
+    wrapper.unmount()
+  })
+})
+
+describe('lot 37 : décider sans quitter l’application', () => {
+  const photo = (card: number, n: number) =>
+    `https://img.example.test/${card}/${n}.jpg`
+  const rich = (index: number, over: Partial<EvaluatedListing> = {}) => {
+    const item = toValidate(index, over)
+    return {
+      ...item,
+      listing: {
+        ...item.listing,
+        propertyTax: null as number | null,
+        fieldSources: {},
+        description: `${'Une phrase de la description. '.repeat(60)}Fin.`,
+        portalPhotos: [photo(index, 1), photo(index, 2)],
+        url: 'https://annonces.example.test/1',
+      },
+    }
+  }
+  const open = () => mountPage({ etape: 'a-valider', session: SESSION })
+  const mainPhoto = (w: Awaited<ReturnType<typeof open>>['wrapper']) =>
+    w.get('[data-testid="portal-photo-main"]').attributes('src')
+
+  beforeEach(() => {
+    localStorage.clear()
+    serveDuplicates()
+    state.listError = null
+    state.listings = [rich(1), rich(2)]
+    state.cards = []
+    state.overview = overview()
+    for (const fn of Object.values(actions)) fn.mockReset()
+    actions.decide.mockResolvedValue(proposed)
+    actions.finishSession.mockResolvedValue({ message: 'Envoyé.' })
+    for (const fn of Object.values(apiMock.listings)) fn.mockReset()
+    // La carte affichée assez longtemps se complète : sans réponse, rien ne change.
+    apiMock.listings.complete.mockRejectedValue(new Error('hors ligne'))
+    apiMock.listings.context.mockRejectedValue(new Error('hors ligne'))
+  })
+
+  it('photos, description entière, ce qui manque : tout est sur la carte', async () => {
+    const { wrapper } = await open()
+    expect(mainPhoto(wrapper)).toBe(photo(1, 1))
+    await press('ArrowRight')
+    expect(mainPhoto(wrapper)).toBe(photo(1, 2))
+    await press('ArrowLeft')
+    expect(mainPhoto(wrapper)).toBe(photo(1, 1))
+    expect(wrapper.get('[data-testid="triage-description"]').text()).toMatch(
+      /Fin\.$/
+    )
+    expect(wrapper.get('[data-fact="propertyTax"]').text()).toContain(
+      'non indiqué'
+    )
+    // Jamais gardée : pas encore de question à l'agence (ADR 0052).
+    expect(wrapper.find('[data-action="ask"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="questions-later"]').exists()).toBe(true)
+    const link = wrapper.get('[data-testid="triage-link"]')
+    expect(link.attributes()).toMatchObject({
+      href: 'https://annonces.example.test/1',
+      target: '_blank',
+    })
+    expect(link.attributes('rel')).toContain('noopener')
+    wrapper.unmount()
+  })
+
+  it('F ouvre la photo en plein écran ; aucun choix ne part dessous', async () => {
+    const { wrapper } = await open()
+    await press('f')
+    const viewer = document.querySelector('[data-testid="photo-viewer"]')
+    expect(viewer?.textContent).toContain('Photo 1 sur 2')
+    await press('a')
+    expect(actions.decide).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('compléter sur place : l’écriture part sous garde-fou, la carte est à jour', async () => {
+    const saved = rich(1)
+    saved.listing = {
+      ...saved.listing,
+      propertyTax: 1200,
+      updatedAt: '2026-11-11T10:00:00.000Z',
+    }
+    apiMock.listings.update.mockResolvedValue(saved)
+    const { wrapper } = await open()
+    await wrapper
+      .get('[data-fact="propertyTax"] [data-action="edit-fact"]')
+      .trigger('click')
+    const input = wrapper.get<HTMLInputElement>('#quick-propertyTax')
+    expect(document.activeElement).toBe(input.element)
+    await input.setValue('1200')
+    // Pendant la saisie, aucun raccourci ; un choix demande quoi en faire.
+    await press('a', input.element)
+    await press('a')
+    expect(actions.decide).not.toHaveBeenCalled()
+    const { useLeaveGuardStore } = await import('@/stores/leave-guard')
+    const guard = useLeaveGuardStore()
+    expect(guard.pending?.title).toBe('Saisie rapide')
+    guard.stay()
+    await wrapper.get('[data-testid="quick-edit"]').trigger('submit')
+    await flushPromises()
+    expect(apiMock.listings.update).toHaveBeenCalledWith(idAt(1), {
+      propertyTax: 1200,
+      expectedUpdatedAt: '2026-11-11T09:00:00.000Z',
+    })
+    expect(wrapper.get('[data-fact="propertyTax"]').text()).toContain('200')
+    expect(wrapper.find('[data-testid="quick-edit"]').exists()).toBe(false)
+    expect(wrapper.get('h1').text()).toBe('[Exemple] Annonce 1')
+    await press('a')
+    expect(actions.decide).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('ouvrir le portail prépare la saisie, la position ne bouge pas', async () => {
+    const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+    const { wrapper, router } = await open()
+    await press('o')
+    expect(opened).toHaveBeenCalledWith(
+      'https://annonces.example.test/1',
+      '_blank',
+      'noopener,noreferrer'
+    )
+    expect(wrapper.find('[data-testid="quick-edit"]').exists()).toBe(true)
+    expect(router.currentRoute.value.query.pos).toBe('0')
+    opened.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('E puis un chiffre : la raison d’un doigt ; Échap renonce', async () => {
+    const { wrapper } = await open()
+    await press('2')
+    expect(actions.decide).not.toHaveBeenCalled()
+    await press('e')
+    await press('Escape')
+    expect(wrapper.find('[data-testid="discard-reasons"]').exists()).toBe(false)
+    await press('e')
+    await press('2')
+    expect(actions.decide).toHaveBeenCalledWith(
+      expect.objectContaining({ choice: 'discard', reason: 'Quartier' })
+    )
+    wrapper.unmount()
+  })
+
+  it('U annule le dernier choix', async () => {
+    actions.undo.mockResolvedValue({ outcome: 'withdrawn' })
+    const { wrapper } = await open()
+    await press('a')
+    expect(wrapper.get('h1').text()).toBe('[Exemple] Annonce 2')
+    await press('u')
+    expect(actions.undo).toHaveBeenCalledWith('proposal-1')
+    expect(wrapper.get('h1').text()).toBe('[Exemple] Annonce 1')
+    wrapper.unmount()
+  })
+
+  it('dans les critères d’abord', async () => {
+    const fit = (level: 'in' | 'out') => ({
+      criteriaFit: {
+        ...toValidate(1).criteriaFit,
+        activeCriteria: 1,
+        level,
+      },
+    })
+    state.listings = [
+      rich(1),
+      rich(2, fit('in') as Partial<EvaluatedListing>),
+    ].map((item, index) =>
+      index === 0
+        ? {
+            ...item,
+            criteriaFit: {
+              ...item.criteriaFit,
+              activeCriteria: 1,
+              level: 'margin',
+            },
+          }
+        : item
+    )
+    const { wrapper } = await open()
+    expect(wrapper.get('h1').text()).toBe('[Exemple] Annonce 2')
+    wrapper.unmount()
+  })
+
+  it('sans aucun choix : recharger ou revenir de la fiche garde la carte et l’ordre, sans reprise proposée', async () => {
+    state.listings = [rich(1), rich(2)]
+    const first = await mountPage({ etape: 'a-valider' })
+    const query = first.router.currentRoute.value.query as Record<
+      string,
+      string
+    >
+    const title = first.wrapper.get('h1').text()
+    first.wrapper.unmount()
+    // Entre-temps, l'ordre de la file a changé (nouvelle annonce en tête).
+    state.listings = [rich(3), rich(2), rich(1)]
+    const back = await mountPage(query)
+    expect(back.wrapper.get('h1').text()).toBe(title)
+    expect(back.wrapper.find('[data-testid="triage-resumed"]').exists()).toBe(
+      false
+    )
+    back.wrapper.unmount()
+    // Une nouvelle ouverture n'a rien à reprendre : l'ordre du moment.
+    const fresh = await mountPage({ etape: 'a-valider' })
+    expect(fresh.wrapper.get('h1').text()).not.toBe(title)
+    expect(fresh.wrapper.find('[data-testid="triage-resumed"]').exists()).toBe(
+      false
+    )
+    await fresh.wrapper.get('[data-testid="triage-quit"]').trigger('click')
+    await flushPromises()
+    const session = fresh.router.currentRoute.value.query.session
+    expect(session).toBeUndefined()
+  })
+
+  it('un tri sans choix ne s’accumule pas : quitter l’efface, un vieux est oublié', async () => {
+    const DAY = 86_400_000
+    localStorage.setItem(
+      'apart.tri.vieux',
+      JSON.stringify({
+        order: ['a'],
+        picks: [],
+        outcome: null,
+        outcomeText: null,
+        openedAt: new Date(Date.now() - 8 * DAY).toISOString(),
+      })
+    )
+    const { wrapper } = await mountPage({ etape: 'a-valider' })
+    expect(localStorage.getItem('apart.tri.vieux')).toBeNull()
+    expect(Object.keys(localStorage)).toHaveLength(1)
+    await wrapper.get('[data-testid="triage-quit"]').trigger('click')
+    await flushPromises()
+    expect(Object.keys(localStorage)).toHaveLength(0)
+  })
+
+  it('rouvrir l’application reprend le tri ; quitter l’oublie', async () => {
+    const first = await open()
+    await press('a')
+    first.wrapper.unmount()
+    // Une annonce arrivée depuis passe après.
+    state.listings = [rich(1), rich(2), rich(3)]
+    const again = await mountPage({ etape: 'a-valider' })
+    expect(again.wrapper.get('h1').text()).toBe('[Exemple] Annonce 2')
+    expect(again.wrapper.get('[data-testid="progress"]').text()).toBe(
+      'À valider · 2 sur 3'
+    )
+    expect(
+      again.wrapper.get('[data-testid="triage-resumed"]').text()
+    ).toContain('après 1 annonce.')
+    expect(again.router.currentRoute.value.query.session).toBe(SESSION)
+    await again.wrapper.get('[data-testid="triage-quit"]').trigger('click')
+    await flushPromises()
+    // La proposition d'avant la fermeture est bien annoncée.
+    expect(actions.finishSession).toHaveBeenCalledWith(SESSION)
+    again.wrapper.unmount()
+    const fresh = await mountPage({ etape: 'a-valider' })
+    expect(fresh.wrapper.get('h1').text()).toBe('[Exemple] Annonce 1')
+    expect(fresh.router.currentRoute.value.query.session).not.toBe(SESSION)
+    fresh.wrapper.unmount()
+  })
+
+  const question = {
+    id: '99999999-9999-4999-8999-999999999990',
+    otherId: FOUND_ID,
+    otherTitle: '[Exemple] T3 déjà suivie',
+    askedAt: '2026-11-10T10:00:00.000Z',
+    askedChannel: 'mcp' as const,
+  }
+
+  it('un doublon : les deux fiches côte à côte ; « Deux biens différents » garde la carte', async () => {
+    state.listings = [rich(1, { duplicateQuestions: [question] })]
+    const { wrapper } = await open()
+    const table = wrapper.get('[data-testid="duplicate-compare"]')
+    expect(table.text()).toContain('Cette annonce')
+    expect(table.get('[data-fact="price"]').attributes('data-differs')).toBe(
+      'true'
+    )
+    const differs = table.get('[data-fact="price"] th span')
+    expect(differs.text()).toBe('diffère')
+    expect(differs.classes()).not.toContain('sr-only')
+    await wrapper.get('[data-action="distinct"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.duplicates.distinct).toHaveBeenCalledWith({
+      pairs: [{ listingId: idAt(1), otherId: FOUND_ID }],
+    })
+    expect(wrapper.find('[data-testid="triage-duplicate"]').exists()).toBe(
+      false
+    )
+    expect(wrapper.get('h1').text()).toBe('[Exemple] Annonce 1')
+    wrapper.unmount()
+  })
+
+  it('« C’est la même » avec une fiche moins avancée : la carte est gardée et reste', async () => {
+    serveDuplicates(idAt(1))
+    state.listings = [rich(1, { duplicateQuestions: [question] })]
+    const { wrapper } = await open()
+    expect(wrapper.get('[data-testid="keep-text"]').text()).toContain(
+      'celle-ci est gardée'
+    )
+    await wrapper.get('[data-action="same"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.duplicates.mergeGroup).toHaveBeenCalledWith(
+      ...mergedInto(idAt(1), FOUND_ID)
+    )
+    expect(wrapper.get('h1').text()).toBe('[Exemple] Annonce 1')
+    expect(wrapper.find('[data-testid="triage-duplicate"]').exists()).toBe(
+      false
+    )
+    wrapper.unmount()
+  })
+
+  it('« Annuler » une fusion rend la carte, même sortie de la liste relue', async () => {
+    const gone = rich(1, { duplicateQuestions: [question] })
+    const list = ref<unknown>({ items: [gone, rich(2)] })
+    state.listData = list
+    const { wrapper } = await open()
+    await wrapper.get('[data-action="same"]').trigger('click')
+    await flushPromises()
+    // La liste relue n'a plus l'annonce absorbée.
+    list.value = { items: [rich(2)] }
+    await flushPromises()
+    expect(wrapper.get('h1').text()).toBe('[Exemple] Annonce 2')
+    await press('u')
+    expect(apiMock.duplicates.undoMerges).toHaveBeenCalledWith({
+      mergeIds: ['merge-1'],
+    })
+    expect(wrapper.get('h1').text()).toBe('[Exemple] Annonce 1')
+    state.listData = null
+    wrapper.unmount()
+  })
+
+  it('les cartes suivantes parties avec la fusion : le bilan s’affiche, « Annuler » les rend', async () => {
+    const all = [rich(1, { duplicateQuestions: [question] }), rich(2), rich(3)]
+    const list = ref<unknown>({ items: all })
+    state.listData = list
+    const { wrapper } = await open()
+    await wrapper.get('[data-action="same"]').trigger('click')
+    await flushPromises()
+    // La fusion a aussi absorbé les deux cartes suivantes.
+    list.value = { items: [] }
+    await flushPromises()
+    expect(wrapper.find('[data-testid="triage-summary"]').exists()).toBe(true)
+    await useFeedbackStore().messages.at(-1)?.action?.run()
+    list.value = { items: all }
+    await flushPromises()
+    expect(wrapper.get('h1').text()).toBe('[Exemple] Annonce 1')
+    expect(wrapper.text()).toContain('1 sur 3')
+    state.listData = null
+    wrapper.unmount()
+  })
+
+  it('deux cartes de suite parties ailleurs : la troisième s’affiche', async () => {
+    const list = ref<unknown>({ items: [rich(1), rich(2), rich(3)] })
+    state.listData = list
+    const { wrapper } = await open()
+    list.value = { items: [rich(3)] }
+    await flushPromises()
+    expect(wrapper.get('h1').text()).toBe('[Exemple] Annonce 3')
+    state.listData = null
+    wrapper.unmount()
+  })
+
+  it('la carte et la suivante complétées d’avance : la fusion part avec leurs nouvelles dates', async () => {
+    const at = '2026-11-12T08:00:00.000Z'
+    const items = [
+      rich(1, {
+        duplicateQuestions: [
+          { ...question, id: idAt(2), otherId: idAt(2), otherTitle: 'Deux' },
+        ],
+      }),
+      rich(2),
+    ].map(item => ({
+      ...item,
+      listing: { ...item.listing, openDataContext: null },
+    }))
+    state.listings = items
+    apiMock.listings.complete.mockImplementation((id: string) => {
+      const item = items.find(i => i.listing.id === id)
+      if (!item) return Promise.reject(new Error('autre carte'))
+      return Promise.resolve({
+        ...item,
+        listing: { ...item.listing, updatedAt: at },
+      })
+    })
+    serveDuplicates(idAt(2))
+    const { wrapper } = await open()
+    await new Promise(resolve => setTimeout(resolve, 300))
+    await flushPromises()
+    await wrapper.get('[data-action="same"]').trigger('click')
+    await flushPromises()
+    expect(
+      apiMock.duplicates.mergeGroup.mock.calls.at(-1)?.[1].expected
+    ).toEqual({ [idAt(1)]: at, [idAt(2)]: at })
+    wrapper.unmount()
+  })
+
+  it('« Annuler » du message rend aussi la carte, même après un autre choix', async () => {
+    state.listings = [
+      rich(1, { duplicateQuestions: [question] }),
+      rich(2),
+      rich(3),
+    ]
+    const { wrapper } = await open()
+    await wrapper.get('[data-action="same"]').trigger('click')
+    await flushPromises()
+    const undo = useFeedbackStore().messages.at(-1)?.action?.run
+    await press('p')
+    expect(wrapper.get('h1').text()).toBe('[Exemple] Annonce 3')
+    await undo?.()
+    await flushPromises()
+    expect(apiMock.duplicates.undoMerges).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('h1').text()).toBe('[Exemple] Annonce 1')
+    wrapper.unmount()
+  })
+
+  it('trois fiches : la comparaison complète, et tout se réunit d’un coup', async () => {
+    const third = '66666666-6666-4666-8666-666666666666'
+    state.listings = [
+      rich(1, {
+        duplicateQuestions: [
+          question,
+          { ...question, id: third, otherId: third, otherTitle: 'Une autre' },
+        ],
+      }),
+      rich(2),
+    ]
+    const { wrapper } = await open()
+    const block = wrapper.get('[data-testid="triage-duplicate"]')
+    expect(block.text()).toContain('2 autres fiches')
+    expect(block.find('[data-testid="duplicate-comparison"]').exists()).toBe(
+      true
+    )
+    await block.get('[data-action="merge-group"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.duplicates.mergeGroup).toHaveBeenCalledWith(
+      FOUND_ID,
+      expect.objectContaining({ absorbedIds: [idAt(1), third] })
+    )
+    expect(wrapper.get('h1').text()).toBe('[Exemple] Annonce 2')
+    await press('u')
+    expect(apiMock.duplicates.undoMerges).toHaveBeenCalledWith({
+      mergeIds: ['merge-1', 'merge-2'],
+    })
+    expect(wrapper.get('h1').text()).toBe('[Exemple] Annonce 1')
+    wrapper.unmount()
+  })
+
+  it('trois fiches : une seule à part laisse la question sur l’autre', async () => {
+    const third = '66666666-6666-4666-8666-666666666666'
+    state.listings = [
+      rich(1, {
+        duplicateQuestions: [
+          question,
+          { ...question, id: third, otherId: third, otherTitle: 'Une autre' },
+        ],
+      }),
+    ]
+    const { wrapper } = await open()
+    await wrapper.get(`[data-apart="${third}"]`).trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="triage-duplicate"]').text()).toContain(
+      '« [Exemple] T3 déjà suivie »'
+    )
+    expect(wrapper.find('[data-action="same"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('une fusion refusée se dit sur la carte, qui reste', async () => {
+    apiMock.duplicates.mergeGroup.mockRejectedValue(new Error('réseau coupé'))
+    state.listings = [rich(1, { duplicateQuestions: [question] })]
+    const { wrapper } = await open()
+    await wrapper.get('[data-action="same"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="duplicate-error"]').text()).toContain(
+      'La fusion a échoué.'
+    )
+    expect(wrapper.get('h1').text()).toBe('[Exemple] Annonce 1')
+    wrapper.unmount()
+  })
+
+  it('une annonce à étudier : la donnée manquante devient une question à l’agence', async () => {
+    const card = rich(1)
+    card.listing.status = 'to_study'
+    state.listings = [{ ...card, neverKept: false, tasks: [] }]
+    apiMock.tasks.create.mockResolvedValue({
+      id: 'task-1',
+      done: false,
+      field: 'propertyTax',
+    })
+    const { wrapper } = await mountPage({
+      etape: 'a-etudier',
+      session: SESSION,
+    })
+    const row = () => wrapper.get('[data-fact="propertyTax"]')
+    await row().get('[data-action="ask"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.tasks.create).toHaveBeenCalledWith(
+      idAt(1),
+      expect.objectContaining({ field: 'propertyTax' })
+    )
+    expect(row().text()).toContain('question prévue')
     wrapper.unmount()
   })
 })

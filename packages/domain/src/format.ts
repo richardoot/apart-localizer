@@ -38,3 +38,15 @@ export function pluralWord(
 ): string {
   return Math.abs(count) >= 2 ? pluralForm : singular
 }
+
+/** « 29/12/2026 à 12:40 », heure de Paris : jamais une date ISO à l'écran. */
+export function formatMoment(iso: string): string {
+  const at = new Date(iso)
+  const day = at.toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris' })
+  const time = at.toLocaleTimeString('fr-FR', {
+    timeZone: 'Europe/Paris',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+  return `${day} à ${time}`
+}

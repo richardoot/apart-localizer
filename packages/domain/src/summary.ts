@@ -9,7 +9,8 @@ export interface SummaryListing {
   id: string
   title: string
   status: ListingStatus
-  verdict: Verdict
+  /** Null sans prix ou sans loyer (`knownVerdict`) : ni compté, ni classé. */
+  verdict: Verdict | null
   rentalVerdict: RentalVerdict
   grossYield: number
   effort: number
@@ -52,6 +53,7 @@ export const ACTIVE_STATUSES: readonly ListingStatus[] = [
 export const TASK_OVERDUE_DAYS = 14
 
 const emptyStatus = (): Record<ListingStatus, number> => ({
+  to_validate: 0,
   to_study: 0,
   to_visit: 0,
   visited: 0,
@@ -104,7 +106,7 @@ export function summarizeListings(
     if (listing.isNewForMe) newForMeCount += 1
     if (!ACTIVE_STATUSES.includes(listing.status)) continue
     active.push(listing)
-    byVerdict[listing.verdict] += 1
+    if (listing.verdict !== null) byVerdict[listing.verdict] += 1
     if (Number.isFinite(listing.pricePerM2)) {
       pricePerM2Sum += listing.pricePerM2
       pricePerM2Count += 1
@@ -128,7 +130,8 @@ export function summarizeListings(
     }
   }
 
-  const best = [...active]
+  const best = active
+    .filter(listing => Number.isFinite(listing.score))
     .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title, 'fr'))
     .slice(0, bestCount)
 

@@ -6,7 +6,7 @@
     ListingEvaluation,
     ListingStatus,
   } from '@apart/contracts'
-  import { judgementsOfListing } from '@apart/domain'
+  import { judgementsOfListing, knownMetrics } from '@apart/domain'
   import { formatEuros } from '@/lib/format'
   import UiButton from '@/components/ui/UiButton.vue'
   import UiIcon from '@/components/ui/UiIcon.vue'
@@ -44,7 +44,9 @@
 
   const listing = computed(() => props.item.listing)
   const price = computed(() =>
-    formatEuros(props.evaluation?.metrics.price ?? listing.value.price)
+    formatEuros(
+      knownMetrics((props.evaluation ?? props.item.evaluation).metrics).price
+    )
   )
   const judgements = computed(() =>
     judgementsOfListing({
@@ -120,6 +122,7 @@
             class="ml-auto"
             compact
             :status="listing.status"
+            :never-kept="item.neverKept"
             :busy="busy"
             :error="statusError ?? null"
             @change="change => emit('status', change)"
@@ -132,6 +135,7 @@
     <div v-if="page" class="flex-none">
       <StatusChanger
         :status="listing.status"
+        :never-kept="item.neverKept"
         :busy="busy"
         :error="statusError ?? null"
         @change="change => emit('status', change)"

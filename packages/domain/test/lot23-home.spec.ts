@@ -66,7 +66,6 @@ const overview = (input: {
     decideTogether: true,
     activeMembers: members,
     listings: input.listings ?? [],
-    drafts: [],
     proposals: [],
     ...(input.now === null ? {} : { now: input.now ?? NOW }),
     ...(input.plannedVisits ? { plannedVisits: input.plannedVisits } : {}),

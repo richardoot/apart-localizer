@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ExternalUrlSchema } from './external-url.js'
 import { REQUIRED_LISTING_FIELDS } from './ai.js'
 import { DEFAULT_TASKS, TaskSchema } from './collaboration.js'
 import {
@@ -163,14 +164,9 @@ const contactFields = {
     .trim()
     .regex(/^\+?[0-9 ().-]{6,30}$/, 'Numéro de téléphone illisible')
     .describe("Téléphone de l'annonceur, tel que l'annonce le donne"),
-  portalMessageUrl: z
-    .string()
-    .trim()
-    .url()
-    .max(2000)
-    .describe(
-      "Lien de la messagerie du portail (conversation ou bouton « Contacter » de l'annonce)"
-    ),
+  portalMessageUrl: ExternalUrlSchema.describe(
+    "Lien de la messagerie du portail (conversation ou bouton « Contacter » de l'annonce)"
+  ),
   preferredChannel: AgencyChannelSchema.describe(
     "Canal préféré pour écrire à l'annonceur"
   ),

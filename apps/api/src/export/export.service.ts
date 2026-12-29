@@ -4,7 +4,6 @@ import {
   EXPORT_FORMAT_ID,
   EXPORT_FORMAT_VERSION,
   ExportDocumentSchema,
-  LISTING_PAGE_MAX,
   ListingStatusSchema,
   listingFiltersFromQuery,
 } from '@apart/contracts'
@@ -75,16 +74,11 @@ export class ExportService {
             fit: [...CriteriaFitLevelSchema.options],
           })
         : listingFiltersFromQuery(listQuery)
-    const items: EvaluatedListing[] = []
-    for (let page = 1; ; page += 1) {
-      const result = await this.listings.list(member, {
-        ...filters,
-        page,
-        limit: LISTING_PAGE_MAX,
-      })
-      items.push(...result.items)
-      if (page >= result.pageCount) break
-    }
+    const items = (await this.listings.listAll(member, filters)).filter(
+      // Lot 34 : l'export de l'espace est celui du suivi ; une annonce à
+      // valider, ou écartée sans avoir été gardée, n'en est pas.
+      item => scope !== 'workspace' || !item.neverKept
+    )
     return ids?.length
       ? items.filter(item => ids.includes(item.listing.id))
       : items
@@ -253,6 +247,7 @@ export class ExportService {
         opinionSummary: item.opinionSummary,
         tasks: item.tasks,
         priceEvents: item.priceEvents,
+        sourcePriceEvents: item.sourcePriceEvents,
         offers: item.offers,
         visits: (visitsOf.get(item.listing.id) ?? []).map(
           ({ photos: _photos, ...visit }) => visit

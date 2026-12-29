@@ -28,6 +28,8 @@ export const ICONS = {
     'M4 8a1 1 0 0 1 1-1h3l1.5-2h5L16 7h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V8z',
     'M12 10a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
   ],
+  // Lot 37 : la photo en plein écran.
+  expand: ['M4 9V4h5', 'M15 4h5v5', 'M20 15v5h-5', 'M9 20H4v-5'],
   image: ['M4 5h16v14H4z', 'M4 16l5-5 4 4 2-2 5 5', 'M15.5 8.5h.01'],
   clipboard: [
     'M9 4h6v3H9z',

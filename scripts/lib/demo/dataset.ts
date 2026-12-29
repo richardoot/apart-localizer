@@ -297,6 +297,7 @@ export interface DemoScenario {
   createdAt: string
 }
 
+/** Une annonce reçue par une alerte e-mail, à valider. */
 export interface DemoDraft {
   id: string
   input: ListingInput
@@ -315,6 +316,8 @@ export interface DemoActivity {
   channel: ActivityChannel
   action: string
   listingKey: string | null
+  /** Lot 34 : une annonce trouvée (à valider ou écartée), par son identifiant. */
+  foundId?: string | null
   before: Record<string, unknown> | null
   after: Record<string, unknown> | null
 }
@@ -336,7 +339,7 @@ export interface DemoDataset {
   decisions: DemoDecision[]
   /** Le journal hors entrées dans les critères (calculées par PostGIS à l'écriture). */
   activity: DemoActivity[]
-  /** Lot 16 : explorations fictives et brouillons qu'elles ont déposés. */
+  /** Lot 16 : explorations fictives et annonces qu'elles ont trouvées. */
   explorations: DemoExploration[]
   explorationDrafts: DemoExplorationDraft[]
   /** Lot 17 : contacts des annonceurs et demandes (fictifs). */
@@ -1422,7 +1425,7 @@ export function buildDemoDataset(now: Date = new Date()): DemoDataset {
     })
   }
 
-  // Une alerte e-mail reçue, à valider (brouillon).
+  // Une alerte e-mail reçue : une annonce à valider (lot 34).
   const draftUrl = 'https://exemple.invalid/alerte/annonce-42'
   const drafts: DemoDraft[] = [
     {
@@ -1456,7 +1459,7 @@ export function buildDemoDataset(now: Date = new Date()): DemoDataset {
     after: { created: 1, subject: drafts[0]?.emailSubject },
   })
 
-  // Lot 16 : une ancienne exploration et celle d'hier, avec leurs brouillons.
+  // Lot 16 : une ancienne exploration et celle d'hier, avec ce qu'elles ont trouvé.
   const listingRef = (key: string) => {
     const l = byKey.get(key)
     if (!l) throw new Error(`Annonce de démo inconnue : ${key}`)
@@ -1518,9 +1521,9 @@ export function buildDemoDataset(now: Date = new Date()): DemoDataset {
       demo2: members.find(m => m.handle === 'demo2')?.displayName ?? 'demo2',
     },
     listing: key => listingRef(key),
-    draft: title => {
+    found: title => {
       const found = allDraftInputs.find(d => d.input.title === title)
-      if (!found) throw new Error(`Brouillon de démo inconnu : ${title}`)
+      if (!found) throw new Error(`Annonce trouvée de démo inconnue : ${title}`)
       return { id: found.id, title }
     },
     log,

@@ -110,8 +110,8 @@ const item = {
 describe('MCP lot 18 : une annonce, plusieurs portails', () => {
   it('un outil de plus en fin de liste, aucun de suppression, prompts inchangés en nombre', () => {
     // Lot 27 : trois outils de plus à la suite.
-    expect(MCP_TOOL_NAMES[38]).toBe('add_listing_link')
-    expect(MCP_TOOL_NAMES).toHaveLength(49)
+    expect(MCP_TOOL_NAMES[40]).toBe('add_listing_link')
+    expect(MCP_TOOL_NAMES).toHaveLength(51)
     expect(MCP_TOOL_NAMES.some(name => /delete|remove/.test(name))).toBe(false)
     expect(MCP_PROMPT_NAMES).toHaveLength(5)
   })
@@ -145,7 +145,7 @@ describe('MCP lot 18 : une annonce, plusieurs portails', () => {
     expect(unknown).toContain(
       'Vendeur : vendeur inconnu (à relever sur la page, jamais deviné).'
     )
-    expect(unknown).toContain('Aucun lien : ajoutez celui de la page')
+    expect(unknown).toContain('Aucun lien : ajoute celui de la page')
     expect(n(describeListing(item))).toContain(
       'sur 3 portails (1 plus en ligne) · vendeur : agence « [Exemple] Immobilier des Chartrons », réf. EX-2041'
     )
@@ -177,7 +177,7 @@ describe('MCP lot 18 : une annonce, plusieurs portails', () => {
     ).not.toContain('Non appliqué')
   })
 
-  it('un doublon certain propose le lien plutôt qu’une création', () => {
+  it('un doublon certain ne se recrée pas', () => {
     const text = describeDuplicates([
       {
         listingId: ID,
@@ -198,7 +198,7 @@ describe('MCP lot 18 : une annonce, plusieurs portails', () => {
       },
     ])
     expect(text).toContain('Même agence, même référence')
-    expect(text).toContain('add_listing_link')
+    expect(text).toContain('ne la recrée pas')
   })
 
   it('une annonce rattachée d’office au tri', () => {
@@ -232,18 +232,14 @@ describe('MCP lot 18 : une annonce, plusieurs portails', () => {
 
   it('les prompts : lire vendeur et référence, rattacher seulement si même agence et même référence', () => {
     const review = reviewListingsPrompt({})
-    expect(review).toContain('linkId')
     expect(review).toContain(
-      'Ne rattache une annonce trouvée (add_listing_link'
+      'add_listing_link si l’agence ET la référence sont les mêmes'
     )
-    expect(review).toContain("que si l'agence ET la référence sont les mêmes")
     expect(review).toContain('record_exploration')
     expect(review).toContain('ne devine pas le vendeur')
-    const explore = exploreListingsPrompt({})
-    expect(explore).toContain("la référence de l'annonce (reference")
-    expect(explore).toContain("rattachée d'office")
+    expect(exploreListingsPrompt({})).toContain('ne devine pas le vendeur')
     const analyze = analyzeListingPrompt({ pageText: 'x' })
     expect(analyze).toContain('add_listing_link')
-    expect(analyze).toContain('vendeur (agence, mandataire ou particulier')
+    expect(analyze).toContain('vendeur et référence')
   })
 })

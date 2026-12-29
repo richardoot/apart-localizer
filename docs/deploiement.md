@@ -602,7 +602,7 @@ barre d'accueil, l'aide qui disparaît une fois l'application ouverte depuis son
 - [ ] Partage depuis l'application Leboncoin ou SeLoger sur Android : « Nouvelle annonce »
       pré-remplie.
 - [ ] Si souhaité : `INBOUND_EMAIL_SECRET` posé, service d'e-mails entrants branché et une alerte
-      transférée devenue brouillon à valider.
+      transférée devenue annonce à valider.
 - [ ] Si souhaité : envoi d'e-mails configuré (`EMAIL_HTTP_URL`, `EMAIL_FROM`).
 - [ ] Lot 8 : migration `20261104120000_lot8_invitations` appliquée ; page « Espace » : Richard
       propriétaire, Chloé membre ; une invitation envoyée à une troisième adresse, la personne

@@ -134,7 +134,8 @@
       error: props.errors[errorKey(path)] ?? null,
     }
   }
-  const statuses = ListingStatusSchema.options
+  // Lot 34 : une annonce ajoutée à la main est suivie, jamais « À valider ».
+  const statuses = ListingStatusSchema.options.filter(s => s !== 'to_validate')
   const sources = ListingSourceSchema.options
   const dpeClasses = DpeClassSchema.options
   const renovationLevels = RenovationLevelSchema.options

@@ -141,6 +141,8 @@ const preview = (
     },
   ],
   sellers: ['« [Exemple] Immobilier des Chartrons », réf. EX-2041'],
+  location: null,
+  price: null,
   leftBehind: ['Son historique des prix reste lisible sur la fiche fusionnée.'],
   refusal: null,
   ...over,
@@ -308,7 +310,7 @@ describe('lot 27 : la recherche « Déjà vue »', () => {
   it('cherche un texte après la frappe, en gardant la liste affichée', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
-      const wrapper = mountPicker({ target: { draftId: DOUBLE }, limit: 5 })
+      const wrapper = mountPicker({ target: { listingId: DOUBLE }, limit: 5 })
       await flushPromises()
       expect(apiMock.merges.similar).toHaveBeenCalledTimes(1)
       await wrapper.get('[data-testid="similar-search"]').setValue('cau')
@@ -320,7 +322,7 @@ describe('lot 27 : la recherche « Déjà vue »', () => {
       vi.advanceTimersByTime(1)
       await flushPromises()
       expect(apiMock.merges.similar).toHaveBeenLastCalledWith({
-        draftId: DOUBLE,
+        listingId: DOUBLE,
         q: 'caudéran',
         limit: 5,
       })
@@ -417,7 +419,12 @@ describe('lot 27 : le dialogue de fusion', () => {
 
   it('fusionne avec les garde-fous des deux fiches et prévient le parent', async () => {
     apiMock.merges.preview.mockResolvedValue(preview())
-    const result = { merge: record(), listing: fiche(), summary: 'Fusionnée' }
+    const result = {
+      merge: record(),
+      listing: fiche(),
+      summary: 'Fusionnée',
+      priceText: null,
+    }
     apiMock.merges.merge.mockResolvedValue(result)
     const wrapper = mountDialog({ otherId: DOUBLE })
     await flushPromises()
@@ -430,6 +437,37 @@ describe('lot 27 : le dialogue de fusion', () => {
     })
     expect(wrapper.emitted('merged')?.[0]?.[0]).toMatchObject({
       summary: 'Fusionnée',
+    })
+  })
+
+  it('le prix se choisit avant de fusionner (lot 36)', async () => {
+    apiMock.merges.preview.mockResolvedValue(
+      preview({
+        price: {
+          kept: 214_000,
+          other: 209_000,
+          takeOther: true,
+          text: 'Prix retenu',
+        },
+      })
+    )
+    apiMock.merges.merge.mockResolvedValue({
+      merge: record(),
+      listing: fiche(),
+      summary: 'Fusionnée',
+      priceText: null,
+    })
+    const wrapper = mountDialog({ otherId: DOUBLE })
+    await flushPromises()
+    const price = wrapper.get('[data-testid="merge-price"]')
+    expect(price.get('[data-value="other"]').attributes('aria-pressed')).toBe(
+      'true'
+    )
+    await price.get('[data-value="kept"]').trigger('click')
+    await wrapper.get('[data-action="merge-confirm"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.merges.merge.mock.calls.at(-1)?.[1]).toMatchObject({
+      takePrice: false,
     })
   })
 

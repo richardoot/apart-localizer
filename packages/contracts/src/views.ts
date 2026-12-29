@@ -4,6 +4,7 @@ import {
   OfferSchema,
   OpinionSchema,
   PriceEventSchema,
+  SourcePriceEventSchema,
   TaskSchema,
 } from './collaboration.js'
 import { DecisionProposalSchema, ListingStageFactsSchema } from './decisions.js'
@@ -11,7 +12,8 @@ import {
   DuplicateCandidateSchema,
   DuplicateQuestionSchema,
 } from './duplicates.js'
-import { ListingStatusSchema } from './enums.js'
+import { ListingDiscoverySchema } from './drafts.js'
+import { CatchingUpSchema, ListingStatusSchema } from './enums.js'
 import { LISTING_PAGE_MAX } from './filters.js'
 import { ListingInputSchema, ListingSchema } from './listing.js'
 import { ListingLinkSchema } from './listing-links.js'
@@ -77,6 +79,12 @@ export const EvaluatedListingSchema = z.object({
     .array(PriceEventSchema)
     .default([])
     .describe('Historique des prix, du plus récent au plus ancien'),
+  sourcePriceEvents: z
+    .array(SourcePriceEventSchema)
+    .default([])
+    .describe(
+      'Lot 36 : les changements de prix des fiches fusionnées dans celle-ci, chacun avec sa source, du plus récent au plus ancien'
+    ),
   offers: z
     .array(OfferSchema)
     .default([])
@@ -142,6 +150,17 @@ export const EvaluatedListingSchema = z.object({
     .describe(
       'Lot 21 : la proposition en cours sur cette annonce (ouverte ou à trancher), telle que le membre connecté la lit ; le statut ne bouge pas tant que l’accord n’est pas complet ; null sinon'
     ),
+  neverKept: z
+    .boolean()
+    .default(false)
+    .describe(
+      'Lot 34 : vrai pour une annonce que personne n’a encore gardée (à valider, ou écartée depuis À valider) : hors du suivi, des tâches, des alertes et de l’export ; repêchée, elle revient À valider'
+    ),
+  discovery: ListingDiscoverySchema.nullable()
+    .default(null)
+    .describe(
+      'Lot 34 : d’où vient une annonce trouvée par Claude ou reçue par une alerte e-mail ; null pour une annonce saisie'
+    ),
   stage: ListingStageFactsSchema.nullable()
     .default(null)
     .describe(
@@ -197,6 +216,7 @@ export const ListingListSchema = z.object({
     kept: 0,
     criteriaId: null,
   })),
+  catchingUp: CatchingUpSchema,
 })
 export type ListingList = z.infer<typeof ListingListSchema>
 

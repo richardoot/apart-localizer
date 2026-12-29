@@ -61,7 +61,14 @@ export interface PhotoProgress {
   uploaded: boolean
 }
 
-export type OutboxOp =
+/** Lot 36 : l'annonce visée au départ, si elle a été fusionnée depuis. */
+interface Redirected {
+  mergedFrom?: string
+}
+
+export type OutboxOp = Redirected & OutboxChange
+
+type OutboxChange =
   | {
       kind: 'task'
       listingId: string
@@ -441,6 +448,41 @@ export function discardEntry(
   return {
     data: { ...data, entries: data.entries.filter(e => !ids.has(e.id)) },
     removed,
+  }
+}
+
+/** Pourquoi un avis en attente ne remplace pas celui de la fiche gardée. */
+export const OPINION_MERGED_MESSAGE =
+  'Cette annonce a été fusionnée et tu as aussi un avis en attente sur la fiche gardée : relis les deux.'
+
+/**
+ * Lot 36 (ADR 0054) : l'annonce visée a été fusionnée dans une autre. Tout ce
+ * qui l'attendait part sur la fiche gardée ; un avis ne passe jamais
+ * par-dessus un autre avis en attente là-bas : il reste « à revoir ».
+ */
+export function redirectListing(
+  data: OutboxData,
+  fromId: string,
+  keptId: string
+): OutboxData {
+  const waiting = data.entries.some(
+    e => e.op.kind === 'opinion' && e.op.listingId === keptId
+  )
+  return {
+    ...data,
+    entries: data.entries.map(e => {
+      if (e.op.listingId !== fromId) return e
+      const op = { ...e.op, listingId: keptId, mergedFrom: fromId }
+      return op.kind === 'opinion' && waiting
+        ? {
+            ...e,
+            op,
+            state: 'blocked' as const,
+            conflict: true,
+            error: OPINION_MERGED_MESSAGE,
+          }
+        : { ...e, op }
+    }),
   }
 }
 

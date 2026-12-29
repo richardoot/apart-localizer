@@ -198,21 +198,26 @@ faible (`DUPLICATE_TOLERANCES` dans `contracts`) :
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
 | `same_url`                    | Même URL normalisée (https, hôte sans `www.`, chemin sans barre finale, paramètres de suivi retirés), comparée à tous les liens de chaque annonce (lot 18) ; les deux formes d'une page Bien'ici sont le même lien (ADR 0041) | 1     |
 | `same_reference`              | Lot 18 : même agence (mots génériques retirés, deux mots d'écart au plus) et même référence (espaces, tirets et points ignorés) ; jamais pour un particulier                                                                  | 1     |
-| `same_reference_other_agency` | Lot 18 : même référence, autre agence, agence inconnue d'un côté ou autre type de vendeur ; quatre caractères au moins (ADR 0041)                                                                                             | 0,85  |
-| `same_address`                | Même adresse normalisée (accents, ponctuation, abréviations, mots vides, code postal et commune retirés), communes compatibles, avec un numéro (ADR 0041)                                                                     | 0,9   |
-| `same_commune_price_surface`  | Même commune, surface à ±3 %, prix à ±5 % ; 0,8 aux mêmes valeurs, 0,6 au bord des tolérances (ADR 0041)                                                                                                                      | 0,8   |
-| `nearby_similar`              | À moins de 50 m (PostGIS, module `geo`), surface à ±5 %, deux repères à l'adresse (ADR 0041)                                                                                                                                  | 0,7   |
+| `same_reference_other_agency` | Lot 18 : même référence, autre agence, agence inconnue d'un côté ou autre type de vendeur ; quatre caractères au moins (ADR 0041)                                                                                             | fort  |
+| `same_address`                | Même adresse normalisée (accents, ponctuation, abréviations, mots vides, code postal et commune retirés), communes compatibles, avec un numéro (ADR 0041)                                                                     | fort  |
+| `same_commune_price_surface`  | Même commune, surface à ±3 %, prix à ±5 % ; des chiffres exacts pèsent plus que des ronds                                                                                                                                     | moyen |
+| `nearby_similar`              | À moins de 50 m (PostGIS, module `geo`), surface à ±5 %, deux repères à l'adresse (ADR 0041)                                                                                                                                  | moyen |
+| `reference_cited`             | Lot 35 : la référence de l'une est citée dans la description de l'autre                                                                                                                                                       | fort  |
+| `same_description`            | Lot 35 : descriptions semblables, formules d'agence retirées (suites de trois mots communes)                                                                                                                                  | fort  |
+| `same_photos`                 | Lot 35 : mêmes photos de portail, par l'identité de leur lien, jamais téléchargées                                                                                                                                            | fort  |
+| `same_dpe`                    | Lot 35 : même diagnostic (numéro, date et consommation)                                                                                                                                                                       | fort  |
+| `same_facts`                  | Lot 35 : assez de faits concordants (étage, charges, taxe foncière, lots…) sans autre motif                                                                                                                                   | moyen |
 
-ADR 0041 : un fait contraire connu des deux côtés (autre nombre de pièces, autre étage, surface à
-plus de 5 %, DPE à deux classes ou plus, construction à plus de trois ans, même agence avec une
-autre référence, deux lieux à plus de 500 m : adresse ou rue par leur point, quartier ou commune par
-leur contour, mesurés par PostGIS) écarte un doublon probable ; un DPE à une classe ou un prix à plus de 5 % retirent
-0,15 au score ; sous 0,5, rien n'est rendu. `differences` dit ce qui diffère encore.
+Lot 35 (ADR 0053) : la paire reçoit une seule note, la somme des poids de tous les faits connus des
+deux côtés, ramenée entre 0 et 0,97 ; seules les preuves certaines (même lien, même agence et même
+référence) valent 1. Un écart explicable baisse la note, un écart fort écarte la paire sauf preuve
+contraire (elle reste alors sous 0,7). Sous 0,5, rien n'est rendu ; à partir de 0,7, la question est
+posée au membre. `differences` dit ce qui diffère encore.
 
-Chaque candidat porte tous ses motifs et le meilleur score ; lot 18 : `certain` (même lien, ou
+Chaque candidat porte tous ses motifs et la note de la paire ; lot 18 : `certain` (même lien, ou
 même agence et même référence), le vendeur, la référence et le nombre de liens, les certains
 d'abord. `POST /listings/duplicates` et l'outil MCP `find_duplicates` exposent la même recherche ;
-les règles vivent dans `packages/domain` (`same-listing.ts`, déplacé de l'API au lot 18).
+les règles vivent dans `packages/domain` (`same-listing.ts`, poids dans `duplicate-evidence.ts`).
 
 ## Interface
 
@@ -236,13 +241,13 @@ tâches « IA · champ manquant ».
   annonce repérée dans l'e-mail (dix au plus) est extraite séparément, avec son extrait et son
   lien, par le **modèle économique** (`quality: "fast"`, `AI_MODEL_BULK`), au canal `system` ;
   le coût de chaque appel est journalisé comme une extraction ordinaire (`ai.extraction`). Les
-  fiches deviennent des brouillons à valider. Sans clé, ou si un appel échoue, l'analyseur
+  fiches deviennent des annonces à valider. Sans clé, ou si un appel échoue, l'analyseur
   simple de `contracts/share.ts` prend le lien, le prix, la surface, les pièces et la commune
   quand le texte les dit (provenance « annonce », confiance 0,6) : aucune valeur n'est devinée.
 - **Lot 18** : une annonce d'alerte lue avec la même agence et la même référence qu'une annonce
   suivie est rattachée d'office à sa fiche (son lien s'ajoute, origine « reçu dans une alerte
-  e-mail », canal `system`) au lieu de devenir un brouillon ; un membre peut la détacher dans
-  « À valider ». Un lien déjà en brouillon, à valider ou reconnu, ne revient pas. L'analyseur
+  e-mail », canal `system`) au lieu de devenir une annonce à valider ; un membre peut la détacher dans
+  « À valider ». Un lien déjà à valider, écarté ou reconnu ne revient pas. L'analyseur
   simple ne lit ni le vendeur ni la référence : sans IA, rien n'est rattaché d'office. Au partage
   depuis le téléphone, un doublon certain propose d'ajouter le lien à la fiche existante.
 

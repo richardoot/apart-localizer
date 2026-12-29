@@ -5,6 +5,7 @@ import type {
   FieldProvenanceMap,
   FieldSource,
   ListingPortal,
+  ListingSellerOrigin,
 } from '@apart/contracts'
 import {
   normalizeSeller,
@@ -16,6 +17,7 @@ import type {
   LinkCheckDiff,
   LinkPatch,
   ListingCheckPatch,
+  NormalizedSeller,
   SellerFacts,
 } from '@apart/domain'
 import { Prisma } from '../generated/prisma'
@@ -305,4 +307,30 @@ export async function writeCheckFacts(
     ? await syncPrimaryLink(tx, w.listingId)
     : false
   return { touched: touches || primaryChanged }
+}
+
+/** Écrit une autre agence sur une annonce, dans une transaction (ajout, lien, fusion). */
+export async function createListingSeller(
+  tx: Tx,
+  input: {
+    workspaceId: string
+    listingId: string
+    seller: NormalizedSeller
+    origin: ListingSellerOrigin
+    addedById: string | null
+  }
+): Promise<{ id: string }> {
+  return tx.listingSeller.create({
+    data: {
+      workspaceId: input.workspaceId,
+      listingId: input.listingId,
+      sellerType: input.seller.sellerType,
+      sellerName: input.seller.sellerName,
+      sellerReference: input.seller.sellerReference,
+      sellerReferenceKey: input.seller.sellerReferenceKey,
+      origin: input.origin,
+      addedById: input.addedById,
+    },
+    select: { id: true },
+  })
 }

@@ -82,7 +82,15 @@ export async function dropE2eDatabase(
   await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`)
 }
 
-export async function createE2eDatabase(): Promise<E2eDatabase> {
+/** Des données insérées juste avant une migration (nom du dossier), pour la tester. */
+export interface BeforeMigration {
+  name: string
+  run: (pool: Pool) => Promise<void>
+}
+
+export async function createE2eDatabase(
+  before?: BeforeMigration
+): Promise<E2eDatabase> {
   const adminUrl = process.env.TEST_DATABASE_URL ?? DEFAULT_TEST_DATABASE_URL
   const name = `e2e_${process.pid}_${randomBytes(4).toString('hex')}`
   const admin = new Pool({ connectionString: adminUrl, max: 1 })
@@ -101,18 +109,29 @@ export async function createE2eDatabase(): Promise<E2eDatabase> {
   const connectionString = withDatabase(adminUrl, name)
   const pool = new Pool({ connectionString })
 
-  for (const file of migrationFiles()) {
-    const sql = readFileSync(file, 'utf8')
-    try {
-      await pool.query(sql)
-    } catch (error) {
-      throw new Error(
-        `Migration ${path.basename(path.dirname(file))} failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-        { cause: error }
-      )
+  try {
+    for (const file of migrationFiles()) {
+      const sql = readFileSync(file, 'utf8')
+      if (path.basename(path.dirname(file)) === before?.name) {
+        await before.run(pool)
+      }
+      try {
+        await pool.query(sql)
+      } catch (error) {
+        throw new Error(
+          `Migration ${path.basename(path.dirname(file))} failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          { cause: error }
+        )
+      }
     }
+  } catch (error) {
+    // Nothing left behind on the shared server.
+    await pool.end()
+    await dropE2eDatabase(admin, name)
+    await admin.end()
+    throw error
   }
 
   const prisma = Object.assign(

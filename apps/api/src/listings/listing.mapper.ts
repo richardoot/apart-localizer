@@ -28,6 +28,7 @@ import type {
   ListingStageFacts,
   CriteriaMatch,
   ListingCriteriaFit,
+  ListingDiscovery,
   FieldProvenanceMap,
   LinkedListing,
   ListingLink as ListingLinkDto,
@@ -43,6 +44,7 @@ import type {
   Offer as OfferDto,
   Point,
   PriceEvent as PriceEventDto,
+  SourcePriceEvent,
   Task as TaskDto,
 } from '@apart/contracts'
 import {
@@ -123,6 +125,8 @@ export const listingInclude = {
   mergesAsKept: {
     where: { undoneAt: null },
     orderBy: { mergedAt: 'desc' },
+    // Lot 36 : ce qu'il faut pour annuler ne se lit qu'à l'annulation.
+    omit: { moved: true },
     include: {
       kept: { select: { title: true } },
       absorbed: { select: { title: true } },
@@ -149,11 +153,52 @@ export const listingInclude = {
       listingA: { select: { id: true, title: true } },
     },
   },
+  // Lot 34 : la trace de la découverte (exploration, alerte) ; jamais
+  // l'expéditeur de l'e-mail.
+  drafts: {
+    where: { status: 'accepted' },
+    orderBy: { receivedAt: 'asc' },
+    select: {
+      id: true,
+      origin: true,
+      extractedBy: true,
+      receivedAt: true,
+      explorationId: true,
+      portal: true,
+      excerpt: true,
+      warnings: true,
+      emailSubject: true,
+    },
+  },
 } satisfies Prisma.ListingInclude
 
 export type ListingRow = Prisma.ListingGetPayload<{
   include: typeof listingInclude
 }>
+
+/**
+ * Lot 34 (ADR 0052) : d'où vient l'annonce. Sa propre trace porte son
+ * identifiant ; une annonce créée depuis un brouillon d'avant le lot 34 a
+ * celle de ce brouillon.
+ */
+export function toDiscovery(
+  row: Pick<ListingRow, 'id' | 'drafts'>
+): ListingDiscovery | null {
+  const trace = row.drafts.find(d => d.id === row.id) ?? row.drafts[0]
+  if (!trace) return null
+  return {
+    origin: trace.origin,
+    extractedBy: trace.extractedBy,
+    receivedAt: trace.receivedAt.toISOString(),
+    explorationId: trace.explorationId,
+    portal: trace.portal,
+    excerpt: trace.excerpt,
+    warnings: Array.isArray(trace.warnings)
+      ? trace.warnings.filter(w => typeof w === 'string')
+      : [],
+    emailSubject: trace.emailSubject,
+  }
+}
 
 /** Decimal Prisma → nombre ; null reste null. */
 export function num(value: Prisma.Decimal | null | undefined): number | null {
@@ -203,6 +248,28 @@ export function toPriceEventDto(event: PriceEvent): PriceEventDto {
     newPrice: Number(event.newPrice),
     source: event.source,
   })
+}
+
+/** Lot 36 : les changements de prix de la fiche elle-même. */
+export function ownPriceEvents(events: readonly PriceEvent[]): PriceEventDto[] {
+  return events.filter(e => e.mergedFrom === null).map(toPriceEventDto)
+}
+
+/** Lot 36 : ceux des fiches fusionnées dans celle-ci, avec leur source. */
+export function sourcePriceEvents(
+  events: readonly PriceEvent[]
+): SourcePriceEvent[] {
+  return events.flatMap(event =>
+    event.mergedFrom === null
+      ? []
+      : [
+          {
+            ...toPriceEventDto(event),
+            mergedFrom: event.mergedFrom,
+            linkId: event.linkId,
+          },
+        ]
+  )
 }
 
 export function toOfferDto(offer: Offer): OfferDto {
@@ -424,7 +491,7 @@ export function toListingSellerDto(seller: ListingSeller): ListingSellerDto {
 
 /** Lot 27 : une fusion enregistrée, avec les titres des deux fiches. */
 export function toMergeRecord(
-  merge: ListingMerge & {
+  merge: Omit<ListingMerge, 'moved'> & {
     kept: { title: string }
     absorbed: { title: string }
   }
@@ -618,11 +685,21 @@ export function toCriteriaFitEntries(
   })
 }
 
+/** Lot 34 : trouvée, enregistrée, et pas encore comparée aux critères. */
+export const notComparedYet = (
+  row: Pick<ListingRow, 'neverKept' | 'criteriaFitLevel'>
+): boolean => row.neverKept && row.criteriaFitLevel === null
+
 /** L'adéquation enregistrée de l'annonce : meilleur niveau, détail, « depuis », gardée. */
 export function toListingCriteriaFit(
   row: Pick<
     ListingRow,
-    'criteriaMatches' | 'criteriaFitChangedAt' | 'criteriaFitOrigin' | 'status'
+    | 'criteriaMatches'
+    | 'criteriaFitChangedAt'
+    | 'criteriaFitOrigin'
+    | 'criteriaFitLevel'
+    | 'neverKept'
+    | 'status'
   > & { visits: readonly { status: string }[] }
 ): ListingCriteriaFit {
   return listingCriteriaFit({
@@ -631,6 +708,8 @@ export function toListingCriteriaFit(
     origin: originOf(row.criteriaFitOrigin),
     status: row.status,
     plannedVisits: plannedVisitCount(row),
+    // Trouvée, enregistrée, et pas encore comparée aux critères.
+    notCompared: notComparedYet(row),
   })
 }
 

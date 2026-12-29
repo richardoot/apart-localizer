@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ExternalUrlSchema } from './external-url.js'
 import {
   CriteriaFitLevelSchema,
   CriteriaToleranceSchema,
@@ -30,7 +31,7 @@ import { CriteriaFiltersSchema } from './search-criteria.js'
  * actifs (le « brief ») ; l'application trie ce qu'il a lu : une annonce
  * déjà suivie devient une vérification (lot 15), une annonce écartée n'est
  * jamais reproposée, une annonce hors critères (même avec la marge) n'est
- * qu'une ligne du compte rendu, toute autre devient un brouillon « À
+ * qu'une ligne du compte rendu, toute autre devient une annonce « À
  * valider ». Claude n'ajoute jamais une annonce lui-même. Le serveur ne
  * télécharge aucune page : il ne reçoit que ce que Claude a lu, et les
  * liens de recherche sont fabriqués sans réseau (`PORTAL_SEARCH_TEMPLATES`).
@@ -115,11 +116,9 @@ const candidateAmount = (what: string) =>
  */
 export const ExplorationCandidateSchema = z
   .strictObject({
-    url: z
-      .string()
-      .url()
-      .max(2000)
-      .describe('Lien de l’annonce sur le portail (page de l’annonce)'),
+    url: ExternalUrlSchema.describe(
+      'Lien de l’annonce sur le portail (page de l’annonce)'
+    ),
     portal: ExplorationPortalSchema,
     title: z
       .string()
@@ -216,20 +215,20 @@ export const ExplorationCandidateSchema = z
       .boolean()
       .optional()
       .describe(
-        'Lot 32 : vrai si vous avez ouvert la page de l’annonce (pas seulement la page de résultats) et relevé tout ce qu’elle affiche'
+        'Vrai si tu as ouvert la page de l’annonce (pas seulement la page de résultats) et relevé tout ce qu’elle affiche'
       ),
     description: z
       .string()
       .max(EXPLORATION_DESCRIPTION_MAX)
       .optional()
       .describe(
-        `Lot 32 : la description entière lue sur la page de l’annonce (${EXPLORATION_DESCRIPTION_MAX} caractères au plus), sans téléphone ni e-mail d’annonceur ; elle remplace l’extrait dans le brouillon`
+        `La description entière lue sur la page de l’annonce (${EXPLORATION_DESCRIPTION_MAX} caractères au plus), sans téléphone ni e-mail d’annonceur ; elle remplace l’extrait`
       ),
     photos: PortalPhotosSchema.optional(),
     ...candidatePageShape,
   })
   .describe(
-    'Une annonce lue par Claude sur un portail : seuls url et portal sont obligatoires, le reste si la page le donne (lot 32 : tout ce que la page de l’annonce affiche quand vous l’avez ouverte)'
+    'Une annonce lue par Claude sur un portail : seuls url et portal sont obligatoires, le reste si la page le donne (tout ce que la page de l’annonce affiche quand tu l’as ouverte)'
   )
 export type ExplorationCandidate = z.infer<typeof ExplorationCandidateSchema>
 export type ExplorationCandidateInput = z.input<
@@ -243,7 +242,7 @@ export type ExplorationCandidateInput = z.input<
 export const ExplorationOutcomeSchema = z
   .enum(['new', 'duplicate_probable', 'known', 'dismissed', 'out', 'attached'])
   .describe(
-    'Résultat du tri : new (nouvelle, brouillon « À valider »), duplicate_probable (même bien qu’une annonce suivie, sous un autre lien : brouillon à trancher), known (déjà suivie, même lien : vérification lot 15), dismissed (déjà écartée : jamais reproposée), out (hors critères même avec la marge : une ligne du compte rendu seulement), attached (lot 18 : même agence et même référence qu’une annonce suivie : le lien est rattaché d’office à sa fiche, « Ce n’est pas la même » le détache)'
+    'Résultat du tri : new (nouvelle : enregistrée « À valider »), duplicate_probable (même bien qu’une annonce suivie, sous un autre lien : enregistrée « À valider », à trancher), known (déjà suivie, même lien : vérification lot 15), dismissed (déjà écartée : jamais reproposée), out (hors critères même avec la marge : une ligne du compte rendu seulement), attached (lot 18 : même agence et même référence qu’une annonce suivie : le lien est rattaché d’office à sa fiche, « Ce n’est pas la même » le détache)'
   )
 export type ExplorationOutcome = z.infer<typeof ExplorationOutcomeSchema>
 
@@ -256,7 +255,7 @@ export const EXPLORATION_OUTCOME_LABELS: Record<ExplorationOutcome, string> = {
   attached: 'Rattachée d’office',
 }
 
-/** Les résultats qui deviennent un brouillon « À valider ». */
+/** Les résultats qui deviennent une annonce « À valider ». */
 export const DRAFT_OUTCOMES: readonly ExplorationOutcome[] = [
   'new',
   'duplicate_probable',
@@ -311,7 +310,7 @@ export type ExplorationCheck = z.infer<typeof ExplorationCheckSchema>
 export const ExplorationDismissalSchema = z.object({
   kind: z
     .enum(['listing', 'draft'])
-    .describe('Annonce écartée de la liste, ou brouillon écarté'),
+    .describe('Annonce écartée (draft : comptes rendus d’avant le lot 34)'),
   id: z.string().uuid(),
   title: z.string(),
   match: z
@@ -362,10 +361,12 @@ export const CandidateTriageSchema = z.object({
     .string()
     .uuid()
     .nullable()
-    .describe('Le brouillon concerné (déjà à valider, écarté, ou créé)'),
+    .describe(
+      'L’annonce à valider concernée (déjà là, ou créée) : c’est aussi son identifiant d’annonce'
+    ),
   alreadyPending: z
     .boolean()
-    .describe('Vrai si un brouillon « À valider » existe déjà pour ce lien'),
+    .describe('Vrai si l’annonce est déjà « À valider » dans l’espace'),
   duplicates: z
     .array(DuplicateCandidateSchema)
     .describe('Annonces suivies qui ressemblent (autre lien) : à trancher'),
@@ -408,7 +409,9 @@ export const ExplorationCountsSchema = z.object({
     .number()
     .int()
     .min(0)
-    .describe('Brouillons créés (une annonce déjà à valider n’en crée pas)'),
+    .describe(
+      'Annonces créées « À valider » (une déjà à valider n’en crée pas)'
+    ),
   checksChanged: z
     .number()
     .int()
@@ -483,13 +486,15 @@ export const ExplorationPortalRunSchema = z.strictObject({
     .describe(
       'Ce qui s’est passé (« vérification anti-robot : non contournée », « 2 pages de résultats »)'
     ),
-  searchUrl: z
-    .string()
-    .url()
-    .max(2000)
-    .nullable()
+  searchUrl: ExternalUrlSchema.nullable()
     .default(null)
     .describe('L’URL de recherche ouverte'),
+  partial: z
+    .boolean()
+    .optional()
+    .describe(
+      'Posé par le serveur quand le lot est plein : le portail reste à finir'
+    ),
 })
 export type ExplorationPortalRun = z.infer<typeof ExplorationPortalRunSchema>
 export type ExplorationPortalRunInput = z.input<
@@ -634,7 +639,7 @@ export const ExplorationRecordResultSchema = z.object({
     .describe('Vrai si ce runKey était déjà enregistré : rien n’a été écrit'),
   drafts: z
     .array(z.object({ id: z.string().uuid(), title: z.string() }))
-    .describe('Brouillons créés dans « À valider »'),
+    .describe('Annonces créées « À valider » (id : identifiant d’annonce)'),
   checks: z
     .array(
       z.object({
@@ -815,8 +820,8 @@ export const SearchBriefSchema = z.object({
       .number()
       .int()
       .min(0)
-      .describe('Annonces et brouillons écartés : jamais reproposés'),
-    pending: z.number().int().min(0).describe('Brouillons déjà « À valider »'),
+      .describe('Annonces écartées : jamais reproposées'),
+    pending: z.number().int().min(0).describe('Annonces déjà « À valider »'),
   }),
   lastExploration: ExplorationSummarySchema.nullable(),
   recentExplorations: z.array(ExplorationSummarySchema),

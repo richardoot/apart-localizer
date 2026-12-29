@@ -108,7 +108,7 @@ const stages: WorkflowStageCount[] = [
   { stage: 'archives', count: 5, outOfCriteria: 0, toSort: 0, sub: '' },
 ]
 const listing = (
-  status: 'to_study' | 'to_visit' | 'discarded',
+  status: 'to_validate' | 'to_study' | 'to_visit' | 'discarded',
   level: 'in' | 'out' = 'in'
 ) => ({ status, fit: { level, kept: null }, decision: null })
 
@@ -118,7 +118,6 @@ describe('Lot 26 : les compteurs des étapes suivent les filtres', () => {
       stages,
       filtered: false,
       listings: [],
-      drafts: [],
     })
     expect(counts.map(c => [c.count, c.total, c.filtered])).toEqual(
       stages.map(s => [s.count, s.count, false])
@@ -134,7 +133,6 @@ describe('Lot 26 : les compteurs des étapes suivent les filtres', () => {
       stages,
       filtered: true,
       listings: null,
-      drafts: [],
     })
     expect(counts.every(c => !c.filtered)).toBe(true)
   })
@@ -147,18 +145,15 @@ describe('Lot 26 : les compteurs des étapes suivent les filtres', () => {
         listing('to_study'),
         listing('to_study', 'out'), // hors critères : repliée, pas comptée
         listing('discarded'),
+        listing('to_validate'),
+        listing('to_validate', 'out'),
       ],
-      drafts: [
-        { fit: { level: 'in', kept: null }, decision: null },
-        { fit: { level: 'out', kept: null }, decision: null },
-      ],
-      dismissedDrafts: 2,
     })
     const byStage = Object.fromEntries(counts.map(c => [c.stage, c]))
     expect(byStage['a-valider']).toMatchObject({ count: 1, total: 3 })
     expect(byStage['a-etudier']).toMatchObject({ count: 1, total: 4 })
     expect(byStage['a-visiter']).toMatchObject({ count: 0, total: 2 })
-    expect(byStage.archives).toMatchObject({ count: 3, total: 5 })
+    expect(byStage.archives).toMatchObject({ count: 1, total: 5 })
     expect(stageCountText(byStage['a-visiter']!)).toEqual({
       short: '0/2',
       spoken: '0 sur 2 annonces, avec les filtres',
@@ -170,7 +165,6 @@ describe('Lot 26 : les compteurs des étapes suivent les filtres', () => {
       stages,
       filtered: true,
       listings: [listing('to_study')],
-      drafts: [],
     })
     const chips = activeFilterChips({ commune: ['Mérignac'], dpe: ['A'] })
     const byStage = Object.fromEntries(counts.map(c => [c.stage, c]))

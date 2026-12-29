@@ -9,7 +9,7 @@ import type {
 } from '@apart/contracts'
 import { PrismaService } from '../prisma/prisma.service'
 import type { Member, Prisma } from '../generated/prisma'
-import { claudeUsage } from '@apart/domain'
+import { NEVER_KEPT_QUIET_ACTIONS, claudeUsage } from '@apart/domain'
 import { toActivityEntry } from './activity.mapper'
 import { redactOpinionRows } from '../opinions/opinion-context'
 
@@ -115,6 +115,20 @@ export class ActivityQueryService {
       ...(query.memberId ? { actorMemberId: query.memberId } : {}),
       ...(query.channel ? { channel: query.channel } : {}),
       ...(query.kind ? kindWhere(query.kind) : {}),
+      // Lot 34 : trente annonces à valider ne font pas trente lignes ici ;
+      // chacune garde les siennes sur sa fiche.
+      ...(scopedListing
+        ? {}
+        : {
+            AND: [
+              {
+                NOT: {
+                  action: { in: [...NEVER_KEPT_QUIET_ACTIONS] },
+                  listing: { neverKept: true },
+                },
+              },
+            ],
+          }),
     }
     const [rows, total, members] = await Promise.all([
       this.prisma.activityLog.findMany({

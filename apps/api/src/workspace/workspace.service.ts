@@ -62,9 +62,12 @@ export class WorkspaceService {
         this.prisma.searchCriteria.count({
           where: { workspaceId, active: true },
         }),
-        this.prisma.listing.count({ where: { workspaceId } }),
-        this.prisma.listingDraft.count({
-          where: { workspaceId, status: 'pending' },
+        // Lot 34 : une annonce à valider n'est pas encore une annonce suivie.
+        this.prisma.listing.count({
+          where: { workspaceId, neverKept: false },
+        }),
+        this.prisma.listing.count({
+          where: { workspaceId, status: 'to_validate' },
         }),
         this.prisma.activityLog.findFirst({
           where: { workspaceId, channel: 'mcp' },

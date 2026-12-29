@@ -235,7 +235,6 @@ describe('WorkflowAgenda', () => {
 describe('StageRows', () => {
   const row = (over: Partial<StageRowView> = {}): StageRowView => ({
     id: 'r1',
-    kind: 'listing',
     title: '[Exemple] T3',
     meta: 'Bordeaux · 66 m²',
     stats: [{ label: 'Prix', value: '226 000 €' }],
@@ -259,17 +258,6 @@ describe('StageRows', () => {
     expect(wrapper.emitted('action')?.[0]?.[0]).toMatchObject({ id: 'r1' })
     await wrapper.get('[data-testid="row-title"]').trigger('click')
     expect(wrapper.emitted('open')?.[0]?.[0]).toMatchObject({ id: 'r1' })
-  })
-
-  it('un brouillon se déplie sur place', () => {
-    const wrapper = mount(StageRows, {
-      props: { rows: [row({ kind: 'draft' })], expanded: ['r1'] },
-      slots: { expanded: '<p data-testid="details">détails</p>' },
-    })
-    expect(wrapper.get('[data-testid="details"]').text()).toBe('détails')
-    expect(
-      wrapper.get('[data-testid="row-title"]').attributes('aria-expanded')
-    ).toBe('true')
   })
 
   it('aucune ligne : rien', () => {

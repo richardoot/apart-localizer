@@ -2,11 +2,13 @@ import {
   ACTIVE_LISTING_STATUSES,
   DEFAULT_STALE_DAYS,
   LISTING_CHECK_EVIDENCE_MAX,
+  LISTING_CHECK_HOLD,
   LISTING_CHECK_TOLERANCES,
   LISTING_STATUS_LABELS,
 } from '@apart/contracts'
 import type {
   DpeClass,
+  ListingCheck,
   ListingCheckChange,
   ListingCheckField,
   ListingCheckOutcome,
@@ -148,6 +150,17 @@ const EMAIL = /[\p{L}0-9._%+-]+@[\p{L}0-9.-]+\.[\p{L}]{2,}/giu
 /** Téléphones français : 06 12 34 56 78, 06.12.34.56.78, +33 6 12 34 56 78, 0033 6…, 0612345678. */
 const PHONE = /(?:(?:\+|00)33[\s.-]?|\b0)[1-9](?:[\s.-]?\d{2}){4}\b/g
 
+/** Un texte de portail à garder en entier : téléphones et e-mails masqués, lignes intactes. */
+export function maskContacts(text: string): string
+export function maskContacts(text: string | null): string | null
+export function maskContacts(text: string | null): string | null {
+  return (
+    text
+      ?.replace(EMAIL, '[e-mail masqué]')
+      .replace(PHONE, '[téléphone masqué]') ?? null
+  )
+}
+
 /**
  * L'extrait-preuve d'une vérification : espaces resserrés, adresses e-mail
  * et numéros de téléphone (de l'agent, du vendeur) masqués, tronqué à
@@ -158,9 +171,7 @@ export function sanitizeEvidence(
   max = LISTING_CHECK_EVIDENCE_MAX
 ): string | null {
   if (text === null || text === undefined) return null
-  const cleaned = flat(
-    text.replace(EMAIL, '[e-mail masqué]').replace(PHONE, '[téléphone masqué]')
-  )
+  const cleaned = flat(maskContacts(text))
   return cleaned ? truncate(cleaned, max) : null
 }
 
@@ -275,11 +286,13 @@ export function listingCheckDiff(
   }
 
   if (observed.description !== undefined) {
-    const next = flat(observed.description)
+    const read = maskContacts(observed.description)
+    const next = flat(read)
     const current =
       stored.description === null ? null : flat(stored.description)
-    if (next && next !== current) {
-      patch.description = observed.description
+    // Une fiche d'avant le masquage ne diffère pas pour un numéro masqué.
+    if (next && next !== current && next !== maskContacts(current)) {
+      patch.description = read
       push(
         'description',
         current === null
@@ -457,7 +470,7 @@ export function resolveCheckOutcome(input: {
     case 'inaccessible':
       if (facts.length > 0 || observed.online !== undefined || linked) {
         return refuse(
-          'Une page inaccessible n’a rien à appliquer : retirez les valeurs observées (observed) et republishedListingId, ou choisissez un autre résultat.'
+          'Une page inaccessible n’a rien à appliquer : retire les valeurs observées (observed) et republishedListingId, ou choisis un autre résultat.'
         )
       }
       return ok('inaccessible', false, false)
@@ -471,7 +484,7 @@ export function resolveCheckOutcome(input: {
     case 'republished':
       if (!linked && !urlChanged) {
         return refuse(
-          'Republiée : donnez republishedListingId (l’autre annonce de l’espace) ou observed.url (le nouveau lien de l’annonce).'
+          'Republiée : donne republishedListingId (l’autre annonce de l’espace) ou observed.url (le nouveau lien de l’annonce).'
         )
       }
       return ok('republished', linked ? observed.online === true : !offline)
@@ -494,7 +507,7 @@ export function resolveCheckOutcome(input: {
       }
       if (declared === 'unchanged' && applied.length > 0) {
         return refuse(
-          `Des valeurs diffèrent de la fiche (${applied.map(c => c.text).join(' ; ')}) : le résultat est « changed » (ou laissez outcome vide).`
+          `Des valeurs diffèrent de la fiche (${applied.map(c => c.text).join(' ; ')}) : le résultat est « changed » (ou laisse outcome vide).`
         )
       }
       return ok(declared, true)
@@ -533,6 +546,102 @@ export function listingCheckSummary(
       return [head, ...texts].join(' · ')
     }
   }
+}
+
+/** Les champs qu'un membre applique en confirmant une vérification retenue. */
+const HELD_FIELDS = [
+  'price',
+  'surface',
+  'rooms',
+  'annualCharges',
+  'propertyTax',
+  'dpeClass',
+  'gesClass',
+  'dpeConsumption',
+] as const
+
+/** Vrai quand la page lue ne décrit plus le bien de la fiche (`LISTING_CHECK_HOLD`). */
+function contradictsListing(changes: readonly ListingCheckChange[]): boolean {
+  const gap = (field: ListingCheckField): number | null => {
+    const found = changes.find(c => c.field === field)
+    const { before, after } = found ?? {}
+    return typeof before === 'number' && typeof after === 'number' && before > 0
+      ? Math.abs(after - before)
+      : null
+  }
+  const share = (field: ListingCheckField): number => {
+    const before = changes.find(c => c.field === field)?.before
+    return (gap(field) ?? 0) / (typeof before === 'number' ? before || 1 : 1)
+  }
+  const rooms = gap('rooms') ?? 0
+  return (
+    Math.max(share('price'), share('linkPrice')) > LISTING_CHECK_HOLD.price ||
+    share('surface') > LISTING_CHECK_HOLD.surface ||
+    rooms >= LISTING_CHECK_HOLD.rooms ||
+    (rooms > 0 && share('surface') > LISTING_CHECK_HOLD.surfaceWithRooms)
+  )
+}
+
+/**
+ * Lot 35 (ADR 0053) : une page lue d'office au lien d'une annonce suivie, qui
+ * dit tout autre chose que la fiche. Rien ne s'applique : les écarts sont
+ * proposés et un membre confirme. Null quand la lecture s'applique.
+ */
+export function heldCheckChanges(
+  changes: readonly ListingCheckChange[]
+): { changes: ListingCheckChange[]; summary: string } | null {
+  if (!contradictsListing(changes)) return null
+  const held = changes.map(c =>
+    c.disposition === 'applied' ? { ...c, disposition: 'proposed' as const } : c
+  )
+  return {
+    changes: held,
+    summary: `À confirmer, la page dit autre chose que la fiche : ${held.map(c => c.text).join(' · ')}`,
+  }
+}
+
+/** Vrai pour une vérification enregistrée sans rien appliquer, qui attend un membre. */
+export function isHeldCheck(
+  check: Pick<ListingCheck, 'outcome' | 'changes'>
+): boolean {
+  return (
+    check.outcome === 'unchanged' &&
+    contradictsListing(check.changes) &&
+    !check.changes.some(c => c.disposition === 'applied')
+  )
+}
+
+/**
+ * La vérification qui attend un membre : pour chaque lien, seule sa dernière
+ * lecture compte, une lecture d'un autre portail ne répond pas à sa place.
+ * `checks` va de la plus récente à la plus ancienne.
+ */
+export function pendingHeldCheck<
+  T extends Pick<ListingCheck, 'outcome' | 'changes'> & {
+    link: { id: string } | null
+  },
+>(checks: readonly T[]): T | null {
+  const seen = new Set<string | null>()
+  for (const check of checks) {
+    const link = check.link?.id ?? null
+    if (seen.has(link)) continue
+    seen.add(link)
+    if (isHeldCheck(check)) return check
+  }
+  return null
+}
+
+/** Les valeurs qu'un membre applique quand il confirme une vérification retenue. */
+export function heldCheckObserved(
+  changes: readonly ListingCheckChange[]
+): ListingObserved {
+  const values = HELD_FIELDS.flatMap(field => {
+    const found =
+      changes.find(c => c.field === field) ??
+      (field === 'price' ? changes.find(c => c.field === 'linkPrice') : null)
+    return found && found.after !== null ? [[field, found.after]] : []
+  })
+  return { online: true, ...Object.fromEntries(values) } as ListingObserved
 }
 
 // ---------------------------------------------------------------------------

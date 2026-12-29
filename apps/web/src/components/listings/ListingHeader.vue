@@ -5,14 +5,20 @@
     ListingCover as Cover,
     ListingEvaluation,
   } from '@apart/contracts'
-  import { judgementsOfListing, locationApproximation } from '@apart/domain'
+  import {
+    judgementsOfListing,
+    knownMetrics,
+    locationApproximation,
+  } from '@apart/domain'
   import { formatDistance, formatEurosPerM2, formatSurface } from '@/lib/format'
   import CheckFreshnessBadge from './CheckFreshnessBadge.vue'
   import DpeBadge from './DpeBadge.vue'
   import JudgementPills from './JudgementPills.vue'
   import ListingCover from './ListingCover.vue'
   import NewBadge from './NewBadge.vue'
+  import ListingSources from './ListingSources.vue'
   import PortalChips from './PortalChips.vue'
+  import { sourcesOf } from '@/lib/sources'
 
   /**
    * Lot 19 (ADR 0029), lot 25 (ADR 0035) : ce qui suit la ligne d'identité
@@ -49,7 +55,9 @@
     return l.floor === 0 ? 'rez-de-chaussée' : `${l.floor}e étage`
   })
   const pricePerM2 = computed(() => {
-    const value = props.evaluation?.metrics.pricePerM2 ?? Number.NaN
+    const value = props.evaluation
+      ? knownMetrics(props.evaluation.metrics).pricePerM2
+      : Number.NaN
     return Number.isFinite(value) ? formatEurosPerM2(value) : null
   })
   /** Au téléphone, les trois jugements étiquetés, en entier, sous la ligne collée. */
@@ -131,6 +139,11 @@
               class="mx-0.5 hidden h-4 w-px bg-line sm:inline-block"
             />
             <PortalChips :links="item.links" short linked />
+            <ListingSources
+              v-if="item.links.length > 1"
+              :sources="sourcesOf(item)"
+              :chips="false"
+            />
           </template>
           <CheckFreshnessBadge
             v-if="listing.lastCheckedAt"

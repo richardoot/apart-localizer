@@ -111,7 +111,8 @@ export class WhatsNewService {
         take: 2000,
       }),
       this.prisma.listing.findMany({
-        where: { workspaceId: member.workspaceId },
+        // Lot 34 : une annonce jamais gardée n'est pas du suivi.
+        where: { workspaceId: member.workspaceId, neverKept: false },
         select: {
           id: true,
           title: true,
@@ -167,7 +168,8 @@ export class WhatsNewService {
     now = new Date()
   ): Promise<WhatsNewMarkSeen> {
     const listings = await this.prisma.listing.findMany({
-      where: { workspaceId: member.workspaceId },
+      // Lot 34 : les annonces à valider restent « nouvelles ».
+      where: { workspaceId: member.workspaceId, neverKept: false },
       select: { id: true },
     })
     const ids = listings.map(l => l.id)

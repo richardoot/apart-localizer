@@ -149,7 +149,8 @@ describe('Lot 18 : une annonce, plusieurs portails au connecteur MCP (e2e)', () 
     const add = tools.find(t => t.name === 'add_listing_link')
     expect(add?.annotations).toMatchObject({
       readOnlyHint: false,
-      destructiveHint: false,
+      // Le prix lu peut remplacer celui de la fiche.
+      destructiveHint: true,
     })
     expect(add?.inputSchema.required).toEqual(
       expect.arrayContaining(['listingId', 'url', 'expectedUpdatedAt'])
@@ -403,14 +404,15 @@ describe('Lot 18 : une annonce, plusieurs portails au connecteur MCP (e2e)', () 
       'same_reference_other_agency'
     )
 
-    // « Ce n'est pas la même » : le lien quitte la fiche, le brouillon revient.
+    // « Ce n'est pas la même » : le lien quitte la fiche, l'annonce est à valider.
     const detached = await api()
       .post(`/listing-drafts/${attached.body[0].id}/detach`)
       .set(ctx.auth(chloe))
       .expect(200)
     expect(detached.body).toMatchObject({
       status: 'pending',
-      listingId: null,
+      // Lot 34 : une vraie annonce à valider, du même identifiant.
+      listingId: attached.body[0].id,
       attachment: null,
       distinct: true,
     })
@@ -445,20 +447,14 @@ describe('Lot 18 : une annonce, plusieurs portails au connecteur MCP (e2e)', () 
 
     // « C'est la même : ajouter ce lien à la fiche » sur la référence d'une autre agence.
     const merged = await api()
-      .post(`/listing-drafts/${pending[0]?.id}/merge`)
+      .post(`/listings/${id}/merge`)
       .set(ctx.auth(richard))
-      .send({ listingId: id })
+      .send({ absorbedId: pending[0]?.id })
       .expect(200)
-    expect(merged.body.status).toBe('merged')
-    expect(n(merged.body.merge.summary)).toContain(
-      'Lien Logic-Immo ajouté : 219 000 €'
-    )
     // L'agence lue diffère : un membre a tranché que c'est le même bien, elle
     // est enregistrée comme une autre agence (lot 27), jamais à la place de
     // l'agence principale.
-    expect(n(merged.body.merge.summary)).toContain(
-      'Autre agence enregistrée : « [Exemple] Agence du port », réf. EX 2041 (même bien, autre mandat)'
-    )
+    expect(n(merged.body.summary)).toContain('1 lien, 1 agence')
     const final = (
       await api().get(`/listings/${id}`).set(ctx.auth(richard)).expect(200)
     ).body
@@ -467,7 +463,7 @@ describe('Lot 18 : une annonce, plusieurs portails au connecteur MCP (e2e)', () 
     expect(final.sellers[0]).toMatchObject({
       sellerName: '[Exemple] Agence du port',
       sellerReferenceKey: 'EX2041',
-      origin: 'link',
+      origin: 'merge',
     })
     expect(final.links.map((l: { portal: string }) => l.portal)).toEqual([
       'leboncoin',

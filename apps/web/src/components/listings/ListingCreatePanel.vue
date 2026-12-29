@@ -1,19 +1,14 @@
 <script setup lang="ts">
-  import { computed, nextTick, onMounted, ref, watch } from 'vue'
+  import { computed, nextTick, ref, watch } from 'vue'
   import { useRoute } from 'vue-router'
   import type {
     CriteriaMatchChanges,
     DuplicateCandidate,
     ExtractionResult,
-    ListingDraft,
     ListingInput,
     ListingLinkInputRaw,
   } from '@apart/contracts'
-  import {
-    EXPLORATION_PORTAL_LABELS,
-    listingSourceFromUrl,
-    missingListingFields,
-  } from '@apart/contracts'
+  import { listingSourceFromUrl, missingListingFields } from '@apart/contracts'
   import SidePanel from '@/components/ui/SidePanel.vue'
   import UiAlert from '@/components/ui/UiAlert.vue'
   import UiButton from '@/components/ui/UiButton.vue'
@@ -23,11 +18,10 @@
   import { useListingMutations } from '@/composables/useListings'
   import { useAttachLink } from '@/composables/useListingLinks'
   import { useLivePreview } from '@/composables/useLivePreview'
-  import { useAssumptions, useWorkspace } from '@/composables/useWorkspace'
+  import { useAssumptions } from '@/composables/useWorkspace'
   import { api } from '@/lib/api'
   import { errorMessage, isConflict } from '@/lib/errors'
   import { cardClasses } from '@/lib/ui'
-  import { useDrafts } from '@/composables/useDrafts'
   import {
     emptyForm,
     formFromInput,
@@ -75,7 +69,7 @@
   const linkOnly = ref(false)
   const probed = ref<DuplicateCandidate[]>([])
 
-  // Sans routeur (tests du panneau seul), ni partage ni brouillon.
+  // Sans routeur (tests du panneau seul), ni partage.
   const query = useRoute()?.query ?? {}
   const one = (value: unknown): string | null =>
     typeof value === 'string' && value.trim() ? value : null
@@ -91,22 +85,7 @@
   const sharedText = shared
     ? ([shared.text, shared.title].find(Boolean) ?? null)
     : null
-  /** Brouillon reçu par e-mail à valider (`?brouillon=<id>`). */
-  const draftId = one(query.brouillon)
-  const draft = ref<ListingDraft | null>(null)
   const notice = ref<string | null>(null)
-  const { decide, merge } = useDrafts()
-  /**
-   * Lot 21 : à plusieurs, un brouillon se garde depuis « À valider » : la
-   * fiche pré-remplie se lit, mais l'annonce naît à l'accord complet.
-   */
-  const { data: workspaceData, activeMembers } = useWorkspace()
-  const draftNeedsAgreement = computed(
-    () =>
-      draft.value !== null &&
-      (workspaceData.value?.workspace.decideTogether ?? false) &&
-      activeMembers.value.length >= 2
-  )
 
   const form = ref(emptyForm())
   const errors = ref<Record<string, string>>({})
@@ -205,32 +184,27 @@
   /**
    * « C'est la même : ajouter ce lien » : le lien rejoint la fiche de
    * l'annonce suivie (origine « partagé depuis le téléphone » ou « à la
-   * main »), avec ce qui a été lu (prix, vendeur) ; rien n'est créé. Un
-   * brouillon se reconnaît comme la même annonce (`merge`).
+   * main »), avec ce qui a été lu (prix, vendeur) ; rien n'est créé.
    */
   async function attach(listingId: string): Promise<void> {
     const url = linkUrl.value
     if (!url) return
     failure.value = null
     try {
-      if (draft.value) {
-        await merge.mutateAsync({ id: draft.value.id, request: { listingId } })
-      } else {
-        const read = extraction.value?.listing ?? null
-        const price = parseNumberInput(form.value.price)
-        const input: ListingLinkInputRaw = {
-          url,
-          origin: shared ? 'share' : 'manual',
-          ...(price !== null && price > 0 ? { price } : {}),
-          ...(shared ? { online: true } : {}),
-          ...(read && read.sellerType !== 'unknown'
-            ? { sellerType: read.sellerType }
-            : {}),
-          ...(read?.sellerName ? { sellerName: read.sellerName } : {}),
-          ...(read?.sellerReference ? { reference: read.sellerReference } : {}),
-        }
-        await attachLink.mutateAsync({ listingId, input })
+      const read = extraction.value?.listing ?? null
+      const price = parseNumberInput(form.value.price)
+      const input: ListingLinkInputRaw = {
+        url,
+        origin: shared ? 'share' : 'manual',
+        ...(price !== null && price > 0 ? { price } : {}),
+        ...(shared ? { online: true } : {}),
+        ...(read && read.sellerType !== 'unknown'
+          ? { sellerType: read.sellerType }
+          : {}),
+        ...(read?.sellerName ? { sellerName: read.sellerName } : {}),
+        ...(read?.sellerReference ? { reference: read.sellerReference } : {}),
       }
+      await attachLink.mutateAsync({ listingId, input })
       done()
       emit('open', listingId)
     } catch (err) {
@@ -325,58 +299,6 @@
       "L'analyse par IA n'est pas disponible : le lien et le texte partagés sont repris, complète l’essentiel."
   }
 
-  /** Un brouillon reçu par e-mail ouvre comme une fiche extraite, doublons compris. */
-  async function loadDraft(id: string): Promise<void> {
-    try {
-      const loaded = await api.drafts.get(id)
-      draft.value = loaded
-      onExtracted({
-        listing: loaded.listing,
-        missingFields: missingListingFields(loaded.listing),
-        duplicates: loaded.duplicates,
-        warnings: loaded.warnings,
-        geocoded: false,
-        usage: {
-          model:
-            loaded.extractedBy === 'ai'
-              ? 'IA (alerte e-mail)'
-              : loaded.extractedBy === 'claude'
-                ? 'lu sur la page par Claude'
-                : 'analyseur simple',
-          inputTokens: 0,
-          outputTokens: 0,
-          cacheReadInputTokens: 0,
-          cacheCreationInputTokens: 0,
-          estimatedCostUsd: null,
-          durationMs: 0,
-        },
-        persisted: false,
-      })
-      notice.value =
-        loaded.origin === 'exploration'
-          ? `Trouvée par Claude${loaded.portal ? ` sur ${EXPLORATION_PORTAL_LABELS[loaded.portal]}` : ''} : vérifie la fiche avant d’enregistrer.`
-          : `Reçue par e-mail${loaded.emailSubject ? ` (« ${loaded.emailSubject} »)` : ''} : vérifie la fiche avant d’enregistrer.`
-    } catch (err) {
-      failure.value = errorMessage(err, 'Brouillon introuvable.')
-      tab.value = 'manual'
-      review.value = false
-    }
-  }
-
-  onMounted(() => {
-    if (draftId) void loadDraft(draftId)
-  })
-
-  async function dismissDraft(): Promise<void> {
-    if (!draft.value) return
-    await decide.mutateAsync({
-      id: draft.value.id,
-      decision: { status: 'dismissed' },
-    })
-    done()
-    emit('close')
-  }
-
   /** Les erreurs qu'aucun champ du formulaire n'affiche (chemins du contrat). */
   const otherErrors = computed(() => {
     const shown = new Set([
@@ -420,11 +342,6 @@
   }
 
   async function save(): Promise<void> {
-    if (draftNeedsAgreement.value) {
-      failure.value =
-        'Dans un espace à plusieurs, on garde un brouillon depuis « À valider » : les autres membres confirment, puis l’annonce est créée.'
-      return
-    }
     const { input, errors: issues } = validateForm(form.value)
     errors.value = issues
     if (!input) {
@@ -464,12 +381,6 @@
           ? { ...input, ignoreDuplicates: true }
           : input
       const created = await create.mutateAsync(body)
-      if (draft.value) {
-        await decide.mutateAsync({
-          id: draft.value.id,
-          decision: { status: 'accepted', listingId: created.listing.id },
-        })
-      }
       done()
       emit('created', created.listing.id, created.criteriaChanges)
     } catch (err) {
@@ -497,16 +408,6 @@
         data-testid="create-notice"
       >
         {{ notice }}
-        <UiButton
-          v-if="draft && !draftNeedsAgreement"
-          variant="link"
-          size="inline"
-          class="ml-2"
-          data-testid="dismiss-draft"
-          @click="dismissDraft"
-        >
-          Écarter ce brouillon
-        </UiButton>
       </p>
 
       <ExtractionPane
@@ -529,13 +430,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2">
             <p class="min-w-0 flex-[1_1_16rem]">
               <template v-if="extraction">
-                <strong>{{
-                  draft?.extractedBy === 'parser'
-                    ? 'Fiche pré-remplie par l’analyseur simple.'
-                    : draft?.extractedBy === 'claude'
-                      ? 'Fiche pré-remplie avec ce que Claude a lu sur la page.'
-                      : 'Fiche pré-remplie par l’IA.'
-                }}</strong>
+                <strong>Fiche pré-remplie par l’IA.</strong>
                 Relis l’essentiel, puis enregistre : le reste se complète dans
                 la fiche, où les champs lus sont marqués. Touche une pastille
                 pour lire l’extrait.
@@ -561,7 +456,7 @@
         <DuplicatesBanner
           :duplicates="visibleDuplicates"
           :link-url="linkUrl"
-          :busy="attachLink.isPending.value || merge.isPending.value"
+          :busy="attachLink.isPending.value"
           @open="id => emit('open', id)"
           @ignore="ignoreDuplicates = true"
           @attach="attach"
@@ -602,13 +497,7 @@
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <p>
-              <strong>{{
-                draft?.extractedBy === 'parser'
-                  ? 'Fiche pré-remplie par l’analyseur simple.'
-                  : draft?.extractedBy === 'claude'
-                    ? 'Fiche pré-remplie avec ce que Claude a lu sur la page.'
-                    : 'Fiche pré-remplie par l’IA.'
-              }}</strong>
+              <strong>Fiche pré-remplie par l’IA.</strong>
               Vérifie chaque champ : les pastilles disent d’où vient la valeur
               et avec quelle confiance ; touche-les pour lire l’extrait. Un
               champ que tu modifies passe en « toi ».
@@ -635,7 +524,7 @@
         <DuplicatesBanner
           :duplicates="visibleDuplicates"
           :link-url="linkUrl"
-          :busy="attachLink.isPending.value || merge.isPending.value"
+          :busy="attachLink.isPending.value"
           @open="id => emit('open', id)"
           @ignore="ignoreDuplicates = true"
           @attach="attach"
@@ -670,7 +559,7 @@
             v-if="!conflict.sameLink && linkUrl"
             variant="outline"
             size="sm"
-            :disabled="attachLink.isPending.value || merge.isPending.value"
+            :disabled="attachLink.isPending.value"
             data-action="conflict-attach"
             @click="attach(conflict.id)"
           >

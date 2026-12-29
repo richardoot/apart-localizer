@@ -7,10 +7,10 @@ import type {
 import { activityActorName } from './activity.js'
 import type { ActivityRecord } from './activity.js'
 import {
-  createdByDecision,
   decisionNotificationText,
   decisionNotificationType,
   decisionRecipients,
+  validationStep,
 } from './decision-activity.js'
 import { formatEuros, plural, pluralWord } from './format.js'
 import { opinionNotificationText } from './opinion-activity.js'
@@ -24,9 +24,11 @@ import { fitChangeFromListing } from './whats-new.js'
  *    l'écran ;
  *  - une tâche assignée ne notifie que le membre assigné ;
  *  - une écriture du système (alerte e-mail reçue) notifie tous les membres ;
- *  - une exploration des portails par Claude (lot 16) qui dépose des
- *    brouillons notifie les autres membres : le membre pour qui Claude a
- *    exploré a vu le résumé dans la conversation ;
+ *  - une exploration des portails par Claude (lot 16) qui trouve des
+ *    annonces à valider ne fait qu'une notification, aux autres membres : le
+ *    membre pour qui Claude a exploré a vu le résumé dans la conversation ;
+ *  - une annonce jamais gardée (lot 34) ne prévient que par ses décisions,
+ *    ses avis et ses tâches confiées ;
  *  - l'arrivée d'un membre invité (invitation acceptée) ne notifie que les
  *    propriétaires (lot 8) ; la première connexion d'un membre pré-créé
  *    (import) est journalisée sans notification.
@@ -55,7 +57,20 @@ export interface NotificationContext {
     role?: MemberRole
   })[]
   listingTitle: string | null
+  /**
+   * Lot 34 : l'annonce n'a jamais été gardée (à valider, ou écartée depuis) :
+   * seules les décisions, les avis et les tâches confiées préviennent.
+   */
+  listingNeverKept?: boolean
 }
+
+/** Lot 34 : ce qui prévient même pour une annonce jamais gardée. */
+const NEVER_KEPT_TYPES: readonly NotificationType[] = [
+  'decision_proposed',
+  'decision_resolved',
+  'opinion_added',
+  'task_assigned',
+]
 
 function field(record: unknown, key: string): unknown {
   return typeof record === 'object' && record !== null
@@ -82,10 +97,19 @@ export function notificationTypeOf(
   if (decisionType !== undefined) return decisionType
   switch (event.action) {
     case 'listing.created':
-      // Lot 21 : un brouillon gardé à plusieurs : la décision a sa notification.
-      return createdByDecision(event.after) ? null : 'listing_created'
+      return 'listing_created'
     case 'listing.status_changed':
-      return 'status_changed'
+      // Lot 34 : garder une annonce à valider l'ajoute au suivi ; l'écarter
+      // ou la remettre à valider ne prévient personne.
+      switch (validationStep(event.before, event.after)) {
+        case 'kept':
+          return 'listing_created'
+        case 'dismissed':
+        case 'restored':
+          return null
+        default:
+          return 'status_changed'
+      }
     case 'task.created':
       return str(event.after, 'assigneeId') ? 'task_assigned' : null
     case 'task.updated': {
@@ -114,7 +138,7 @@ export function notificationTypeOf(
         ? 'drafts_received'
         : null
     case 'exploration.recorded':
-      // Lot 16 : seulement quand l'exploration a déposé des brouillons.
+      // Lot 16 : seulement quand l'exploration a trouvé des annonces à valider.
       return Number(field(event.after, 'draftsCreated') ?? 0) > 0
         ? 'drafts_received'
         : null
@@ -186,6 +210,7 @@ export function notificationsForActivity(
 ): NotificationDraft[] {
   const type = notificationTypeOf(event)
   if (!type) return []
+  if (context.listingNeverKept && !NEVER_KEPT_TYPES.includes(type)) return []
   const names = new Map(context.members.map(m => [m.id, m]))
   const who = activityActorName(event, names)
   const title = context.listingTitle ?? 'une annonce'
@@ -246,7 +271,7 @@ export function notificationsForActivity(
     case 'listing_created': {
       heading = `Nouvelle annonce : ${title}`
       const price = field(event.after, 'price')
-      body = `Ajoutée par ${who}${typeof price === 'number' ? `, ${formatEuros(price)}` : ''}.`
+      body = `${event.action === 'listing.created' ? 'Ajoutée' : 'Gardée'} par ${who}${typeof price === 'number' ? `, ${formatEuros(price)}` : ''}.`
       break
     }
     case 'status_changed': {
@@ -285,7 +310,7 @@ export function notificationsForActivity(
         const count = Number(field(event.after, 'draftsCreated') ?? 0)
         const summary = str(event.after, 'summary')
         heading = `Claude a trouvé ${count} annonce${count > 1 ? 's' : ''} à valider`
-        body = `${who} a exploré les portails${summary ? ` (${summary})` : ''}. Rien n’est ajouté à la liste sans ton choix.`
+        body = `${who} a exploré les portails${summary ? ` (${summary})` : ''}. Rien n’est suivi sans ton choix.`
         break
       }
       const count = Number(field(event.after, 'created') ?? 0)

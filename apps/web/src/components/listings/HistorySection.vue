@@ -12,7 +12,7 @@
     OfferUpdate,
     PriceEvent,
   } from '@apart/contracts'
-  import { outcomeAtPrice } from '@apart/domain'
+  import { knownVerdict, outcomeAtPrice, verdictLabel } from '@apart/domain'
   import UiButton from '@/components/ui/UiButton.vue'
   import UiCard from '@/components/ui/UiCard.vue'
   import UiChip from '@/components/ui/UiChip.vue'
@@ -34,7 +34,6 @@
     OFFER_RESPONSE_CLASSES,
     OFFER_RESPONSE_LABELS,
     VERDICT_FAILURE_LABELS,
-    VERDICT_LABELS,
     VERDICT_NEAR_MISS_LABELS,
   } from '@/lib/labels'
 
@@ -180,9 +179,17 @@
     if (!props.financials || !props.assumptions) return null
     return outcomeAtPrice(props.financials, props.assumptions, value)
   })
+  /** Sans loyer, aucun montant ne se juge : « À confirmer ». */
+  const outcomeVerdict = computed(() =>
+    outcome.value && props.financials
+      ? knownVerdict({ ...outcome.value, rent: props.financials.targetRent })
+      : null
+  )
   const outcomeWhy = computed(() => {
     const o = outcome.value
-    if (!o || o.verdict === 'target') return null
+    if (!o || outcomeVerdict.value === null || o.verdict === 'target') {
+      return null
+    }
     return o.verdict === 'to_dig'
       ? `de peu : ${o.nearMisses.map(n => VERDICT_NEAR_MISS_LABELS[n]).join(', ')}`
       : `en échec : ${o.failures.map(f => VERDICT_FAILURE_LABELS[f]).join(', ')}`
@@ -500,7 +507,7 @@
           À {{ formatEuros(outcome.price) }} : coût tout compris
           {{ formatEuros(outcome.totalCost) }}, mensualité
           {{ formatEurosPerMonth(outcome.monthlyPayment) }}. Rentabilité :
-          <strong>{{ VERDICT_LABELS[outcome.verdict] }}</strong
+          <strong>{{ verdictLabel(outcomeVerdict) }}</strong
           ><template v-if="outcomeWhy"> ({{ outcomeWhy }})</template>.
         </p>
         <div class="grid gap-2 sm:grid-cols-2">

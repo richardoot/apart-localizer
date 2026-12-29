@@ -20,8 +20,8 @@ import type { MemberRefusal } from './members.js'
 
 /**
  * Lot 21 (ADR 0031) : les décisions à plusieurs. Trier, c'est proposer :
- * garder ou écarter un brouillon, passer une annonce À visiter et écarter
- * une annonce attendent l'accord de tous les membres actifs quand l'espace
+ * garder une annonce à valider (lot 34), passer une annonce À visiter et
+ * écarter une annonce attendent l'accord de tous les membres actifs quand l'espace
  * en a au moins deux et que « Décider à plusieurs » est activé ; le reste
  * s'applique tout de suite. Ici : qui doit décider, ce que chaque réponse
  * fait d'une proposition, ce qu'un membre a le droit d'y faire, et sa
@@ -37,6 +37,58 @@ const STAGE_OF_STATUS = new Map(
 /** L'étape de la barre pour un statut d'annonce. */
 export function stageOfStatus(status: ListingStatus): WorkflowStage {
   return STAGE_OF_STATUS.get(status) as WorkflowStage
+}
+
+/**
+ * Lot 34 (ADR 0052) : vrai pour une annonce trouvée ou reçue que personne
+ * n'a encore gardée. `null` est le statut de départ d'une proposition
+ * d'avant le lot 34, sur un brouillon.
+ */
+export function isToValidate(status: ListingStatus | null): boolean {
+  return status === null || status === 'to_validate'
+}
+
+/**
+ * Lot 34 : pourquoi ce changement de statut n'a pas de sens, ou null. Une
+ * annonce à valider se garde (À étudier) ou s'écarte, rien d'autre ; écartée
+ * sans avoir été gardée, elle se repêche d'abord À valider, pour repasser
+ * par le même choix ; une annonce déjà suivie ne redevient pas à valider.
+ */
+export function statusChangeRefusal(input: {
+  current: ListingStatus
+  next: ListingStatus
+  /** Jamais gardée : à valider, ou écartée depuis À valider. */
+  neverKept: boolean
+}): string | null {
+  const { current, next, neverKept } = input
+  if (current === next) return null
+  if (next === 'to_validate') {
+    return neverKept
+      ? null
+      : 'Cette annonce est déjà suivie : elle ne redevient pas « À valider ».'
+  }
+  if (current === 'to_validate') {
+    return next === 'to_study' || next === 'discarded'
+      ? null
+      : 'Cette annonce est à valider : garde-la (À étudier) ou écarte-la d’abord.'
+  }
+  if (neverKept) {
+    return 'Cette annonce a été écartée sans avoir été gardée : remets-la d’abord « À valider ».'
+  }
+  return null
+}
+
+/** Lot 34 : pourquoi ce choix ne vaut pas pour une annonce à ce statut, ou null. */
+export function decisionChoiceRefusal(
+  status: ListingStatus,
+  choice: DecisionChoice
+): string | null {
+  if (status === 'to_validate') {
+    return choice === 'to_visit'
+      ? 'Une annonce à valider se garde ou s’écarte'
+      : null
+  }
+  return choice === 'keep' ? 'Une annonce passe À visiter ou s’écarte' : null
 }
 
 /** Une réponse à une proposition. */
@@ -72,8 +124,8 @@ export function agreementRequired(settings: DecisionSettings): boolean {
 }
 
 /**
- * La décision à deux que représente un changement de statut, ou null : passer
- * À visiter et écarter se décident à plusieurs ; tout le reste (visite faite,
+ * La décision à deux que représente un changement de statut, ou null : garder
+ * une annonce à valider, passer À visiter et écarter se décident à plusieurs ; tout le reste (visite faite,
  * offre, vendue, retour À étudier, repêcher) est un fait appliqué tout de
  * suite.
  */
@@ -82,6 +134,7 @@ export function choiceOfStatusChange(
   next: ListingStatus
 ): DecisionChoice | null {
   if (current === next) return null
+  if (current === 'to_validate' && next === 'to_study') return 'keep'
   if (next === 'to_visit') return 'to_visit'
   if (next === 'discarded') return 'discard'
   return null
@@ -94,7 +147,7 @@ export function statusOfChoice(
 ): ListingStatus {
   if (choice === 'to_visit') return 'to_visit'
   if (choice === 'discard') return 'discarded'
-  return fromStatus
+  return fromStatus === 'to_validate' ? 'to_study' : fromStatus
 }
 
 /** Vrai si ce statut est celui d'une annonce rangée aux archives. */
@@ -109,28 +162,27 @@ function isArchived(status: ListingStatus): boolean {
 /**
  * L'autre choix d'une réponse « non » : on garde ce que l'autre écarte,
  * on écarte ce que l'autre garde. À l'étape À étudier, garder c'est aller
- * voir ; ailleurs l'annonce reste où elle est.
+ * voir ; ailleurs (À valider compris) l'annonce est gardée.
  */
 export function counterChoice(
-  target: DecisionTargetKind,
   choice: DecisionChoice,
   fromStatus: ListingStatus | null
 ): DecisionChoice {
-  if (target === 'draft') return choice === 'discard' ? 'keep' : 'discard'
+  if (isToValidate(fromStatus)) return choice === 'discard' ? 'keep' : 'discard'
   if (choice === 'to_visit') {
-    return fromStatus !== null && isArchived(fromStatus) ? 'keep' : 'discard'
+    return isArchived(fromStatus as ListingStatus) ? 'keep' : 'discard'
   }
   return fromStatus === 'to_study' ? 'to_visit' : 'keep'
 }
 
-/** « À étudier », « À visiter », « Écarter », « La garder ». */
+/** « À étudier » (une annonce à valider qu'on garde), « À visiter », « Écarter », « La garder ». */
 export function choiceLabel(
-  target: DecisionTargetKind,
-  choice: DecisionChoice
+  choice: DecisionChoice,
+  fromStatus: ListingStatus | null
 ): string {
   if (choice === 'discard') return 'Écarter'
   if (choice === 'to_visit') return 'À visiter'
-  return target === 'draft' ? 'À étudier' : 'La garder'
+  return isToValidate(fromStatus) ? 'À étudier' : 'La garder'
 }
 
 /** Ce que le bouton « non » dit : « Non, je la garde », « Non, à écarter ». */
@@ -140,22 +192,22 @@ export function refuseLabel(choice: DecisionChoice): string {
 
 /** « D'accord : À visiter », « D'accord : écarter ». */
 export function agreeLabel(
-  target: DecisionTargetKind,
-  choice: DecisionChoice
+  choice: DecisionChoice,
+  fromStatus: ListingStatus | null
 ): string {
   return choice === 'discard'
     ? 'D’accord : écarter'
-    : `D’accord : ${choiceLabel(target, choice)}`
+    : `D’accord : ${choiceLabel(choice, fromStatus)}`
 }
 
 /** « la passer À visiter », « l'écarter », « la garder ». */
 export function choiceSentence(
-  target: DecisionTargetKind,
-  choice: DecisionChoice
+  choice: DecisionChoice,
+  fromStatus: ListingStatus | null
 ): string {
   if (choice === 'discard') return 'l’écarter'
   if (choice === 'to_visit') return 'la passer À visiter'
-  return target === 'draft' ? 'la garder : À étudier' : 'la garder'
+  return isToValidate(fromStatus) ? 'la garder : À étudier' : 'la garder'
 }
 
 /** Les membres actifs dont la proposition attend encore la réponse. */
@@ -223,33 +275,24 @@ export function isOpenDecision(state: DecisionState): boolean {
   return OPEN_DECISION_STATES.includes(state)
 }
 
-/** L'état réel de ce que la proposition vise, au moment d'appliquer. */
-export type DecisionTargetState =
-  | { kind: 'listing'; status: ListingStatus }
-  | { kind: 'draft'; status: 'pending' | 'accepted' | 'dismissed' | 'merged' }
-
 /**
- * Caduque : l'annonce n'est plus dans le statut de départ, ou le brouillon
- * n'est plus en attente. La proposition se ferme alors sans rien appliquer.
+ * Caduque : l'annonce n'est plus dans le statut de départ. La proposition se
+ * ferme alors sans rien appliquer.
  */
 export function isDecisionStale(
   fromStatus: ListingStatus | null,
-  target: DecisionTargetState
+  current: ListingStatus
 ): boolean {
-  if (target.kind === 'draft') return target.status !== 'pending'
-  return fromStatus !== null && target.status !== fromStatus
+  return fromStatus !== null && current !== fromStatus
 }
 
 /** La phrase d'une proposition caduque. */
 export function staleMessage(
   fromStatus: ListingStatus | null,
-  target: DecisionTargetState
+  current: ListingStatus
 ): string {
-  if (target.kind === 'draft') {
-    return 'Cette proposition est caduque : le brouillon a déjà été traité. Rien n’a été appliqué.'
-  }
   const from = fromStatus ? LISTING_STATUS_LABELS[fromStatus] : 'son statut'
-  return `Cette proposition est caduque : l’annonce n’est plus « ${from} » (« ${LISTING_STATUS_LABELS[target.status]} » maintenant). Rien n’a été appliqué.`
+  return `Cette proposition est caduque : l’annonce n’est plus « ${from} » (« ${LISTING_STATUS_LABELS[current]} » maintenant). Rien n’a été appliqué.`
 }
 
 const closed = (): MemberRefusal => ({
@@ -406,7 +449,7 @@ export function decisionProposalView(
     draftId: record.draftId,
     title: record.title,
     choice: record.choice,
-    choiceLabel: choiceLabel(record.target, record.choice),
+    choiceLabel: choiceLabel(record.choice, record.fromStatus),
     reason: record.reason ?? null,
     state: record.state,
     resolution: record.resolution,
@@ -481,7 +524,7 @@ export function decisionSides(decision: DecisionProposal): DecisionSide[] {
       memberId: response.member.id,
       who: response.member.displayName,
       choice: response.choice,
-      choiceLabel: choiceLabel(decision.target, response.choice),
+      choiceLabel: choiceLabel(response.choice, decision.fromStatus),
       reason: response.reason,
     })
   }
@@ -518,12 +561,12 @@ export function decisionBannerText(
   const from = decision.fromStatus
     ? LISTING_STATUS_LABELS[decision.fromStatus]
     : 'À valider'
-  const sentence = choiceSentence(decision.target, decision.choice)
+  const sentence = choiceSentence(decision.choice, decision.fromStatus)
   if (decision.viewer.isAuthor) {
     return {
       head: `Tu proposes de ${sentence}.`,
       body: decision.waitingFor.length
-        ? `En attente de ${waitingNames(decision)}${since ? `, depuis ${since}` : ''}. ${decision.target === 'listing' ? 'L’annonce' : 'Le brouillon'} reste ${from} d’ici là.`
+        ? `En attente de ${waitingNames(decision)}${since ? `, depuis ${since}` : ''}. L’annonce reste ${from} d’ici là.`
         : `Plus personne à attendre : décide sans attendre pour l’appliquer.`,
     }
   }
@@ -545,17 +588,15 @@ export function proposedMessage(names: string): string {
  * au nom du membre connecté.
  */
 export function mcpProposedMessage(input: {
-  target: DecisionTargetKind
   fromStatus: ListingStatus | null
   names: string
 }): string {
-  const what = input.target === 'listing' ? 'L’annonce' : 'Le brouillon'
   const where = input.fromStatus
     ? LISTING_STATUS_LABELS[input.fromStatus]
     : 'À valider'
   return input.names
-    ? `C’est proposé en ton nom. ${what} reste ${where} tant que ${input.names} n’a pas confirmé.`
-    : `C’est proposé en ton nom. ${what} reste ${where} ; plus personne à attendre : décide sans attendre dans l’application.`
+    ? `C’est proposé en ton nom. L’annonce reste ${where} tant que ${input.names} n’a pas confirmé.`
+    : `C’est proposé en ton nom. L’annonce reste ${where} ; plus personne à attendre : décide sans attendre dans l’application.`
 }
 
 /** Le refus du connecteur : une proposition d'un autre membre est en cours. */
@@ -588,21 +629,20 @@ export const TO_SETTLE_MESSAGE =
 
 /** La phrase après qu'une décision s'est appliquée. */
 export function appliedMessage(
-  target: DecisionTargetKind,
   choice: DecisionChoice,
+  fromStatus: ListingStatus | null,
   listingStatus: ListingStatus | null
 ): string {
   if (choice === 'discard') return 'C’est appliqué : elle est écartée.'
-  if (target === 'draft') return 'C’est appliqué : elle passe À étudier.'
-  if (choice === 'keep') return 'C’est appliqué : elle reste où elle est.'
+  if (choice === 'keep') {
+    return isToValidate(fromStatus)
+      ? 'C’est appliqué : elle passe À étudier.'
+      : 'C’est appliqué : elle reste où elle est.'
+  }
   return listingStatus
     ? `C’est appliqué : elle passe ${LISTING_STATUS_LABELS[listingStatus]}.`
     : 'C’est appliqué.'
 }
-
-/** Ce qui se passe quand un brouillon est déjà devenu une annonce. */
-export const CREATED_LISTING_NO_UNDO =
-  'Ce brouillon est devenu une annonce : pour l’écarter, ouvre sa fiche.'
 
 /** Les propositions qu'un membre qui part laisse derrière lui : les siennes sont retirées. */
 export function proposalsOfDeparted<

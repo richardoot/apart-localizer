@@ -6,6 +6,7 @@
   } from '@apart/contracts'
   import {
     judgementsOfListing,
+    knownMetrics,
     locationApproximation,
     priceRangeText,
     sellerListLabel,
@@ -25,7 +26,8 @@
   import FitSummary from './FitSummary.vue'
   import CheckFreshnessBadge from './CheckFreshnessBadge.vue'
   import NewBadge from './NewBadge.vue'
-  import PortalChips from './PortalChips.vue'
+  import ListingSources from './ListingSources.vue'
+  import { sourcesOf } from '@/lib/sources'
   import PrecisionBadge from './PrecisionBadge.vue'
   import JudgementPills from './JudgementPills.vue'
   import ListingCover from './ListingCover.vue'
@@ -70,6 +72,10 @@
 
   const openTasks = (item: EvaluatedListing): number =>
     item.tasks.filter(t => !t.done).length
+
+  /** Les chiffres qui se calculent ; un inconnu se lit « — ». */
+  const figures = (item: EvaluatedListing) =>
+    knownMetrics(item.evaluation.metrics)
 </script>
 
 <template>
@@ -140,7 +146,7 @@
             class="flex flex-wrap items-center gap-1.5 text-xs text-muted"
             data-testid="card-seller"
           >
-            <PortalChips :links="item.links" short />
+            <ListingSources :sources="sourcesOf(item)" with-add />
             <span>{{ sellerListLabel(item.listing.sellerType) }}</span>
             <span v-if="item.listing.sellerReference" class="font-mono"
               >· réf. {{ item.listing.sellerReference }}</span
@@ -168,7 +174,7 @@
             Prix <CostBasisBadge basis="price" compact />
           </dt>
           <dd class="font-mono text-sm">
-            {{ formatEuros(item.listing.price) }}
+            {{ formatEuros(figures(item).price) }}
           </dd>
           <dd
             v-if="priceRangeText(item.links)"
@@ -181,7 +187,7 @@
         <div>
           <dt class="text-xs text-muted uppercase">€/m²</dt>
           <dd class="font-mono text-sm">
-            {{ formatEurosPerM2(item.evaluation.metrics.pricePerM2) }}
+            {{ formatEurosPerM2(figures(item).pricePerM2) }}
           </dd>
         </div>
         <div>
@@ -193,7 +199,7 @@
         <div>
           <dt class="text-xs text-muted uppercase">Loyer HC</dt>
           <dd class="font-mono text-sm">
-            {{ formatEurosPerMonth(item.evaluation.metrics.rent) }}
+            {{ formatEurosPerMonth(figures(item).rent) }}
           </dd>
         </div>
         <div>
@@ -203,7 +209,7 @@
             Brut <CostBasisBadge basis="all_in" compact />
           </dt>
           <dd class="font-mono text-sm">
-            {{ formatPercent(item.evaluation.metrics.grossYield) }}
+            {{ formatPercent(figures(item).grossYield) }}
           </dd>
         </div>
         <div>
@@ -213,7 +219,7 @@
             Effort <CostBasisBadge basis="all_in" compact />
           </dt>
           <dd class="font-mono text-sm">
-            {{ formatEurosPerMonth(item.evaluation.metrics.effort) }}
+            {{ formatEurosPerMonth(figures(item).effort) }}
           </dd>
         </div>
       </dl>

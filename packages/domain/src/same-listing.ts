@@ -1,497 +1,146 @@
-import {
-  CERTAIN_DUPLICATE_REASONS,
-  DUPLICATE_SCORES,
-  DUPLICATE_TOLERANCES,
-  normalizeAddress,
-  normalizeCommune,
-  withinPercent,
-} from '@apart/contracts'
+import { CERTAIN_DUPLICATE_REASONS, DUPLICATE_SCORES } from '@apart/contracts'
 import type {
-  DpeClass,
   DuplicateCandidate,
-  DuplicateProbe,
   DuplicateReason,
   ListingStatus,
-  LocationPrecision,
-  SellerType,
 } from '@apart/contracts'
-import { formatEuros } from './format.js'
-import { linkIdentity } from './listing-urls.js'
-import { cleanReference, referenceKey, sameAgency } from './seller.js'
+import { duplicateEvidence, hasProof } from './duplicate-evidence.js'
+import type { DuplicateEvidence, DuplicateFact } from './duplicate-evidence.js'
+import { rowLinkKeys } from './duplicate-facts.js'
+import type { DuplicateRow, ProbeFacts } from './duplicate-facts.js'
 
 /**
- * Reconnaître la même annonce (lots 2 et 18, ADR 0028) : même lien, comparé
- * à tous les liens de chaque annonce (certain) ; même agence et même
- * référence (certain) ; même référence avec une agence différente ou
- * inconnue (probable, à trancher) ; même adresse ; même commune avec surface
- * et prix proches ; voisinage à 50 m. Pur : la distance vient du module geo,
- * passée en paramètre ; l'API lit les annonces et les liens.
+ * Reconnaître le même bien (lots 2, 18 et 35 ; ADR 0028, 0041, 0053). Un seul
+ * jugement, partagé par la création, l'exploration, « Déjà vue », la fusion
+ * et le connecteur :
  *
- * ADR 0041 : un motif probable ne suffit plus. Les faits connus des deux
- * côtés le contredisent (autre nombre de pièces, autre étage, surface à plus
- * de 5 %, DPE à deux classes, construction à plus de trois ans, même agence
- * avec une autre référence) : ce n'est pas un doublon. Une petite différence
- * (DPE voisin, prix éloigné, surface ou prix au bord de la tolérance) baisse
- * le score ; sous `DUPLICATE_SCORES.minimum`, rien n'est rendu. Le voisinage
- * ne compte qu'entre deux repères à l'adresse : deux annonces placées au
- * centre du même quartier sont « à 0 m » sans être voisines.
+ * 1. **certain** : même lien, ou même agence identifiée et même référence sans
+ *    rien qui se contredise. Rien d'autre ne l'est, c'est lui qui rattache
+ *    d'office ; avec un doute, la référence reste une question ;
+ * 2. sinon chaque fait connu des deux côtés pèse, pour ou contre, selon ce
+ *    qu'il distingue (`duplicate-evidence.ts`), et la somme donne la note ;
+ * 3. une contradiction forte (deux étages ou deux pièces d'écart, deux lieux
+ *    éloignés…) écarte le doublon ; seule contre une preuve (photos communes,
+ *    même texte chez deux agences, même DPE), elle le ramène à un signal,
+ *    sous le seuil de la question.
+ *
+ * Pur : distances et écarts entre les lieux viennent du module geo.
  */
 
-/** Ce qu'une annonce enregistrée (ou un brouillon) offre à la comparaison. */
-export interface DuplicateRow {
-  id: string
-  title: string
-  status: ListingStatus
-  price: number
-  surface: number | null
-  commune: string | null
-  url: string | null
-  addressRaw: string | null
-  addressNormalized: string | null
-  /** Lot 18 : les clés des liens de l'annonce (`listing_links.normalized_url`). */
-  links?: readonly string[]
-  sellerType?: SellerType
-  sellerName?: string | null
-  sellerReference?: string | null
-  /** La clé de la référence, si elle est déjà calculée. */
-  sellerReferenceKey?: string | null
-  /** Lot 27 : les autres agences qui vendent le même bien, chacune avec sa référence. */
-  otherSellers?: readonly DuplicateRowSeller[]
-  /** ADR 0041 : les faits qui confirment ou contredisent un motif probable. */
-  rooms?: number | null
-  floor?: number | null
-  dpeClass?: DpeClass | null
-  constructionYear?: number | null
-  /** La précision du repère : le voisinage à 50 m ne vaut qu'à l'adresse. */
-  locationPrecision?: LocationPrecision | null
-}
-
-/** Un vendeur d'une annonce enregistrée, tel que la comparaison le lit. */
-export interface DuplicateRowSeller {
-  sellerType?: SellerType | undefined
-  sellerName?: string | null | undefined
-  sellerReference?: string | null | undefined
-  sellerReferenceKey?: string | null | undefined
-}
-
-const m2 = (value: number | null): string =>
-  value === null ? 'surface inconnue' : `${value} m²`
-
-/**
- * Une adresse comparable, débarrassée des mots de la commune : « 12 rue du
- * Forum, 33400 Talence » et « 12 rue du Forum » (commune Talence à côté)
- * donnent la même clé.
- */
-export function addressKey(
-  address: string | null | undefined,
-  commune: string | null | undefined
-): string | null {
-  const normalized = normalizeAddress(address)
-  if (!normalized) return null
-  const communeWords = new Set(
-    (normalizeCommune(commune) ?? '').split(' ').filter(Boolean)
-  )
-  const words = normalized.split(' ').filter(word => !communeWords.has(word))
-  return words.length > 0 ? words.join(' ') : null
-}
-
-/**
- * Les identités de tous les liens d'une annonce, lien principal compris
- * (`linkIdentity` : les deux formes d'une page Bien'ici n'en font qu'une).
- */
-export function rowLinkKeys(
-  row: Pick<DuplicateRow, 'url' | 'links'>
-): Set<string> {
-  const keys = new Set<string>()
-  for (const link of [row.url, ...(row.links ?? [])]) {
-    const key = linkIdentity(link)
-    if (key) keys.add(key)
-  }
-  return keys
-}
-
-/**
- * Le motif « référence » : même référence (clé sans espaces ni tirets) des
- * deux côtés, aucun particulier ; même agence (après normalisation) = la même
- * annonce, sinon probable. Null sans référence commune. Lot 27 : la sonde
- * est comparée à chaque agence de la fiche (la principale et les autres) ;
- * le motif le plus fort l'emporte.
- */
-export function referenceReason(
-  probe: Pick<DuplicateProbe, 'reference' | 'sellerName' | 'sellerType'>,
-  row: Pick<
-    DuplicateRow,
-    | 'sellerType'
-    | 'sellerName'
-    | 'sellerReference'
-    | 'sellerReferenceKey'
-    | 'otherSellers'
-  >
-): DuplicateReason | null {
-  let best: DuplicateReason | null = null
-  for (const seller of [row, ...(row.otherSellers ?? [])]) {
-    const reason = sellerReferenceReason(probe, seller)
-    if (reason && (best === null || reason.score > best.score)) best = reason
-  }
-  return best
-}
-
-function sellerReferenceReason(
-  probe: Pick<DuplicateProbe, 'reference' | 'sellerName' | 'sellerType'>,
-  row: DuplicateRowSeller
-): DuplicateReason | null {
-  if (probe.sellerType === 'private' || row.sellerType === 'private') {
-    return null
-  }
-  const probeKey = referenceKey(probe.reference)
-  const rowKey = row.sellerReferenceKey ?? referenceKey(row.sellerReference)
-  if (!probeKey || !rowKey || probeKey !== rowKey) return null
-  const reference = cleanReference(probe.reference) ?? probeKey
-  const typesDiffer =
-    probe.sellerType !== undefined &&
-    row.sellerType !== undefined &&
-    row.sellerType !== 'unknown' &&
-    probe.sellerType !== row.sellerType
-  if (!typesDiffer && sameAgency(probe.sellerName, row.sellerName)) {
-    return {
-      kind: 'same_reference',
-      score: 1,
-      detail: `Même agence et même référence : ${reference} (« ${row.sellerName} »)`,
-    }
-  }
-  // ADR 0041 : une référence courte chez une autre agence est une coïncidence.
-  if (probeKey.length < DUPLICATE_TOLERANCES.otherAgencyReferenceMinLength) {
-    return null
-  }
-  const agencies =
-    probe.sellerName && row.sellerName
-      ? `« ${probe.sellerName} » contre « ${row.sellerName} »`
-      : 'agence inconnue d’un côté'
-  return {
-    kind: 'same_reference_other_agency',
-    score: 0.85,
-    detail: `Même référence ${reference}, autre agence (${typesDiffer ? 'autre vendeur' : agencies}) : deux agences ont parfois le même mandat, à trancher`,
-  }
-}
-
-/** Les faits de la sonde qu'un motif probable doit respecter. */
-type ProbeFacts = Partial<DuplicateProbe>
-
-const DPE_ORDER: readonly DpeClass[] = ['A', 'B', 'C', 'D', 'E', 'F', 'G']
-
-function known<T>(value: T | null | undefined): value is T {
-  return value !== null && value !== undefined
-}
-
-function relativeGap(a: number, b: number): number {
-  const max = Math.max(Math.abs(a), Math.abs(b))
-  return max === 0 ? 0 : Math.abs(a - b) / max
-}
-
-function floorText(floor: number): string {
-  if (floor === 0) return 'rez-de-chaussée'
-  return floor === 1 ? '1er étage' : `${floor}e étage`
-}
-
-const rooms = (value: number): string => `${value} pièce${value > 1 ? 's' : ''}`
-
-/** Un repère approché (rue, centre du quartier, centre de la commune) ne dit pas qui est voisin. */
-function approximate(precision: LocationPrecision | null | undefined): boolean {
-  return (
-    precision === 'street' ||
-    precision === 'district' ||
-    precision === 'commune'
-  )
-}
-
-/** « 700 m », « 2,4 km » (au mètre près ne voudrait rien dire entre deux contours). */
-function gapText(meters: number): string {
-  if (meters < 1000) return `${Math.round(meters / 10) * 10} m`
-  return `${String(Math.round(meters / 100) / 10).replace('.', ',')} km`
-}
-
-/**
- * Vrai si l'écart entre deux lieux se mesure de ce côté (ADR 0041) : une
- * adresse ou une rue par son point, un quartier ou une commune par son
- * contour seulement (un centre de quartier ne dit pas où est le bien).
- */
-export function measurableZone(
-  precision: LocationPrecision | null | undefined,
-  hasArea: boolean
-): boolean {
-  if (precision === 'exact' || precision === 'street') return true
-  return (precision === 'district' || precision === 'commune') && hasArea
-}
-
-/**
- * Même agence, autre référence : deux mandats de la même agence, donc deux
- * biens (les trois lots d'un même immeuble chez la même agence). Null si une
- * agence de la fiche a la même référence, ou si rien n'est comparable.
- */
-function otherReferenceSameAgency(
-  probe: ProbeFacts,
-  row: DuplicateRow
-): string | null {
-  if (probe.sellerType === 'private') return null
-  const probeKey = referenceKey(probe.reference)
-  if (!probeKey || !probe.sellerName) return null
-  let contradiction: string | null = null
-  for (const seller of [row, ...(row.otherSellers ?? [])]) {
-    if (seller.sellerType === 'private') continue
-    if (!sameAgency(probe.sellerName, seller.sellerName)) continue
-    const rowKey =
-      seller.sellerReferenceKey ?? referenceKey(seller.sellerReference)
-    if (!rowKey) continue
-    if (rowKey === probeKey) return null
-    contradiction ??= `Même agence (« ${seller.sellerName} »), autre référence : ${cleanReference(seller.sellerReference) ?? rowKey} contre ${cleanReference(probe.reference) ?? probeKey}`
-  }
-  return contradiction
-}
-
-/**
- * Ce qui contredit le doublon, fait par fait, connu des deux côtés : un autre
- * nombre de pièces, un autre étage, une surface à plus de 5 %, un DPE à deux
- * classes ou plus, une construction à plus de trois ans, la même agence avec
- * une autre référence, deux lieux à plus de 500 m (`zoneGapMeters`, mesuré
- * par PostGIS entre les contours ou les points, `measurableZone` des deux
- * côtés). Chaque phrase est écrite du point de vue de l'annonce
- * suivie (« 4 pièces contre 3 » : elle en a 4).
- */
-export function duplicateContradictions(
-  probe: ProbeFacts,
-  row: DuplicateRow,
-  zoneGapMeters?: number
-): string[] {
-  const t = DUPLICATE_TOLERANCES
-  const found: string[] = []
-  if (known(probe.rooms) && known(row.rooms) && probe.rooms !== row.rooms) {
-    found.push(`${rooms(row.rooms)} contre ${probe.rooms}`)
-  }
-  if (known(probe.floor) && known(row.floor) && probe.floor !== row.floor) {
-    found.push(`Au ${floorText(row.floor)}, pas au ${floorText(probe.floor)}`)
-  }
-  if (
-    known(probe.surface) &&
-    known(row.surface) &&
-    probe.surface > 0 &&
-    row.surface > 0 &&
-    relativeGap(probe.surface, row.surface) > t.contradictionSurface
-  ) {
-    found.push(`${m2(row.surface)} contre ${m2(probe.surface)}`)
-  }
-  if (known(probe.dpeClass) && known(row.dpeClass)) {
-    const gap = Math.abs(
-      DPE_ORDER.indexOf(probe.dpeClass) - DPE_ORDER.indexOf(row.dpeClass)
-    )
-    if (gap >= t.contradictionDpeClasses) {
-      found.push(`DPE ${row.dpeClass} contre ${probe.dpeClass}`)
-    }
-  }
-  if (
-    known(probe.constructionYear) &&
-    known(row.constructionYear) &&
-    Math.abs(probe.constructionYear - row.constructionYear) >
-      t.contradictionYears
-  ) {
-    found.push(
-      `Construit en ${row.constructionYear}, pas en ${probe.constructionYear}`
-    )
-  }
-  const reference = otherReferenceSameAgency(probe, row)
-  if (reference) found.push(reference)
-  if (
-    zoneGapMeters !== undefined &&
-    zoneGapMeters > t.contradictionZoneGapMeters
-  ) {
-    found.push(`Au moins ${gapText(zoneGapMeters)} entre les deux lieux`)
-  }
-  return found
-}
-
-/**
- * Les petites différences qui rendent un doublon moins probable, chacune avec
- * ce qu'elle retire au score : un DPE à une classe (0,15), un prix à plus de
- * 5 % (0,15).
- */
-export function duplicateDifferences(
-  probe: ProbeFacts,
-  row: DuplicateRow
-): { text: string; penalty: number }[] {
-  const found: { text: string; penalty: number }[] = []
-  if (known(probe.dpeClass) && known(row.dpeClass)) {
-    const gap = Math.abs(
-      DPE_ORDER.indexOf(probe.dpeClass) - DPE_ORDER.indexOf(row.dpeClass)
-    )
-    if (gap === 1) {
-      found.push({
-        text: `DPE ${row.dpeClass} contre ${probe.dpeClass}`,
-        penalty: 0.15,
-      })
-    }
-  }
-  if (
-    known(probe.price) &&
-    probe.price > 0 &&
-    row.price > 0 &&
-    relativeGap(probe.price, row.price) > DUPLICATE_TOLERANCES.price
-  ) {
-    found.push({
-      text: `${formatEuros(row.price)} contre ${formatEuros(probe.price)}`,
-      penalty: 0.15,
-    })
-  }
-  return found
-}
-
-/**
- * Les motifs bruts, avant les contradictions, dans l'ordre de force : même
- * lien (1), même agence et même référence (1), même référence autre agence
- * (0,85), même adresse au numéro (0,9), même commune avec surface à ±3 % et
- * prix à ±5 % (0,8, moins selon l'écart), deux repères à l'adresse à moins
- * de 50 m avec surface à ±5 % (0,7).
- */
-function rawDuplicateReasons(
-  probe: DuplicateProbe,
-  row: DuplicateRow,
-  distanceMeters: number | undefined
-): DuplicateReason[] {
-  const reasons: DuplicateReason[] = []
-
-  const probeUrl = linkIdentity(probe.url)
-  if (probeUrl && rowLinkKeys(row).has(probeUrl)) {
-    reasons.push({
-      kind: 'same_url',
-      score: 1,
-      detail: `Même lien : ${probeUrl}`,
-    })
-  }
-
-  const reference = referenceReason(probe, row)
-  if (reference) reasons.push(reference)
-
-  const probeCommune = normalizeCommune(probe.commune)
-  const rowCommune = normalizeCommune(row.commune)
-  const communesDiffer =
-    probeCommune !== null && rowCommune !== null && probeCommune !== rowCommune
-
-  // Une rue sans numéro n'est pas une adresse : tout un immeuble, toute une rue.
-  const probeAddress = addressKey(probe.address, probe.commune ?? row.commune)
-  if (probeAddress && hasNumber(probeAddress) && !communesDiffer) {
-    const rowAddresses = [row.addressRaw, row.addressNormalized]
-      .map(address => addressKey(address, row.commune))
-      .filter((a): a is string => a !== null)
-    if (rowAddresses.includes(probeAddress)) {
-      reasons.push({
-        kind: 'same_address',
-        score: 0.9,
-        detail: `Même adresse : ${row.addressRaw ?? row.addressNormalized ?? probe.address}`,
-      })
-    }
-  }
-
-  if (
-    probeCommune !== null &&
-    probeCommune === rowCommune &&
-    withinPercent(probe.surface, row.surface, DUPLICATE_TOLERANCES.surface) &&
-    withinPercent(probe.price, row.price, DUPLICATE_TOLERANCES.price)
-  ) {
-    // Au bord des tolérances, la ressemblance est moins forte (0,6 au pire).
-    const surfaceGap =
-      relativeGap(probe.surface ?? 0, row.surface ?? 0) /
-      DUPLICATE_TOLERANCES.surface
-    const priceGap =
-      relativeGap(probe.price ?? 0, row.price) / DUPLICATE_TOLERANCES.price
-    reasons.push({
-      kind: 'same_commune_price_surface',
-      score: round2(0.8 - 0.1 * surfaceGap - 0.1 * priceGap),
-      detail: `${row.commune} : ${m2(row.surface)} contre ${m2(probe.surface ?? null)}, ${formatEuros(row.price)} contre ${formatEuros(probe.price ?? 0)}`,
-    })
-  }
-
-  if (
-    distanceMeters !== undefined &&
-    distanceMeters <= DUPLICATE_TOLERANCES.nearbyMeters &&
-    !approximate(probe.precision) &&
-    !approximate(row.locationPrecision) &&
-    withinPercent(
-      probe.surface,
-      row.surface,
-      DUPLICATE_TOLERANCES.nearbySurface
-    )
-  ) {
-    reasons.push({
-      kind: 'nearby_similar',
-      score: 0.7,
-      detail: `À ${Math.round(distanceMeters)} m, ${m2(row.surface)} contre ${m2(probe.surface ?? null)}`,
-    })
-  }
-  return reasons
-}
+/** La somme des poids qui vaut une note de 0,5, et la pente autour. */
+const EVEN_POINTS = 2.4
+const POINTS_SLOPE = 1.3
+/** Un doublon probable n'est jamais certain. */
+const PROBABLE_MAX = 0.97
+/** Avec une contradiction forte contre une preuve : un signal, pas une question. */
+const CONTESTED_MAX = 0.69
+/** Avec une contradiction forte sans preuve : jamais un doublon. */
+const CONTRADICTED_MAX = 0.45
 
 const round2 = (value: number): number => Math.round(value * 100) / 100
-
-/** Une clé d'adresse qui porte un numéro (« 12 forum rue »). */
-function hasNumber(key: string): boolean {
-  return key.split(' ').some(word => /^\d+[a-z]?$/.test(word))
-}
 
 /** Les motifs, les contradictions et les différences d'une annonce face à la sonde. */
 export interface DuplicateAssessment {
   reasons: DuplicateReason[]
   /** Les faits qui disent que ce n'est pas le même bien. */
   contradictions: string[]
-  /** Ce qui diffère encore (petites différences, contradictions d'un doublon certain). */
+  /** Ce qui diffère encore (petites différences, contradictions d'un doublon retenu). */
   differences: string[]
+  /** Lot 35 : la vraisemblance, de 0 à 1, même sous le seuil. */
+  score: number
+  certain: boolean
+  /** Lot 35 : chaque fait comparé et son poids, du plus fort au plus faible. */
+  facts: DuplicateFact[]
+}
+
+/** La note de 0 à 1 d'une somme de poids. */
+export function duplicateScore(evidence: DuplicateEvidence): number {
+  if (evidence.facts.length === 0) return 0
+  const points = evidence.facts.reduce((sum, fact) => sum + fact.points, 0)
+  const raw = 1 / (1 + Math.exp((EVEN_POINTS - points) / POINTS_SLOPE))
+  const strong = evidence.facts.filter(fact => fact.strong).length
+  const cap =
+    strong === 0
+      ? PROBABLE_MAX
+      : strong === 1 && hasProof(evidence)
+        ? CONTESTED_MAX
+        : CONTRADICTED_MAX
+  return round2(Math.min(raw, cap))
 }
 
 /**
- * Le jugement complet (ADR 0041) : un motif certain (même lien, même agence
- * et même référence) le reste, ses contradictions sont dites ; sans motif
- * certain, une contradiction écarte tout, et les petites différences
- * baissent le score de chaque motif, gardé à partir de
- * `DUPLICATE_SCORES.minimum`.
+ * Le jugement complet d'une paire. `reasons` n'est rempli que pour un doublon
+ * certain ou probable (à partir de `DUPLICATE_SCORES.minimum`), et chaque
+ * motif probable porte la note de la paire : c'est l'ensemble qui convainc.
  */
 export function assessDuplicate(
-  probe: DuplicateProbe,
+  probe: ProbeFacts,
   row: DuplicateRow,
   distanceMeters: number | undefined,
   zoneGapMeters?: number
 ): DuplicateAssessment {
-  const raw = rawDuplicateReasons(probe, row, distanceMeters)
-  if (raw.length === 0)
-    return { reasons: [], contradictions: [], differences: [] }
-  const contradictions = duplicateContradictions(probe, row, zoneGapMeters)
-  if (isCertainMatch(raw)) {
-    return {
-      reasons: raw,
-      contradictions,
-      differences: [
-        ...contradictions,
-        ...duplicateDifferences(probe, row).map(d => d.text),
-      ],
-    }
-  }
-  if (contradictions.length > 0) {
-    return { reasons: [], contradictions, differences: [] }
-  }
-  const differences = duplicateDifferences(probe, row)
-  const penalty = differences.reduce((sum, d) => sum + d.penalty, 0)
-  const reasons = raw
-    .map(reason => ({ ...reason, score: round2(reason.score - penalty) }))
-    .filter(reason => reason.score >= DUPLICATE_SCORES.minimum)
+  const evidence = duplicateEvidence(probe, row, distanceMeters, zoneGapMeters)
+  const certain = isCertainMatch(evidence.reasons)
+  const doubted = evidence.reasons.some(
+    r => r.kind === 'same_reference_to_confirm'
+  )
+  // Une référence partagée malgré un doute se demande toujours au membre.
+  const score = certain
+    ? 1
+    : Math.max(duplicateScore(evidence), doubted ? DUPLICATE_SCORES.minimum : 0)
+  const facts = [...evidence.facts].sort(
+    (a, b) => Math.abs(b.points) - Math.abs(a.points)
+  )
+  const contradictions = evidence.facts.filter(f => f.strong).map(f => f.text)
+  const kept = certain || score >= DUPLICATE_SCORES.minimum
   return {
-    reasons,
+    reasons: kept
+      ? evidence.reasons.map(reason =>
+          CERTAIN_DUPLICATE_REASONS.includes(reason.kind)
+            ? { ...reason, score: 1 }
+            : {
+                ...reason,
+                score: certain ? Math.max(duplicateScore(evidence), 0) : score,
+              }
+        )
+      : [],
     contradictions,
-    differences: reasons.length ? differences.map(d => d.text) : [],
+    differences: kept
+      ? [
+          ...contradictions,
+          ...evidence.facts
+            .filter(f => f.points < 0 && !f.strong && !f.missing)
+            .map(f => f.text),
+        ]
+      : [],
+    score,
+    certain,
+    facts,
   }
 }
 
-/**
- * Les motifs pour lesquels une annonce existante ressemble à la sonde, après
- * les contradictions et les petites différences (`assessDuplicate`).
- */
+/** Les contradictions fortes entre deux annonces, en français. */
+export function duplicateContradictions(
+  probe: ProbeFacts,
+  row: DuplicateRow,
+  zoneGapMeters?: number
+): string[] {
+  return assessDuplicate(probe, row, undefined, zoneGapMeters).contradictions
+}
+
+/** Les différences explicables, chacune avec ce qu'elle retire à la somme des poids. */
+export function duplicateDifferences(
+  probe: ProbeFacts,
+  row: DuplicateRow
+): { text: string; penalty: number }[] {
+  return duplicateEvidence(probe, row, undefined)
+    .facts.filter(f => f.points < 0 && !f.strong && !f.missing)
+    .map(f => ({ text: f.text, penalty: round2(-f.points) }))
+}
+
+/** Les motifs pour lesquels une annonce existante ressemble à la sonde (`assessDuplicate`). */
 export function duplicateReasons(
-  probe: DuplicateProbe,
+  probe: ProbeFacts,
   row: DuplicateRow,
   distanceMeters: number | undefined,
   zoneGapMeters?: number
@@ -512,7 +161,7 @@ export function isCertainMatch(
  * `zoneGaps` : l'écart entre les lieux, pour les annonces où il se mesure.
  */
 export function matchDuplicates(
-  probe: DuplicateProbe,
+  probe: ProbeFacts,
   rows: readonly DuplicateRow[],
   distances: ReadonlyMap<string, number> = new Map(),
   zoneGaps: ReadonlyMap<string, number> = new Map()
@@ -520,7 +169,7 @@ export function matchDuplicates(
   const candidates: DuplicateCandidate[] = []
   for (const row of rows) {
     if (probe.listingId && row.id === probe.listingId) continue
-    const { reasons, differences } = assessDuplicate(
+    const { reasons, differences, score, certain } = assessDuplicate(
       probe,
       row,
       distances.get(row.id),
@@ -535,9 +184,9 @@ export function matchDuplicates(
       surface: row.surface,
       commune: row.commune,
       url: row.url,
-      score: Math.max(...reasons.map(r => r.score)),
+      score,
       reasons,
-      certain: isCertainMatch(reasons),
+      certain,
       sellerType: row.sellerType ?? 'unknown',
       sellerName: row.sellerName ?? null,
       sellerReference: row.sellerReference ?? null,
@@ -582,11 +231,61 @@ export function blockingDuplicateOf<
  * bloqueraient la création, `blockingDuplicateOf`).
  */
 export function duplicatesToAsk<
-  T extends Pick<DuplicateCandidate, 'certain' | 'score'>,
+  T extends Pick<DuplicateCandidate, 'certain' | 'score'> &
+    Partial<Pick<DuplicateCandidate, 'reasons'>>,
 >(candidates: readonly T[]): T[] {
-  return candidates.filter(
-    c => !c.certain && c.score >= DUPLICATE_SCORES.blocking
+  return candidates.filter(c => !c.certain && worthAsking(c))
+}
+
+/** Assez ressemblant, ou la même référence malgré un doute : un membre tranche. */
+function worthAsking(
+  c: Pick<DuplicateCandidate, 'score'> &
+    Partial<Pick<DuplicateCandidate, 'reasons'>>
+): boolean {
+  return (
+    c.score >= DUPLICATE_SCORES.blocking ||
+    (c.reasons ?? []).some(r => r.kind === 'same_reference_to_confirm')
   )
+}
+
+/** Les étapes où une annonce est rangée aux archives. */
+const ARCHIVED_STATUSES: readonly ListingStatus[] = [
+  'discarded',
+  'offer_refused',
+  'sold_or_withdrawn',
+]
+
+/**
+ * Lot 35 (ADR 0053) : après une création, une correction ou un
+ * enrichissement, ce qu'il faut demander et ce qu'il ne faut plus demander.
+ * Deux fiches déjà enregistrées ne se rattachent pas d'office : même un
+ * doublon certain devient une question. Entre deux fiches archivées, rien. Une
+ * question en attente que les faits ne soutiennent plus est retirée.
+ */
+export function duplicateQuestionsPlan(input: {
+  status: ListingStatus
+  candidates: readonly (Pick<
+    DuplicateCandidate,
+    'listingId' | 'status' | 'score'
+  > &
+    Partial<Pick<DuplicateCandidate, 'reasons'>>)[]
+  /** Les autres fiches des questions déjà en attente. */
+  pending: readonly string[]
+}): { ask: string[]; withdraw: string[] } {
+  const archived = ARCHIVED_STATUSES.includes(input.status)
+  const pending = new Set(input.pending)
+  const alive = new Set(input.candidates.map(c => c.listingId))
+  return {
+    ask: input.candidates
+      .filter(
+        c =>
+          worthAsking(c) &&
+          !pending.has(c.listingId) &&
+          !(archived && ARCHIVED_STATUSES.includes(c.status))
+      )
+      .map(c => c.listingId),
+    withdraw: input.pending.filter(id => !alive.has(id)),
+  }
 }
 
 /** Une paire de fiches, dans l'ordre des identifiants (une ligne par paire). */
@@ -599,7 +298,7 @@ export function duplicatePairOf(
     : { listingAId: second, listingBId: first }
 }
 
-/** La question posée sur une fiche créée malgré un doublon probable. */
+/** La question posée sur les deux fiches d'un doublon probable (à la création, ou après coup : lot 35). */
 export function duplicateQuestionText(
   otherTitle: string,
   askedChannel: 'web' | 'mcp' | 'import' | 'system'
@@ -609,6 +308,13 @@ export function duplicateQuestionText(
       ? 'Claude a enregistré cette annonce alors qu’elle'
       : 'Cette annonce'
   return `${who} ressemble beaucoup à « ${otherTitle} ». Est-ce le même bien ?`
+}
+
+/** « Peut-être le même bien que 3 fiches » : une seule bannière par annonce. */
+export function duplicateQuestionsText(otherTitles: readonly string[]): string {
+  return otherTitles.length > 1
+    ? `Peut-être le même bien que ${otherTitles.length} fiches`
+    : `Peut-être le même bien que « ${otherTitles[0] ?? 'une autre fiche'} »`
 }
 
 /** La première annonce au même lien, ou null. */

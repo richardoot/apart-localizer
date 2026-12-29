@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ExternalUrlSchema } from './external-url.js'
 import { ObservedSellerTypeSchema } from './enums.js'
 import { ListingPortalSchema } from './portals.js'
 
@@ -181,12 +182,9 @@ export type ListingLinkReading = z.infer<typeof ListingLinkReadingSchema>
 
 /** `POST /listings/:id/links` : un lien de la même annonce sur un autre portail. */
 export const ListingLinkInputSchema = ListingLinkReadingSchema.extend({
-  url: z
-    .string()
-    .trim()
-    .url()
-    .max(2000)
-    .describe('Lien de la même annonce sur un portail (page de l’annonce)'),
+  url: ExternalUrlSchema.describe(
+    'Lien de la même annonce sur un portail (page de l’annonce)'
+  ),
   origin: z
     .enum(['manual', 'share'])
     .default('manual')

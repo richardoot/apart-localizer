@@ -18,9 +18,11 @@ export type ProfitabilityIndicator = 'gross_yield' | 'effort' | 'net_yield'
 
 /**
  * `ok` : seuil atteint ; `near` : manqué de peu (marges du verdict) ;
- * `fail` : en échec ; `not_retained` : le critère ne compte pas.
+ * `fail` : en échec ; `not_retained` : le critère ne compte pas ;
+ * `unknown` : la valeur ne se calcule pas (sans prix ou sans loyer).
  */
-export type ProfitabilityStatus = 'ok' | 'near' | 'fail' | 'not_retained'
+export type ProfitabilityStatus =
+  'ok' | 'near' | 'fail' | 'not_retained' | 'unknown'
 
 export interface ProfitabilityCheck {
   indicator: ProfitabilityIndicator
@@ -54,18 +56,22 @@ export function profitabilityChecks(
   a: Assumptions
 ): ProfitabilityCheck[] {
   const verdictStatus = (key: 'gross_yield' | 'effort'): ProfitabilityStatus =>
-    m.failures.includes(key)
-      ? 'fail'
-      : m.nearMisses.includes(key)
-        ? 'near'
-        : 'ok'
+    !Number.isFinite(key === 'effort' ? m.effort : m.grossYield)
+      ? 'unknown'
+      : m.failures.includes(key)
+        ? 'fail'
+        : m.nearMisses.includes(key)
+          ? 'near'
+          : 'ok'
   const netThreshold = a.netYieldThreshold
   const netStatus: ProfitabilityStatus =
     netThreshold === null || !a.targetCriteria.includes('net_yield')
       ? 'not_retained'
-      : m.netYield >= netThreshold - VERDICT_TOLERANCE.yield
-        ? 'ok'
-        : 'fail'
+      : !Number.isFinite(m.netYield)
+        ? 'unknown'
+        : m.netYield >= netThreshold - VERDICT_TOLERANCE.yield
+          ? 'ok'
+          : 'fail'
   return [
     {
       indicator: 'gross_yield',

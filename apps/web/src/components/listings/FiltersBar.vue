@@ -29,7 +29,6 @@
   import UiChip from '@/components/ui/UiChip.vue'
   import UiField from '@/components/ui/UiField.vue'
   import UiIcon from '@/components/ui/UiIcon.vue'
-  import { DRAFT_SORTS } from '@/lib/workflow'
   import {
     SELLER_FILTER_CHOICES,
     sellerChoiceOf,
@@ -42,23 +41,15 @@
       communes: readonly string[]
       /** Les critères de recherche de l'espace, pour le sélecteur. */
       criteria?: readonly SearchCriteriaSummary[]
-      /** Lot 21 : À valider : seulement ce qui existe pour un brouillon. */
-      draftsOnly?: boolean
     }>(),
-    { criteria: () => [], draftsOnly: false }
+    { criteria: () => [] }
   )
 
   const store = useFiltersStore()
   const verdicts = VerdictSchema.options
   const dpeClasses = DpeClassSchema.options
   const precisions = LocationPrecisionFilterSchema.options
-  const sorts = computed(() =>
-    props.draftsOnly ? DRAFT_SORTS : ListingSortSchema.options
-  )
-  /** Un tri d'une autre étape, sans objet ici, s'affiche comme le tri par défaut. */
-  const shownSort = computed(() =>
-    sorts.value.includes(store.filters.sort) ? store.filters.sort : 'score'
-  )
+  const sorts = ListingSortSchema.options
 
   function toggleVerdict(verdict: Verdict): void {
     const current = store.filters.verdict ?? []
@@ -215,7 +206,7 @@
       id="f-sort"
       label="Trier par"
       as="select"
-      :model-value="shownSort"
+      :model-value="store.filters.sort"
       :options="sorts.map(sort => ({ value: sort, label: SORT_LABELS[sort] }))"
       @change="onSort"
     />
@@ -271,10 +262,7 @@
       </div>
     </div>
 
-    <div
-      v-if="!draftsOnly"
-      class="grid content-start gap-1.5 sm:col-span-2 lg:col-span-2"
-    >
+    <div class="grid content-start gap-1.5 sm:col-span-2 lg:col-span-2">
       <span id="f-opinions-label" class="text-sm font-semibold">Avis</span>
       <div
         class="flex flex-wrap gap-1.5"
@@ -315,7 +303,6 @@
 
     <div class="flex flex-wrap items-end gap-x-4 gap-y-1 sm:col-span-2">
       <UiCheckbox
-        v-if="!draftsOnly"
         label="Nouvelles pour moi"
         :model-value="store.filters.newForMe ?? false"
         @update:model-value="
@@ -323,7 +310,6 @@
         "
       />
       <UiCheckbox
-        v-if="!draftsOnly"
         label="À revérifier"
         :hint="`Pas vue sur le portail depuis plus de ${DEFAULT_STALE_DAYS} jours`"
         data-testid="filter-stale"
@@ -336,7 +322,6 @@
         "
       />
       <UiCheckbox
-        v-if="!draftsOnly"
         label="Sur plusieurs portails"
         data-testid="filter-multi-portal"
         :model-value="store.filters.multiPortal ?? false"

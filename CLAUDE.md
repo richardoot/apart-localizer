@@ -28,26 +28,19 @@ cellule la plus longue et le fichier dépasse alors la limite de taille de Claud
 Fonctions pures, aucune E/S. Aucun calcul ailleurs : l'API, le MCP et le web appellent `domain`. Y
 vit tout ce qui calcule, décide ou formule :
 
-- Calculs : coût, rendement, verdict (`VERDICT_TOLERANCE`), louabilité, frais de notaire par taux ou
-  barème, prix cible par bissection (`targetPrice`, `maxTotalCost`, `atTarget`), sensibilité à deux
-  entrées (`sensitivityGrid`), brief de négociation, rangs, plafond d'encadrement, statistiques DVF
-  et critère « marché », validité du DPE, filtres des critères de recherche ; étude du lot 5 : coût
-  d'occupation, tableau d'amortissement, simulation mensuelle, fiscalité locative par régime,
-  plus-value, TRI et VAN, projection, scénarios, loyer de marché, checklist réglementaire, niveau
-  des aléas Géorisques.
-- Règles : membres et rôles (`members.ts`), équipements et quartiers, placement du repère
-  (`placement.ts`), adéquation aux critères et marge de tolérance (`criteria-fit.ts`), vérifications
-  sur le portail et republication (`listing-checks.ts`), exploration (`exploration.ts`), questions
-  aux agences (`agency-requests.ts`), liens, vendeur et doublons (`listing-urls.ts`,
-  `listing-links.ts`, `seller.ts`, `same-listing.ts`), avis (`opinions.ts`), décisions à plusieurs
-  et étapes (`decisions.ts`, `workflow.ts`), tâches ouvertes (`open-tasks.ts`), mise en route
-  (`getting-started.ts`), mode visite (`visit-mode.ts`), ressemblance et fusion
-  (`similar-listings.ts`, `listing-merge.ts`), loyers observés (`rent-observatory.ts`).
-- Lecture et textes : fiche (`listing-reading.ts`, `listing-overview.ts`, `listing-answer.ts`), page
-  Hypothèses (`assumptions-reading.ts`), puces et compteurs des filtres (`listing-filters.ts`),
-  usage du connecteur (`claude.ts`), consignes de lecture d'une page et « Non relevé »
-  (`listing-reading-guide.ts`, lot 32), phrases du journal et textes des notifications
-  (`describeActivity` et les fichiers `*-activity.ts`), e-mail d'invitation, messages du MCP.
+- Calculs : coût, rendement, verdict (`VERDICT_TOLERANCE`), louabilité, frais de notaire, prix cible
+  par bissection, sensibilité, négociation, rangs, plafond d'encadrement, statistiques DVF, validité
+  du DPE, filtres des critères ; étude (lot 5) : occupation, amortissement, simulation mensuelle,
+  fiscalité par régime, plus-value, TRI et VAN, projection, scénarios, loyer de marché, checklist
+  réglementaire, aléas Géorisques.
+- Règles, un fichier par thème : membres, équipements et quartiers, placement du repère, adéquation
+  aux critères, vérifications et republication, exploration, questions aux agences, liens, vendeur et
+  doublons, avis, décisions et étapes, tâches ouvertes, mise en route, mode visite, fusion, loyers
+  observés.
+- Lecture et textes : fiche, page Hypothèses, puces et compteurs des filtres, usage du connecteur,
+  consignes de lecture d'une page et « Non relevé » (`listing-reading-guide.ts`), phrases du journal
+  et textes des notifications (`describeActivity`, `*-activity.ts`), e-mail d'invitation, messages du
+  MCP.
 
 Règles à ne pas casser :
 
@@ -56,22 +49,36 @@ Règles à ne pas casser :
   courtes au plus, et dit ce qui manque.
 - Les trois jugements vont toujours dans l'ordre rentabilité, recherche, location ; un jugement
   absent est omis. Un verdict inconnu (sans loyer visé) vaut « à confirmer ».
+- Sans prix ou sans loyer, rien n'est affiché, trié ni filtré comme connu : `known-figures.ts`
+  (`priceKnown`, `rentKnown`, `profitabilityKnown`, `knownMetrics`, `knownVerdict`) est la seule
+  règle, quel que soit le statut ; on lit « — » ou « À confirmer ».
 - `studyInputFromListing` et `complianceInputFromListing` prennent les hypothèses : l'année et le
   type de location viennent de l'espace, seul un scénario peut les changer.
 - Avis à l'aveugle : `canSeeOthersOpinions` et `splitOpinionsForViewer` sont la règle ;
   `workflowOverview` et `redactOpinionActivity` ne révèlent aucune note ; un désaccord commence à 2
   points d'écart.
 - Décision à plusieurs : `agreementRequired` et `choiceOfStatusChange` sont la règle.
-- Doublons et fusion : `same_reference` est certain, `same_reference_other_agency` probable ; la
-  fiche gardée l'emporte, ses vides se complètent (`mergeFieldPlan`) ; une agence qui contredit est
-  enregistrée comme autre agence quand un membre a tranché.
-- Doublon probable (`assessDuplicate`) : un fait contraire connu des deux côtés l'écarte
-  (`duplicateContradictions`, lieux à plus de 500 m compris, `measurableZone`) ; à partir de
-  `DUPLICATE_SCORES.blocking`, il bloque la création dans l'application sauf `ignoreDuplicates`, et
-  devient au connecteur une question posée sur les deux fiches (`duplicatesToAsk`, lot 30) ; les
-  liens se comparent par `linkIdentity`.
-- Fusion (lot 30) : une fusion s'annule pendant `MERGED_LISTING_RETENTION_DAYS` (7) jours
-  (`mergeUndoRefusal`), puis la fiche absorbée est supprimée.
+- Doublons et fusion : `same_reference` est certain (agence identifiée, rien qui se contredise ;
+  sinon `same_reference_to_confirm`, une question, jamais un rattachement),
+  `same_reference_other_agency` probable ; la fiche gardée l'emporte sauf choix, ses vides se
+  complètent (`mergeFieldPlan`), les champs lus ensemble venant de la même fiche
+  (`fieldsReadTogether`) ; une agence qui contredit est enregistrée comme autre agence quand un
+  membre a tranché.
+- Doublon probable (`assessDuplicate`, lot 35) : un seul jugement pour la création, les questions, la
+  fusion, l'exploration et le connecteur. Chaque fait connu des deux côtés pèse
+  (`duplicate-evidence.ts`), un inconnu ne compte pas ; un écart explicable baisse la note, une
+  contradiction forte (`duplicateContradictions`, lieux à plus de 500 m compris, `measurableZone`)
+  écarte, sauf preuve, qui la laisse sous `DUPLICATE_SCORES.blocking`. À partir de ce seuil, il
+  bloque la création dans l'application sauf `ignoreDuplicates`, et devient une question posée sur
+  les deux fiches. Toute règle changée repasse le corpus (`test/duplicate-corpus.spec.ts`), qui
+  verrouille précision et rappel ; les liens se comparent par `linkIdentity`.
+- Fusion : elle s'annule pendant `MERGED_LISTING_RETENTION_DAYS` (7) jours, la plus récente d'abord
+  (`mergeUndoRefusal`, `mergeUndoOrderRefusal`), puis la fiche absorbée est supprimée.
+- Groupes (lot 36, `duplicate-groups.ts`) : une question par bien ; `suggestKeepAmong` est la seule
+  règle de la fiche gardée (application, tri, connecteur ; jamais une jamais gardée à la place d'une
+  suivie), `mergeChoices` présélectionne les valeurs ; ce qui n'est pas retenu est annoncé avant et
+  va au journal, sauf un contact ou un avis masqué, dont seul le fait est dit ; le contact ne suit
+  que de la même agence.
 - Une visite faite ne se corrige que par son auteur ou un participant, une planifiée par tout membre
   (`visitEditRefusal`).
 - `portalSearchUrls` construit les recherches sans réseau.
@@ -89,26 +96,19 @@ Un schéma = DTO d'API (`createZodDto`), entrée MCP (`mcp.ts`), sortie IA (`ai.
 formulaire. Descriptions en français avec unité. Un fichier par thème, du même nom que dans `domain`
 quand il existe.
 
-- Tables datées et sourcées : `DEFAULT_NOTARY_SCALE`, `DEFAULT_TAX_PARAMETERS` (`fiscal.ts`),
-  `DEFAULT_REGULATORY_RULES` (`compliance.ts`), `DEFAULT_CRITERIA_TOLERANCE` (`criteria-fit.ts`),
-  `PORTAL_SEARCH_TEMPLATES` (`portals.ts`), `DEFAULT_FOLLOW_UP_BUSINESS_DAYS`
-  (`agency-requests.ts`).
-- Sources uniques : glossaire des indicateurs (`glossary.ts`, `INDICATOR_GLOSSARY`, `glossaryEntry`)
-  pour `apart://glossaire` et le bouton « ? » de la fiche ; étiquettes des trois jugements
-  (`fiche.ts`, `JUDGEMENT_*`) ; titres des cinq prompts MCP (`MCP_PROMPT_TITLES`) et demandes de la
-  page « Claude » (`claude.ts`) ; règles du journal (`ACTIVITY_KIND_RULES`) ; portails et leurs
-  libellés (`portals.ts`).
-- Plafonds, seuils et durées en constantes nommées : `LISTING_LINKS_MAX`, `LISTING_SELLERS_MAX`,
-  `LISTING_COVERS_MAX`, `OPINION_CRITERIA_MAX`, `COMPARE_MAX`, `MAX_PENDING_INVITATIONS`,
-  `DEFAULT_INVITATION_TTL_DAYS`, `DEFAULT_STALE_DAYS`, `AUTO_ATTACH_REVIEW_DAYS`,
-  `SIMILARITY_THRESHOLDS`, `LISTING_CHECK_TOLERANCES`, `PORTAL_PHOTOS_MAX` (`portal-photos.ts`).
-- Les réponses qui formeraient un import circulaire avec `views.ts` vivent à part :
-  `listing-check-results.ts`, `listing-link-results.ts`, `decision-cards.ts`,
-  `listing-merge-results.ts`.
+- Tables datées et sourcées en `DEFAULT_*` (barème des notaires, fiscalité, réglementation,
+  tolérance des critères, délai de relance) et `PORTAL_SEARCH_TEMPLATES`.
+- Sources uniques : glossaire des indicateurs (`glossary.ts`, pour `apart://glossaire` et le bouton
+  « ? »), étiquettes des trois jugements (`fiche.ts`), prompts MCP et demandes de la page « Claude »
+  (`claude.ts`), règles du journal (`ACTIVITY_KIND_RULES`), portails et libellés (`portals.ts`).
+- Plafonds, seuils et durées en constantes nommées (`*_MAX`, `*_DAYS`, `SIMILARITY_THRESHOLDS`,
+  `LISTING_CHECK_TOLERANCES`), jamais un nombre écrit ailleurs.
+- Les réponses qui formeraient un import circulaire avec `views.ts` vivent à part (`*-results.ts`,
+  `decision-cards.ts`).
 - `share.ts` (lecture des partages et des alertes e-mail) est pur, sans réseau.
 - Réglages de location (lot 19) : `rentalYear` et `leaseType` sont dans `AssumptionsSchema`, pour
   toutes les annonces ; une entrée qui envoie encore `assumptionsOverride`, `rentalPlan.year` ou
-  `rentalPlan.leaseType` voit ces clés ignorées (REST, MCP, brouillons) ;
+  `rentalPlan.leaseType` voit ces clés ignorées (REST, MCP) ;
   `AssumptionsOverrideSchema` ne sert plus qu'aux scénarios, aux aperçus et à `set_assumptions`.
 - Avis : notes par clé strictes (`OpinionScoresInputSchema`), fusionnées sous le garde-fou
   `expectedUpdatedAt` (`OpinionInputSchema`).
@@ -117,8 +117,7 @@ quand il existe.
 ### `apps/api/src/geo` : SQL géographique (PostGIS)
 
 Le seul endroit où `ST_*`, `geography` et les colonnes `geom`/`perimeter` apparaissent (annonces,
-critères et leur prédicat unique, arrêts TBM, ventes DVF, zonage de l'encadrement, équipements,
-quartiers, contours d'une commune, zone `location_area` de l'annonce, lieux-dits, IRIS). Résultats
+critères et leur prédicat unique, zone `location_area`, données ouvertes importées). Résultats
 validés par Zod. Les mesures de l'adéquation (`criteriaFitMeasures`) tiennent en une seule requête
 pour la liste, l'aperçu, les alertes et le rattrapage ; `criteriaFitMeasuresForPoints` rend les
 mêmes pour des annonces pas enregistrées, `criteriaZones` les zones d'un critère élargi de sa marge. Les distances au tram ne sont calculées que si une règle filtre dessus (`needsTram`, ADR 0049).
@@ -132,22 +131,21 @@ Schéma Postgres `app`. Les colonnes géo sont `Unsupported` avec latitude/longi
 
 - Colonnes gardées mais plus lues : `rental_plans.comparables` (lot 5),
   `listings.assumptions_override`, `rental_plans.year` et `rental_plans.lease_type` (lot 19).
-- Avis (lot 20) : `opinion_criteria` sans ligne = les huit critères par défaut, écrits au premier
-  réglage ; note de 1 à 5 sous contrainte `CHECK` (`opinion_scores`).
-- Décisions (lot 21) : `decision_proposals` porte une annonce ou un brouillon (`CHECK`), au plus une
+- Avis : `opinion_criteria` sans ligne = les huit critères par défaut, écrits au premier réglage.
+- Décisions (lot 21) : `decision_proposals` porte une annonce (`CHECK` ; `draft_id` ne sert plus
+  qu'aux brouillons à convertir, lot 34), au plus une
   proposition en cours par cible par deux index uniques partiels écrits à la main dans la
   migration ; `decision_responses` : une par membre et par proposition.
 - Couverture (lot 25) : `listings.cover_photo_id` (`ON DELETE SET NULL`) ; null = la première photo
   de la première visite.
-- Fusion (lot 27) : une fiche fusionnée (`listings.merged_into_id`, `merged_at`) est écartée et
-  cachée des listes, puis supprimée après sept jours (lot 30) ; `listing_merges.moved` garde ce
-  qu'il faut pour annuler ; `listing_sellers` porte les autres agences, la principale reste dans
+- Fusion : `listings.merged_into_id` et `merged_at` ; `listing_merges.moved` garde ce qu'il faut pour
+  annuler ; `listing_sellers` porte les autres agences, la principale reste dans
   `listings.seller_*`.
-- Brouillons (lot 31) : `listing_drafts.updated_at` (garde-fou), `merged_into_draft_id` et
-  `merged_at` (un brouillon absorbé est caché, puis supprimé après sept jours, ADR 0045),
-  `merged_links` (sur le gardé, les liens des absorbés : annonce créée, exploration, alertes).
-- Photos du portail (lot 32) : `listings.portal_photos`, JSONB de liens https ; un brouillon les
-  porte dans `listing_input`.
+- À valider (lot 34, ADR 0052) : statut `to_validate` ; `listings.never_kept` (vrai tant que
+  personne n'a gardé l'annonce, écart compris) est la seule règle qui l'exclut du suivi ;
+  `listing_drafts` est la trace de découverte, sous le même identifiant que l'annonce. Un brouillon
+  sans annonce date d'avant : `LegacyDraftsService` le convertit à la première lecture.
+- Photos du portail (lot 32) : `listings.portal_photos`, JSONB de liens https.
 - Doublons à confirmer (lot 30) : `duplicate_pairs`, une ligne par paire (`listing_a_id` <
   `listing_b_id`, `CHECK` écrit à la main), `pending` (question posée) ou `distinct` (un membre a
   dit non).
@@ -155,17 +153,16 @@ Schéma Postgres `app`. Les colonnes géo sont `Unsupported` avec latitude/longi
 ### `apps/api/src/<module>` : modules Nest (un par contexte)
 
 Contrôleur mince, service, DTO `createZodDto(schema de contracts)`. Journal d'activité sur chaque
-écriture. Modules : `workspace` (espace, résolution du membre, invitations, rôles, mise en route),
-`assumptions` (versions, impact, garde `expectedVersion`), `listings` (annonces, doublons,
-extraction, prix cible, sensibilité, négociation, comparaison, placement, adéquation, vérifications,
-liens, agences, ressemblance, fusion), `offers`, `opinions`, `decisions`, `tasks`, `activity` (écrit
-et lit le journal), `visits` (visites, photos, couverture), `notifications`, `whats-new`, `inbound`
-(webhook signé d'alertes e-mail, brouillons), `exploration`, `agency-requests`, `study` (occupation,
-projection, scénarios, comparables de loyer, conformité), `search-criteria`, `export` (CSV et JSON),
-`geo`, `opendata`, `ai`, `mcp`, `auth`, `health`.
+écriture. Un module par dossier ; `listings` porte aussi doublons, fusion, extraction, prix cible,
+négociation, comparaison, placement, adéquation, vérifications, liens et agences ; `inbound` le
+webhook signé d'alertes e-mail, les traces et les adaptateurs des « brouillons » ; `study`
+l'occupation, la projection, les scénarios, les comparables de loyer et la conformité.
 
 Règles :
 
+- Annonces trouvées (lot 34) : exploration et alertes passent par `FoundListingsService`, toute
+  création par `insertListing` ; aucun appel externe à l'enregistrement. Toute nouvelle lecture de
+  `listings` décide si elle compte les jamais gardées (`neverKept`).
 - Démarrage à froid (ADR 0048) : un paquet lourd qui ne sert qu'à une route ou qu'avec une
   variable se charge au premier usage (`common/lazy-module.ts` : Sentry sans DSN, SDK Anthropic,
   SDK MCP).
@@ -184,7 +181,9 @@ Règles :
   la proposition en cours ; les propositions d'un membre parti sont retirées (`members.service.ts`).
 - Adéquation : module global `CriteriaFitModule` ; `listings/criteria-match.service.ts` porte aussi
   les alertes.
-- Vérifications : une transaction par vérification, historique des prix par `priceEventData`.
+- Vérifications : une transaction par vérification, historique des prix par `priceEventData` ; une
+  exploration ou une alerte passe `holdContradictions` : une page qui contredit la fiche est notée
+  « À confirmer », rien ne s'applique (ADR 0053).
 - Liens : jamais de retrait du dernier lien ; un lien rattaché par un membre enregistre l'autre
   agence lue.
 - Agences : aucun envoi sortant ; une réponse est appliquée ou proposée.
@@ -193,13 +192,19 @@ Règles :
   `remark` s'ajoute au compte rendu sous verrou de ligne, sans doublon.
 - Couverture : `GET /listing-covers?ids=` en un seul appel au stockage, vignettes seulement ;
   `PUT /listings/:id/cover` ne touche pas à la date de la fiche.
+- Doublons après coup (lot 35) : `DuplicatesService.refreshQuestions`, appelé par `afterWrite`, pose
+  et retire les questions quand un fait comparé change ; la base trie d'abord
+  (`duplicateCandidatesWhere`) ; une paire distincte ou vue à « Créer quand même » ne revient pas.
 - Fusion : une transaction, journal des deux côtés ; `listing-merge.controller.ts` est déclaré avant
-  `ListingsController` ; une fiche fusionnée est exclue de `ListingsService.list`, des doublons, du
-  tri de l'exploration et des compteurs des étapes, et refuse statut, modification et lien
-  (`assertNotMerged`). Lot 30 : les fiches absorbées depuis plus de sept jours sont supprimées à la
+  `ListingsController` ; une fiche fusionnée est exclue des listes, des doublons, du tri de
+  l'exploration et des compteurs, et refuse toute écriture (`assertNotMerged`, `assertListingOpen` de
+  `merged-guard.ts` : un 409 qui nomme la fiche gardée ; toute nouvelle écriture l'appelle), sauf
+  l'effacement du contact. Les fiches absorbées depuis plus de sept jours sont supprimées à la
   création d'une annonce et à chaque fusion (`purgeExpiredMerges`, sans tâche planifiée) ; la fusion
   tranche la question de la paire ; `POST /listings/:id/duplicate-distinct` la déclare distincte,
   ce qui la sort des doublons et des suggestions sans recherche.
+- Lot 36 : `/duplicates/*`, `merge-group` et `/listing-merges/undo` : une transaction, rejouables,
+  nombre de requêtes constant ; les prix d'une absorbée suivent (`price_events.merged_from`), à part.
 - `GET /activity/claude` lit les écritures du canal `mcp` ; une lecture par Claude ne laisse pas de
   trace.
 - `GET /decisions/overview` lit aussi les demandes aux agences, les visites et les tâches
@@ -208,36 +213,40 @@ Règles :
 
 ### `apps/api/src/mcp` : connecteur MCP
 
-Orchestre les services, aucune logique métier. Quarante-neuf outils, cinq prompts, deux ressources
+Orchestre les services, aucune logique métier. Cinquante et un outils, cinq prompts, deux ressources
 (`apart://schema/listing`, `apart://glossaire`), décrits dans `docs/mcp.md` ; les outils par thème
-sont dans `mcp-checks.ts`, `mcp-exploration.ts`, `mcp-agency.ts`, `mcp-links.ts`, `mcp-opinions.ts`,
-`mcp-merge.ts`, `mcp-drafts.ts`. Entrées = schémas de `contracts/src/mcp.ts`, refus rendus en réponse, données
-encadrées, journal canal `mcp`, portées `listings:read` / `listings:write` (seules celles-ci
+sont dans les fichiers `mcp-*.ts`. Entrées = schémas de `contracts/src/mcp.ts`, refus rendus en
+réponse, données encadrées, journal canal `mcp`, portées `listings:read` / `listings:write` (seules celles-ci
 comptent dans le jeton ; la découverte annonce `email`, seule portée que GoTrue délivre, ADR 0017 ;
 consentement par la page web `/oauth/consent`), garde-fous optimistes (`expectedPrice`,
 `expectedStatus`, `expectedResponse`, `expectedVersion`, `expectedUpdatedAt`).
 
 Règles :
 
+- Guidage (lot 38) : une réponse finit par la prochaine étape (`next`, dans `domain` :
+  `connector-guide.ts`, `update-worklist.ts`), jamais avec un accord prérempli ; textes et
+  annotations d'un outil dans `mcp-catalog.ts` seulement (2 048 caractères au plus) ; fiches courtes
+  (`mcp-compact.ts`), l'entière par `get_listing` ; `mcp-journeys.e2e-spec.ts` suit `next`.
+- Texte externe : un résumé s'écrit depuis `shown(…)`, une étape cite une annonce par son identifiant
+  (`domain`, `external-text.ts`) ; toute URL reçue passe par `ExternalUrlSchema` (`contracts`), tout
+  `<a>` externe du web par `safeHref`.
 - Aucun outil de suppression ; aucune écriture sur les membres (`list_members` en lecture seule) ;
   ni annulation de fusion, ni retrait d'agence, ni réglage des critères d'avis.
 - Statut : jamais changé d'office par une offre ni par une vérification (`apply_listing_check`
-  propose) ; `update_listing` ne le change pas ; `set_listing_status` propose au nom du membre
-  connecté quand la décision demande un accord ; la proposition d'un autre membre est refusée en
-  réponse avec renvoi vers l'application (jamais de confirmation, d'arbitrage ni de « Décider sans
-  attendre »).
+  propose) ; `create_listing` et `update_listing` l'ignorent ; `set_listing_status` demande toujours
+  `confirmedInChat: true` et propose au nom du membre connecté quand la décision demande un accord ;
+  la proposition d'un autre membre se tranche dans l'application seulement.
 - Accord dans la conversation : `record_request_sent` est refusé sans validation dans l'application
   ni `approvedInChat: true`, `merge_listings` et `add_listing_seller` sans `confirmedInChat: true`.
   Le serveur n'envoie jamais de message.
 - Doublons (lot 30) : `create_listing` crée une annonce malgré un doublon probable (`askDuplicates`)
   et l'application demande au membre si c'est le même bien ; un doublon certain bloque toujours.
-- Exploration : `record_exploration` ne crée que des brouillons « À valider », jamais une annonce ni
-  une proposition ; le serveur retrie, `runKey` est idempotent.
-- Brouillons (lot 31) : lus et corrigés (`update_draft`, garde-fou `expectedUpdatedAt`, règles de
-  l'ADR 0040) ; garder, écarter, repêcher (`set_draft_status`), « C'est la même »
-  (`merge_draft_into_listing`) et fusionner deux brouillons (`merge_drafts`) seulement avec
-  `confirmedInChat: true` ; garder ou écarter suit la décision à plusieurs (une proposition au nom
-  du membre) ; l'e-mail de l'expéditeur d'une alerte n'est jamais rendu.
+- Exploration : `record_exploration` n'enregistre que des annonces « À valider » (lot 34), jamais
+  dans le suivi ni avec une proposition ; le serveur retrie, `runKey` est idempotent.
+- Brouillons (lots 31 et 34 : des adaptateurs au-dessus des annonces jamais gardées) : corrigés par
+  `update_draft` ; `set_draft_status`, `merge_draft_into_listing` et `merge_drafts` seulement avec
+  `confirmedInChat: true`, décision à plusieurs comprise ; l'e-mail de l'expéditeur d'une alerte
+  n'est jamais rendu.
 - Liens : `add_listing_link` (origine `claude`) refuse si le vendeur, l'agence ou la référence lus
   contredisent la fiche, et accepte la page d'une autre agence de la fiche ; `review_listings` ne
   rattache que si l'agence et la référence sont les mêmes ; aucun contournement de captcha.
@@ -288,19 +297,15 @@ part par `NotificationDispatcher.sendDirect`. Voir ADR 0015.
 
 ### `apps/api/src/opendata` : données ouvertes
 
-Un connecteur par source, `fetch` injectable, cache en base (`ReferenceData`). Clients :
-`geoplateforme.ts` (IGN, sans état, partagé avec `scripts/lib/geocode.ts`), `isochrone.ts`
-(Géoplateforme, vélo approché), `ademe-dpe.ts` (jeu `dpe03existant`), `georisques.ts` (rapport de
-risques v1, sans jeton, cache trente jours). `GeocodingService` ajoute le cache et `locate`
-(adresse, puis quartier reconnu par `placement.service.ts`, puis lieu-dit, puis commune) ;
-`GET /opendata/geocode` le sert aux cartes : jamais d'appel du navigateur au géocodeur.
-`SurroundingsService`, `RentControlService`, `MarketService`, `TransitService` et
-`RentObservatoryService` lisent les données importées, sans réseau. L'orchestration (instantané
-`open_data_context`, plafond et DPE appliqués) est dans `listings/enrichment.service.ts`. Le loyer
-observé (lot 28) et la tendance des prix (lot 29, `MarketContext.trend`, sur son propre rayon) sont
-calculés à la lecture, jamais écrits sur l'annonce ni dans l'instantané. Aucun
-appel réseau dans les tests (le harnais e2e stubbe géocodeur, ADEME, isochrones et Géorisques). Voir
-`docs/open-data.md`.
+Un connecteur par source, `fetch` injectable, cache en base (`ReferenceData`) : Géoplateforme (IGN,
+partagé avec `scripts/lib/geocode.ts`), isochrones, ADEME (`dpe03existant`), Géorisques.
+`GeocodingService` ajoute le cache et `locate` (adresse, puis quartier reconnu par
+`placement.service.ts`, puis lieu-dit, puis commune) ; `GET /opendata/geocode` le sert aux cartes :
+jamais d'appel du navigateur au géocodeur. Les autres services lisent les données importées, sans
+réseau. L'orchestration (instantané `open_data_context`, plafond et DPE appliqués) est dans
+`listings/enrichment.service.ts`. Le loyer observé et la tendance des prix (`MarketContext.trend`,
+sur son propre rayon) sont calculés à la lecture, jamais écrits sur l'annonce ni dans l'instantané.
+Aucun appel réseau dans les tests (le harnais e2e stubbe les sources). Voir `docs/open-data.md`.
 
 ### `apps/web` : interface
 
@@ -314,9 +319,7 @@ iPhone, Safari et application installée. Rangement : pages dans `views/`, compo
 Socle d'interface (lot 22, ADR 0032) :
 
 - Aucun bouton, champ, carte ni pastille écrit à la main hors de `components/ui` (exceptions
-  commentées « Lot 22 ») : `UiButton`, `UiField`, `UiInput`, `UiSelect`, `UiTextarea`, `UiCheckbox`,
-  `UiBadge`, `UiCard`, `UiChip`, `UiSegmented`, `UiMenu`, `UiPopover`, `UiConfirm`, `UiAlert`,
-  `UiIcon` (seul jeu d'icônes, `lib/icons.ts`), `UiSkeleton`, `ScrollTable` ; recettes pures dans
+  commentées « Lot 22 ») ; `UiIcon` est le seul jeu d'icônes (`lib/icons.ts`), recettes pures dans
   `lib/ui.ts`.
 - Cibles de 44 px (`pointer-coarse`), champs à 16 px, `safe-area-inset-*` pour tout ce qui est collé
   à un bord, encre `text-*-fg` sur les fonds pleins (jamais `text-white`).
@@ -352,21 +355,24 @@ Repères :
   hypothèse de l'espace ne se règle dans la fiche (lien vers la page Hypothèses).
 - Non-régression des charges envoyées : `src/test/legacy-listing-save.fixture.ts` (fiche) et
   `legacy-save.fixture.ts` (page Hypothèses, `lib/assumptions-form.ts`).
-- Jugements : `JudgementPills.vue` partout (lignes, cartes, fiche, tri, brouillons) ;
+- Jugements : `JudgementPills.vue` partout (lignes, cartes, fiche, tri) ;
   « Rentabilité » à la place de « Verdict ».
 - Navigation (ADR 0033) : `lib/navigation.ts` est la seule table des entrées ; barre du bas
   `components/nav/BottomNav.vue` au téléphone ; tout ce qui est collé en bas se décale par
   `--bottom-nav-space`, `--bottom-nav`, `--bottom-safe` (`style.css`) ; pages nues par `meta.bare`.
 - Hors ligne (ADR 0034) : le mode visite écrit par la file `composables/useOutbox.ts`
-  (`lib/outbox.ts` pur, `lib/outbox-executor.ts`, `lib/outbox-store.ts` sur IndexedDB) ; réponses
-  immédiates par `lib/optimistic.ts`.
-- Tri : `views/TriagePage.vue`, position dans l'URL, `composables/useTriageSession.ts` et
-  `sessionStorage`.
-- Couverture : `ListingCover.vue` et `composables/useCovers.ts` (relue avant l'expiration des URL).
-- Photos du portail (lot 32) : `PortalPhotos.vue` (Synthèse, détail d'un brouillon
-  `DraftDetailPanel.vue`, faits par thème `lib/draft-details.ts`), images chargées depuis le
-  portail, sans référent.
-- Service worker : `lib/pwa.ts` (`virtual:pwa-register`, rechargement unique après une mise à jour).
+  (`lib/outbox*.ts`, IndexedDB), qui suit la fiche gardée après une fusion ; réponses immédiates par
+  `lib/optimistic.ts`.
+- À valider (lot 34) : mêmes vues et même fiche que les autres étapes ; `components/found/` n'ajoute
+  que la découverte (`FoundPanel`, `FoundSection`) et ses actions, jamais une vue en double.
+- Tri (lot 37) : `views/TriagePage.vue` et `components/triage/` ; position dans l'URL, session
+  reprise après fermeture (`useTriageSession.ts`, `localStorage`). La carte se lit et se complète
+  sur place (`lib/triage.ts`, `lib/quick-edit.ts`) : ce qui manque est dit « non indiqué ».
+  `useTriageDetails.ts` prépare une annonce d'avance, jamais plus, sans relire la liste ; toute
+  action qui change de carte passe par la garde des modifications.
+- Photos : couverture par `useCovers.ts` (relue avant l'expiration des URL) ; `PortalPhotos.vue`
+  charge les images depuis le portail, sans référent.
+- Service worker : `lib/pwa.ts` (rechargement unique après une mise à jour).
 - Requêtes (ADR 0048) : toutes par `apiFetch`, réécriture `/api` de même origine
   (`lib/api-base.ts`) et portier `lib/request-gate.ts` ; relectures réglées dans `lib/query.ts`,
   le retour sur l'onglet ne relit que la cloche et les étapes.
@@ -374,7 +380,7 @@ Repères :
 ### `scripts/` : scripts d'exploitation
 
 Import de l'artefact, imports open data et rattrapages (`geocode-missing`, `relocate-listings`,
-`refresh-surroundings`, `refresh-criteria-fit`) : voir « Commandes ». `--help`, `--dry-run`,
+`refresh-surroundings`, `refresh-criteria-fit`, `refresh-duplicates`) : voir « Commandes ». `--help`, `--dry-run`,
 écriture par `GeoService`. Testés hors ligne sur des fixtures fictives (`scripts/test/fixtures`),
 sans conteneur, plus `test/*.e2e-spec.ts` sur PostGIS. Pile locale : `stack.ts` et `lib/stack/`
 (orchestrateur à dépendances injectées, fusion des `.env`, `DOCKER_HOST`),
@@ -384,9 +390,7 @@ une annonce placée à l'adresse.
 
 Jeu de démo (`seed-demo.ts`, `lib/demo/`) : données pures validées par `contracts`, écrites en une
 transaction qui ne touche qu'à l'espace Démo. Tout y est fictif et marqué (« [Exemple] », références
-« EX-… » ; fixtures « L9900 » pour l'observatoire des loyers). On y trouve de quoi montrer chaque
-état : vérifications et republication, explorations, questions aux agences, liens et vendeurs, avis
-et désaccords, décisions dans chaque état, visite du jour (`parisToday`), seconde agence.
+« EX-… » ; fixtures « L9900 » pour l'observatoire des loyers) et chaque état s'y voit.
 
 ### `data/private/` : données privées
 
@@ -435,6 +439,11 @@ MCP et consentement OAuth : 0017.
 - Requêtes lentes (tram par l'index, décomptes des imports en mémoire) : 0049
 - Cartes : couches fiables, un repère par endroit, affichage retenu : 0050
 - Lot 33, audit de l'interface (ce qui presse d'abord, chaque chose une fois, listes repliées) : 0051
+- Lot 34, une annonce à valider est une vraie annonce : 0052
+- Lot 35, doublons : tous les faits pesés, corpus de mesure, questions posées après coup : 0053
+- Lot 36, doublons à confirmer par bien, fusion en un geste, sources visibles : 0054
+- Lot 37, trier sans quitter l'application : 0055
+- Lot 38, connecteur : deux parcours guidés par les réponses, liste de travail : 0056
 
 Identifiants de code en anglais ; textes d'interface, messages d'erreur métier et descriptions
 Zod en français.
@@ -448,7 +457,7 @@ Zod en français.
 - Pas de suppression par le MCP ; les écritures sont journalisées.
 - Fusion des doublons (lots 27 et 30) : la fiche absorbée est cachée des listes, la fusion s'annule
   dans l'application pendant sept jours, puis l'application supprime la fiche absorbée (jamais
-  avant, jamais par le MCP), de même pour un brouillon absorbé (lot 31) ; par le MCP, une fusion ou une autre agence ne s'enregistre qu'après
+  avant, jamais par le MCP), à valider ou suivie (lot 34) ; par le MCP, une fusion ou une autre agence ne s'enregistre qu'après
   l'accord du membre ; ni annulation de fusion ni retrait d'agence par le MCP.
 - Le partage mobile et les alertes e-mail n'utilisent que ce que le téléphone ou l'e-mail
   transmet : aucune page de portail n'est téléchargée, aucun lien n'est suivi.
@@ -484,8 +493,8 @@ pnpm import:artifact -- --no-geocode   # import des données de l'artefact (voir
 pnpm import:rent-control               # zonage et arrêté de l'encadrement (data/opendata/encadrement)
 pnpm import:transit-stops              # arrêts TBM (data/opendata/tbm)
 pnpm import:dvf -- --year 2024         # ventes DVF de la métropole (data/opendata/dvf)
-pnpm import:dvf -- --cerema --year 2015   # lot 29 : années d'avant 2021, API DVF+ open-data du Cerema
-pnpm import:rent-observatory           # lot 28 : loyers observés par l'observatoire local des loyers (data/opendata/loyers-oll)
+pnpm import:dvf -- --cerema --year 2015   # années d'avant 2021, API DVF+ du Cerema
+pnpm import:rent-observatory           # loyers observés (data/opendata/loyers-oll)
 pnpm geocode:missing -- --dry-run      # annonces sans point ou au centroïde
 pnpm import:places                     # lieux-dits OpenStreetMap (data/opendata/osm), après les quartiers
 pnpm relocate:listings -- --dry-run    # repère des annonces à la commune, au quartier ou sans repère (lot 12)
@@ -495,6 +504,7 @@ pnpm import:supermarkets               # supermarchés avec drive (OSM, Overpass
 pnpm refresh:surroundings -- --dry-run # quartier et équipements des annonces existantes, après un import
 pnpm refresh:criteria-fit -- --dry-run # lot 14 : adéquation des annonces aux critères (après tram, contours)
 pnpm refresh:target-rent -- --dry-run  # ADR 0046 : loyer visé estimé des annonces qui n'en ont pas (observatoire des loyers)
+pnpm refresh:duplicates -- --dry-run    # lot 35 : questions « même bien ? » entre les annonces déjà enregistrées
 pnpm --filter @apart/api exec web-push generate-vapid-keys   # clés VAPID du web push (une fois, hors dépôt)
 ```
 
@@ -519,10 +529,8 @@ de calcul § 2, les paramètres fiscaux (`DEFAULT_TAX_PARAMETERS`) au § 7, les 
 réglementaires (`DEFAULT_REGULATORY_RULES`) au § 11 : toute mise à jour réglementaire change la
 constante, sa date, ses sources et la doc ensemble. Tout résultat fiscal est présenté comme une
 estimation, pas un conseil fiscal.
-`docs/developpement-local.md` la pile locale (commandes, jeux de données, comptes de démo, test du
-MCP, dépannage), `docs/mcp.md` décrit les outils du connecteur, `docs/export.md` le format d'export (CSV, JSON
-versionné), `docs/confidentialite.md` les données personnelles et leur protection, `docs/ia.md` l'extraction par IA (schéma, coût,
-variables), `docs/open-data.md` les sources ouvertes (URL, licences, dates), les imports et leurs
-règles, `docs/deploiement.md` les étapes Supabase cloud, Vercel, claude.ai et Sentry : à tenir à
-jour avec le code. Une source ouverte ne fournit jamais une valeur inventée : un doute rend
+À tenir à jour avec le code : `docs/developpement-local.md` (pile locale, comptes de démo,
+dépannage), `docs/mcp.md`, `docs/export.md`, `docs/confidentialite.md`, `docs/ia.md`,
+`docs/open-data.md` (URL, licences, dates, imports) et `docs/deploiement.md` (Supabase, Vercel,
+claude.ai, Sentry). Une source ouverte ne fournit jamais une valeur inventée : un doute rend
 « à vérifier ».

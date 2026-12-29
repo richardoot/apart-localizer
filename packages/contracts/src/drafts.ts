@@ -11,15 +11,14 @@ import { ListingEvaluationSchema } from './metrics.js'
 import { ExplorationPortalSchema, ListingPortalSchema } from './portals.js'
 
 /**
- * Brouillons d'annonces « à valider » (besoin C9) : nés d'une alerte e-mail
- * transférée au webhook entrant, ou d'une exploration des portails par
- * Claude (lot 16, ADR 0026), ils attendent qu'un membre les ajoute à la
- * liste (directement, ou en passant par la fiche pré-remplie de « Nouvelle
- * annonce »), les écarte (raison facultative : un brouillon écarté n'est
- * jamais reproposé) ou, pour un doublon probable, dise si c'est la même
- * annonce (vérification lot 15 de l'annonce suivie) ou une autre. Rien n'est
- * téléchargé depuis les portails : seul ce que l'e-mail ou Claude transmet
- * compte.
+ * Les annonces trouvées (exploration des portails par Claude, lot 16) ou
+ * reçues (alerte e-mail transférée au webhook entrant, besoin C9). Depuis le
+ * lot 34 (ADR 0052), chacune est une annonce de l'espace au statut « À
+ * valider » ; `listing_drafts` n'en garde que la provenance
+ * (`ListingDiscoverySchema`), au même identifiant. `ListingDraftSchema` est
+ * la lecture que le connecteur en donne sous le nom de « brouillon », et la
+ * trace d'un lien rattaché d'office. Rien n'est téléchargé depuis les
+ * portails : seul ce que l'e-mail ou Claude transmet compte.
  */
 
 /** Au plus autant d'annonces lues dans un e-mail d'alerte. */
@@ -59,7 +58,7 @@ export type InboundEmailRaw = z.input<typeof InboundEmailSchema>
 export const ListingDraftStatusSchema = z
   .enum(['pending', 'accepted', 'dismissed', 'merged'])
   .describe(
-    'À valider, validé (annonce créée), écarté, ou reconnu comme une annonce déjà suivie (merged : sa fiche a été mise à jour, lot 16)'
+    'À valider, validé (gardée, elle est suivie), écarté sans avoir été gardé, ou reconnu comme une annonce déjà suivie (merged : son lien a rejoint sa fiche)'
   )
 export type ListingDraftStatus = z.infer<typeof ListingDraftStatusSchema>
 
@@ -77,14 +76,44 @@ export const DraftExtractorSchema = z
   )
 export type DraftExtractor = z.infer<typeof DraftExtractorSchema>
 
+/** Lot 34 : d'où vient une annonce trouvée par Claude ou reçue par e-mail. */
+export const ListingDiscoverySchema = z.object({
+  origin: ListingDraftOriginSchema,
+  extractedBy: DraftExtractorSchema,
+  receivedAt: z.string().datetime(),
+  explorationId: z
+    .string()
+    .uuid()
+    .nullable()
+    .describe('L’exploration qui a trouvé l’annonce'),
+  portal: ExplorationPortalSchema.nullable().describe(
+    'Le portail où Claude l’a lue'
+  ),
+  excerpt: z
+    .string()
+    .nullable()
+    .describe(
+      'Ce que Claude a lu sur la page (500 caractères au plus, téléphones et e-mails masqués)'
+    ),
+  warnings: z
+    .array(z.string())
+    .describe('Ce qui manquait à la lecture (prix, surface, DPE…)'),
+  emailSubject: z
+    .string()
+    .nullable()
+    .describe(
+      'Le sujet de l’alerte e-mail (jamais son expéditeur, donnée d’un tiers)'
+    ),
+})
+export type ListingDiscovery = z.infer<typeof ListingDiscoverySchema>
+
 /** Longueur maximale de la raison d'un écart. */
 export const DRAFT_DISMISS_REASON_MAX = 500
 
 /**
- * Lot 31 (ADR 0045) : le lien d'un brouillon absorbé par une fusion de
- * brouillons, gardé sur le brouillon gardé : il rejoint l'annonce créée et
- * reste reconnu par l'exploration et les alertes après la suppression de
- * l'absorbé (sept jours après la fusion).
+ * Lot 31 (ADR 0045), avant le lot 34 : le lien d'un brouillon absorbé par une
+ * fusion de brouillons, gardé sur le brouillon gardé. Lu seulement par la
+ * conversion des brouillons en annonces (ADR 0052), qui en fait des liens.
  */
 export const DraftMergedLinkSchema = z.object({
   draftId: z
@@ -259,21 +288,7 @@ export const ListingDraftSchema = z.object({
     .nullable()
     .optional()
     .describe(
-      'Lot 31 : le brouillon gardé qui a absorbé celui-ci (deux brouillons du même bien fusionnés) ; son lien rejoindra l’annonce créée depuis le gardé'
-    ),
-  mergedAt: z
-    .string()
-    .datetime()
-    .nullable()
-    .optional()
-    .describe(
-      'Lot 31 : date de la fusion d’un brouillon absorbé ; il est caché des listes et supprimé sept jours après (repêchable d’ici là)'
-    ),
-  mergedLinks: z
-    .array(DraftMergedLinkSchema)
-    .optional()
-    .describe(
-      'Lot 31 : les liens des brouillons absorbés par celui-ci (portail, faits lus, vendeur, ancienne raison d’écart)'
+      'La fiche qui a absorbé celle-ci (deux annonces du même bien fusionnées) ; ses liens l’ont rejointe'
     ),
 })
 export type ListingDraft = z.infer<typeof ListingDraftSchema>
@@ -290,7 +305,7 @@ export const DraftUpdateSchema = z.object({
   expectedUpdatedAt: z
     .string()
     .datetime()
-    .describe('Garde-fou : `updatedAt` du brouillon lu juste avant'),
+    .describe('Garde-fou : `updatedAt` de l’annonce lu juste avant'),
 })
 export type DraftUpdate = z.infer<typeof DraftUpdateSchema>
 
@@ -333,121 +348,32 @@ export const ListingDraftQuerySchema = z.object({
 })
 export type ListingDraftQuery = z.infer<typeof ListingDraftQuerySchema>
 
-export const ListingDraftDecisionSchema = z
-  .object({
-    status: z
-      .enum(['accepted', 'dismissed', 'pending'])
-      .describe(
-        'accepted : annonce créée depuis le brouillon (formulaire) ; dismissed : écarté ; pending : écart annulé, le brouillon revient « À valider »'
-      ),
-    listingId: z
-      .string()
-      .uuid()
-      .optional()
-      .describe("L'annonce créée à partir du brouillon (avec accepted)"),
-    reason: z
-      .string()
-      .trim()
-      .max(DRAFT_DISMISS_REASON_MAX)
-      .optional()
-      .describe(
-        'Pourquoi le brouillon est écarté (facultatif, gardé : « rez-de-chaussée sur rue »)'
-      ),
-  })
-  .refine(value => value.status !== 'accepted' || value.listingId, {
-    message: 'Valider un brouillon demande l’annonce créée (listingId)',
-    path: ['listingId'],
-  })
-export type ListingDraftDecision = z.infer<typeof ListingDraftDecisionSchema>
-
-/** « C'est la même : mettre à jour la fiche » : l'annonce suivie choisie parmi les doublons probables. */
-export const ListingDraftMergeSchema = z.object({
-  listingId: z
-    .string()
-    .uuid()
-    .describe(
-      'L’annonce suivie qui est la même : un des doublons probables, ou (lot 27) une annonce retrouvée par « Déjà vue »'
-    ),
-  expectedUpdatedAt: z
-    .string()
-    .datetime()
-    .optional()
-    .describe(
-      'Garde-fou : `updatedAt` de l’annonce suivie lu avant ; refus si elle a changé depuis'
-    ),
-})
-export type ListingDraftMerge = z.infer<typeof ListingDraftMergeSchema>
-
-/** « Ajouter celles « dans les critères » » : les brouillons dans les critères, sans doublon à trancher. */
-export const ListingDraftBatchAcceptSchema = z.object({
+/** « Garder celles « dans les critères » » : les annonces à valider dans les critères, sans doublon à trancher. */
+export const KeepInCriteriaRequestSchema = z.object({
   explorationId: z
     .string()
     .uuid()
     .optional()
-    .describe('Seulement les brouillons de cette exploration ; absent = tous'),
+    .describe('Seulement celles de cette exploration ; absent = toutes'),
 })
-export type ListingDraftBatchAccept = z.infer<
-  typeof ListingDraftBatchAcceptSchema
->
+export type KeepInCriteriaRequest = z.infer<typeof KeepInCriteriaRequestSchema>
 
-/** Ce qu'un ajout direct a créé. */
-export const ListingDraftAcceptResultSchema = z.object({
-  draft: ListingDraftSchema,
-  listingId: z
-    .string()
-    .uuid()
-    .nullable()
-    .describe(
-      'L’annonce créée ; lot 21 : null tant que l’accord des membres n’est pas complet (le brouillon porte alors sa proposition)'
-    ),
-  title: z.string(),
-  links: z
-    .object({
-      added: z.array(z.string()),
-      skipped: z.array(z.object({ url: z.string(), why: z.string() })),
-    })
-    .optional()
-    .describe(
-      'Lot 31 : les liens des brouillons absorbés par celui-ci, ajoutés à l’annonce créée ou passés (avec pourquoi)'
-    ),
-})
-export type ListingDraftAcceptResult = z.infer<
-  typeof ListingDraftAcceptResultSchema
->
-
-export const ListingDraftBatchAcceptResultSchema = z.object({
-  accepted: z.array(
-    z.object({
-      draftId: z.string().uuid(),
-      listingId: z
-        .string()
-        .uuid()
-        .nullable()
-        .describe(
-          'L’annonce créée ; null si l’accord reste à obtenir (lot 21)'
-        ),
-      title: z.string(),
-    })
-  ),
+export const KeepInCriteriaResultSchema = z.object({
+  kept: z.array(z.object({ listingId: z.string().uuid(), title: z.string() })),
   proposed: z
     .number()
     .int()
     .min(0)
-    .default(0)
-    .describe(
-      'Lot 21 : brouillons proposés aux autres membres plutôt que créés'
-    ),
+    .describe('Proposées aux autres membres : l’accord reste à obtenir'),
   skipped: z
     .number()
     .int()
     .min(0)
     .describe(
-      'Brouillons laissés à valider : pas dans les critères, ou doublon probable à trancher'
+      'Laissées à valider : pas dans les critères, ou doublon probable à trancher'
     ),
 })
-export type ListingDraftBatchAcceptResult = z.infer<
-  typeof ListingDraftBatchAcceptResultSchema
->
+export type KeepInCriteriaResult = z.infer<typeof KeepInCriteriaResultSchema>
 
 export const InboundEmailResultSchema = z.object({
   candidates: z
@@ -455,12 +381,12 @@ export const InboundEmailResultSchema = z.object({
     .int()
     .min(0)
     .describe("Annonces repérées dans l'e-mail"),
-  created: z.number().int().min(0).describe('Brouillons créés'),
+  created: z.number().int().min(0).describe('Annonces à valider créées'),
   skipped: z
     .number()
     .int()
     .min(0)
-    .describe('Annonces déjà en brouillon ou déjà suivies (même lien)'),
+    .describe('Annonces déjà dans l’espace (même lien)'),
   draftIds: z.array(z.string().uuid()),
   extractedBy: DraftExtractorSchema,
   attached: z

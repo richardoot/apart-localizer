@@ -9,11 +9,13 @@
     LISTING_STATUS_LABELS,
     MERGED_LISTING_RETENTION_DAYS,
   } from '@apart/contracts'
+  import { formatEuros } from '@apart/domain'
   import QueryState from '@/components/ui/QueryState.vue'
   import SidePanel from '@/components/ui/SidePanel.vue'
   import UiAlert from '@/components/ui/UiAlert.vue'
   import UiBadge from '@/components/ui/UiBadge.vue'
   import UiButton from '@/components/ui/UiButton.vue'
+  import UiSegmented from '@/components/ui/UiSegmented.vue'
   import { useAction } from '@/composables/useAction'
   import {
     useListingMerge,
@@ -68,6 +70,15 @@
     }
   })
 
+  /** Lot 36 : le prix retenu, présélectionné par l'aperçu, au choix du membre. */
+  const priceChoice = ref<'kept' | 'other' | null>(null)
+  watch([keepId, otherId], () => (priceChoice.value = null))
+  const takePrice = computed(() =>
+    priceChoice.value
+      ? priceChoice.value === 'other'
+      : (data.value?.price?.takeOther ?? false)
+  )
+
   const sides = computed<ListingMergeSide[]>(() =>
     data.value ? [data.value.keep, data.value.absorb] : []
   )
@@ -90,6 +101,7 @@
           absorbedId: value.absorb.id,
           expectedUpdatedAt: value.keep.updatedAt,
           expectedAbsorbedUpdatedAt: value.absorb.updatedAt,
+          ...(priceChoice.value ? { takePrice: takePrice.value } : {}),
         },
       })
     )
@@ -191,6 +203,31 @@
           </section>
 
           <section
+            v-if="data.price"
+            class="grid gap-1.5"
+            data-testid="merge-price"
+          >
+            <h3 class="text-sm font-semibold">Prix de l’annonce</h3>
+            <UiSegmented
+              :model-value="takePrice ? 'other' : 'kept'"
+              label="Prix de l’annonce après la fusion"
+              :options="[
+                {
+                  value: 'kept',
+                  label: `Garder ${formatEuros(data.price.kept)}`,
+                },
+                {
+                  value: 'other',
+                  label: `Prendre ${formatEuros(data.price.other)}`,
+                },
+              ]"
+              @update:model-value="
+                value => (priceChoice = value === 'other' ? 'other' : 'kept')
+              "
+            />
+          </section>
+
+          <section
             v-if="data.sellers.length"
             class="grid gap-1.5"
             data-testid="merge-sellers"
@@ -214,6 +251,10 @@
             </ul>
           </section>
 
+          <p v-if="data.location" class="text-sm" data-testid="merge-location">
+            {{ data.location }}
+          </p>
+
           <section
             v-if="data.differences.length"
             class="grid gap-1.5"
@@ -224,7 +265,7 @@
             </h3>
             <ul class="m-0 ml-4.5 list-disc p-0 text-sm">
               <li v-for="field in data.differences" :key="field.field">
-                {{ field.label }} : {{ field.kept }}
+                {{ field.label }} : {{ field.kept ?? 'non relevé' }}
                 <span class="text-muted"
                   >(l’autre disait {{ field.other }})</span
                 >

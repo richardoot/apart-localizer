@@ -65,6 +65,21 @@ describe('assumptionsImpact', () => {
     expect(sum(impact.byVerdictAfter)).toBe(3)
   })
 
+  it('sans prix ou sans loyer : aucun verdict à compter ni à voir changer', () => {
+    const impact = assumptionsImpact(
+      [
+        listing('1', 200_000, { rentalPlan: { targetRent: null } }),
+        listing('2', 0),
+        listing('3', 130_000),
+      ],
+      DEFAULT_ASSUMPTIONS,
+      { ...DEFAULT_ASSUMPTIONS, grossYieldThreshold: 0, maxMonthlyEffort: 9000 }
+    )
+    expect(impact.total).toBe(3)
+    expect(impact.changes).toEqual([])
+    expect(impact.byVerdictBefore).toMatchObject({ target: 1, off_target: 0 })
+  })
+
   it('aucun changement : rien ne bouge', () => {
     const impact = assumptionsImpact(
       [listing('1', 200_000)],

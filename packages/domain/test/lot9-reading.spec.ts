@@ -233,7 +233,7 @@ describe('profitabilityChecks', () => {
       { ...compute(DOC_EXAMPLE, A), netYield: Number.NaN },
       { ...withNet, targetCriteria: ['net_yield'] }
     )
-    expect(nan[2]?.status).toBe('fail')
+    expect(nan[2]?.status).toBe('unknown')
   })
 
   it('au prix cible de l’exemple : tout passe', () => {

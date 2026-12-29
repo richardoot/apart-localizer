@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import type { EvaluatedListing } from '@apart/contracts'
 import { NO_CRITERIA_FIT } from '@apart/contracts'
+import { listingDetail } from './mcp-compact'
 import { describeListing } from './mcp-tools'
 
 const n = (value: string) => value.replace(/[\u202f\u00a0]/g, ' ')
@@ -35,7 +36,13 @@ const item = (
       },
     },
     evaluation: {
-      metrics: { grossYield: 0.05, effort: -100, verdict: 'to_dig' },
+      metrics: {
+        price: 150_000,
+        rent: rentalPlan?.targetRent ?? 0,
+        grossYield: 0.05,
+        effort: -100,
+        verdict: 'to_dig',
+      },
       rental: { verdict: 'ok' },
     },
     isNewForMe: false,
@@ -70,5 +77,20 @@ describe('ADR 0046 : le loyer visé au connecteur', () => {
       'loyer visé 700 €/mois · brut'
     )
     expect(describeListing(item(null))).toContain('loyer visé à renseigner')
+  })
+
+  it('sans loyer : ni verdict ni rendement inventés, en texte comme en données', () => {
+    const text = describeListing(item(null))
+    expect(text).toContain('brut — · effort inconnu · verdict À confirmer')
+    const { evaluation } = listingDetail({
+      ...item(null),
+      sourcePriceEvents: [],
+    }) as { evaluation: { metrics: Record<string, unknown> } }
+    expect(evaluation.metrics).toMatchObject({
+      price: 150_000,
+      grossYield: null,
+      effort: null,
+      verdict: null,
+    })
   })
 })

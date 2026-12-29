@@ -50,12 +50,13 @@ export class NotificationQueueService {
     const listing = entry.listingId
       ? await tx.listing.findUnique({
           where: { id: entry.listingId },
-          select: { title: true },
+          select: { title: true, neverKept: true },
         })
       : null
     const drafts = notificationsForActivity(entry, {
       members,
       listingTitle: listing?.title ?? null,
+      listingNeverKept: listing?.neverKept ?? false,
     })
     const byId = new Map(members.map(m => [m.id, m]))
     // L'auteur peut ne plus être actif (refus d'une invitation) : son nom

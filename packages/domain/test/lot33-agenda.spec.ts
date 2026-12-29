@@ -26,7 +26,6 @@ const overview = (listings: WorkflowListingFact[], visitedAt?: string) =>
     decideTogether: true,
     activeMembers: [{ id: ME, displayName: 'Richard' }],
     listings,
-    drafts: [],
     proposals: [],
     now: NOW,
     ...(visitedAt ? { plannedVisits: [{ listingId: 'v', visitedAt }] } : {}),

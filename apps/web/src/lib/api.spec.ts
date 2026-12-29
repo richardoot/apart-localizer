@@ -167,8 +167,8 @@ describe('api (lot 18)', () => {
     })
     await api.links.update('id-1', 'l-1', { online: false })
     await api.links.remove('id-1', 'l-1')
-    await api.drafts.attached()
-    await api.drafts.detach('d-1')
+    await api.attachedLinks.list()
+    await api.attachedLinks.detach('d-1')
     const calls = fetchMock.mock.calls.map(
       ([url, init]) =>
         `${(init as RequestInit).method ?? 'GET'} ${String(url).replace(/^https?:\/\/[^/]+/, '')}`

@@ -77,9 +77,9 @@ describe('MCP lot 31 : les brouillons', () => {
         mergedIntoDraftId: KEPT,
       })
     )
-    expect(text).toContain('(Écarté)')
+    expect(text).toContain('(Écartée)')
     expect(text).toContain('reçue par e-mail')
-    expect(text).toContain(`fusionné dans le brouillon [id ${KEPT}]`)
+    expect(text).toContain(`fusionnée dans la fiche [id ${KEPT}]`)
   })
 
   it('décrit un brouillon ressemblant', () => {
@@ -105,7 +105,7 @@ describe('MCP lot 31 : les brouillons', () => {
     const text = describeSimilarDraft(item)
     expect(text).toContain('concorde : Même surface (62 m²)')
     expect(text).toContain('diffère : Au 4e étage')
-    expect(text).toContain('écarté : « Déjà vu »')
+    expect(text).toContain('écartée : « Déjà vu »')
     expect(text).toContain(`[id ${KEPT}]`)
   })
 })

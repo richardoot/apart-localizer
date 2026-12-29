@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ExternalUrlSchema } from './external-url.js'
 import { CheckLevelSchema, ListingSourceSchema } from './enums.js'
 import { withoutDefaults } from './zod-utils.js'
 
@@ -52,7 +53,7 @@ export const RentComparableInputSchema = z.object({
     .nullable()
     .default(null)
     .describe('Précision sur la source (agence, texte libre)'),
-  url: z.string().url().max(2000).nullable().default(null),
+  url: ExternalUrlSchema.nullable().default(null),
   address: z
     .string()
     .max(300)
@@ -65,6 +66,8 @@ export type RentComparableInput = z.infer<typeof RentComparableInputSchema>
 export type RentComparableInputRaw = z.input<typeof RentComparableInputSchema>
 
 export const RentComparableSchema = RentComparableInputSchema.extend({
+  // Une donnée déjà enregistrée se lit, quel que soit son lien.
+  url: z.string().nullable(),
   id: z.string().uuid(),
   listingId: z.string().uuid(),
   createdById: z.string().uuid().nullable(),

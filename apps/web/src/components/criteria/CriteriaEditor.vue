@@ -64,6 +64,11 @@
   const props = defineProps<{ criteria: SearchCriteriaSummary | null }>()
   const emit = defineEmits<{ saved: [criteria: SearchCriteriaSummary] }>()
 
+  /** Lot 34 : un critère porte sur les annonces suivies, jamais sur celles à valider. */
+  const TRACKED_STATUSES = ListingStatusSchema.options.filter(
+    s => s !== 'to_validate'
+  )
+
   type Kind = 'none' | 'point_radius' | 'polygon' | 'circle' | 'isochrone'
   const KINDS: { value: Kind; label: string }[] = [
     { value: 'none', label: 'Aucun' },
@@ -564,7 +569,7 @@
         aria-label="Statuts (vide = actifs)"
       >
         <UiChip
-          v-for="status in ListingStatusSchema.options"
+          v-for="status in TRACKED_STATUSES"
           :key="status"
           :selected="statuses.includes(status)"
           @click="statuses = toggle(statuses, status)"

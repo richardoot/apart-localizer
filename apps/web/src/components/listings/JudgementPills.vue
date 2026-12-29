@@ -8,7 +8,7 @@
    * Lot 25 (ADR 0035) : les trois jugements d'une annonce, toujours étiquetés
    * et toujours dans le même ordre (« Rentabilité », « Recherche »,
    * « Location », de `domain`), partout où ils s'affichent : liste, cartes,
-   * fiche, tri, accueil, brouillons. Le sens se lit sans la couleur : le
+   * fiche, tri, accueil. Le sens se lit sans la couleur : le
    * symbole (✓, ~, ✗, ?) et le mot. `compact` prend les formes courtes
    * (« Renta. ») ; le lecteur d'écran entend toujours l'étiquette entière.
    */

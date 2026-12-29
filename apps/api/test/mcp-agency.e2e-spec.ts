@@ -138,7 +138,10 @@ describe('Lot 17 : questions aux agences au connecteur MCP (e2e)', () => {
       'record_agency_answer',
     ]) {
       expect(byName(name)?.annotations.readOnlyHint).toBe(false)
-      expect(byName(name)?.annotations.destructiveHint).toBe(false)
+      // Un message corrigé ou une réponse remplacent une valeur ; un envoi s'ajoute.
+      expect(byName(name)?.annotations.destructiveHint).toBe(
+        name !== 'record_request_sent'
+      )
     }
     expect(
       byName('record_request_sent')?.inputSchema.properties.approvedInChat
