@@ -1,10 +1,13 @@
 import { Injectable, NotFoundException } from '@nestjs/common'
 import { DUPLICATE_GROUP_MAX, DUPLICATE_SIDE_PHOTOS } from '@apart/contracts'
 import type {
+  Assumptions,
   DuplicateGroup,
   DuplicateGroupsResult,
   DuplicatePairView,
   DuplicateSide,
+  DuplicateSideFigures,
+  Listing,
 } from '@apart/contracts'
 import {
   descriptionExcerpt,
@@ -15,19 +18,23 @@ import {
   duplicateGroupsSummary,
   duplicatePairOf,
   isEmptySeller,
+  knownMetrics,
   measurableZone,
   mergeFilledFields,
   probeOfRow,
   similarityOf,
   suggestKeepAmong,
+  targetRentIsEstimated,
 } from '@apart/domain'
 import type { SimilarRow } from '@apart/domain'
+import { AssumptionsService } from '../assumptions/assumptions.service'
 import { GeoService } from '../geo/geo.service'
 import type { ListingPairGap } from '../geo/geo.service'
 import { Prisma } from '../generated/prisma'
 import type { Member } from '../generated/prisma'
 import { PrismaService } from '../prisma/prisma.service'
 import { duplicateRowOf } from './duplicates.service'
+import { evaluateListing } from './evaluate'
 import { mergeFieldValues } from './listing-merge.service'
 import {
   listingInclude,
@@ -83,7 +90,8 @@ interface StoredPair {
 export class DuplicateGroupsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly geo: GeoService
+    private readonly geo: GeoService,
+    private readonly assumptions: AssumptionsService
   ) {}
 
   /** Les groupes à confirmer, la question la plus ancienne d'abord. */
@@ -156,7 +164,7 @@ export class DuplicateGroupsService {
     if (ids.length === 0) return []
     const { workspaceId } = member
     const wanted = groups.flatMap(group => pairsAmong(group.ids))
-    const [rows, stored, gaps] = await Promise.all([
+    const [rows, stored, gaps, assumptions] = await Promise.all([
       this.prisma.listing.findMany({
         where: { id: { in: ids }, workspaceId, mergedIntoId: null },
         include: GROUP_INCLUDE,
@@ -179,6 +187,7 @@ export class DuplicateGroupsService {
         workspaceId,
         wanted.map(pair => ({ a: pair.listingAId, b: pair.listingBId }))
       ),
+      this.assumptions.currentValues(workspaceId),
     ])
     const byId = new Map(rows.map(row => [row.id, row]))
     const verdicts = new Map(stored.map(pair => [keyOf(pair), pair]))
@@ -189,7 +198,7 @@ export class DuplicateGroupsService {
       const members = group.ids.flatMap(id => byId.get(id) ?? [])
       return members.length < 2
         ? []
-        : [groupOf(members, group.hidden, verdicts, distances)]
+        : [groupOf(members, group.hidden, verdicts, distances, assumptions)]
     })
   }
 }
@@ -209,7 +218,8 @@ function groupOf(
   rows: readonly GroupRow[],
   hidden: number,
   verdicts: ReadonlyMap<string, StoredPair>,
-  distances: ReadonlyMap<string, ListingPairGap>
+  distances: ReadonlyMap<string, ListingPairGap>,
+  assumptions: Assumptions
 ): DuplicateGroup {
   const listings = rows.map(row => ({ row, listing: toListingDto(row) }))
   const fields = listings.map(({ listing }) => ({
@@ -236,6 +246,15 @@ function groupOf(
       dpeClass: listing.dpeClass,
       constructionYear: listing.constructionYear,
       annualCharges: listing.annualCharges,
+      gesClass: listing.gesClass,
+      propertyTax: listing.propertyTax,
+      lotsCount: listing.lotsCount,
+      heatingType: listing.heatingType,
+      outdoor: listing.outdoor,
+      parking: listing.parking,
+      cellar: listing.cellar,
+      elevator: listing.elevator,
+      figures: figuresOf(listing, assumptions),
       commune: location.commune,
       district: location.district,
       address: location.addressRaw,
@@ -244,6 +263,7 @@ function groupOf(
       photos: listing.portalPhotos.slice(0, DUPLICATE_SIDE_PHOTOS),
       photoCount: listing.portalPhotos.length,
       excerpt: descriptionExcerpt(listing.description),
+      description: listing.description,
       sellers: [listing, ...row.sellers]
         .map(({ sellerType, sellerName, sellerReference }) => ({
           sellerType,
@@ -296,6 +316,25 @@ function groupOf(
     suggestedKeepId: suggestion.id,
     suggestionReason: suggestion.reason,
     hidden,
+  }
+}
+
+/** Les calculs de la fiche, sans rien d'inventé quand le prix ou le loyer manque. */
+function figuresOf(
+  listing: Listing,
+  assumptions: Assumptions
+): DuplicateSideFigures {
+  const { metrics, targetPrice } = evaluateListing(listing, assumptions)
+  const known = knownMetrics(metrics)
+  const finite = (value: number): number | null =>
+    Number.isFinite(value) ? value : null
+  return {
+    pricePerM2: listing.surface ? finite(known.pricePerM2) : null,
+    targetRent: listing.rentalPlan?.targetRent ?? null,
+    rentEstimated: targetRentIsEstimated(listing.fieldSources),
+    targetPrice: targetPrice?.targetPrice ?? null,
+    grossYield: finite(known.grossYield),
+    verdict: known.verdict,
   }
 }
 

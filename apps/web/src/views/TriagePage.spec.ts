@@ -147,6 +147,23 @@ const compareSide = (
   photos: [],
   photoCount: 0,
   excerpt: null,
+  description: null,
+  gesClass: null,
+  propertyTax: null,
+  lotsCount: null,
+  heatingType: null,
+  outdoor: null,
+  parking: null,
+  cellar: null,
+  elevator: null,
+  figures: {
+    pricePerM2: null,
+    targetRent: null,
+    rentEstimated: false,
+    targetPrice: null,
+    grossYield: null,
+    verdict: null,
+  },
   sellers: [],
   links: [],
   counts: {
@@ -1289,7 +1306,15 @@ describe('lot 37 : décider sans quitter l’application', () => {
     const differs = table.get('[data-fact="price"] th span')
     expect(differs.text()).toBe('diffère')
     expect(differs.classes()).not.toContain('sr-only')
-    await wrapper.get('[data-action="distinct"]').trigger('click')
+    // ADR 0057 : la comparaison complète s'ouvre sur place.
+    await wrapper.get('[data-action="compare-detail"]').trigger('click')
+    expect(wrapper.find('[data-testid="duplicate-compare"]').exists()).toBe(
+      false
+    )
+    expect(
+      wrapper.get('[data-testid="duplicate-comparison"]').text()
+    ).toContain('Prix cible')
+    await wrapper.get('[data-action="distinct-group"]').trigger('click')
     await flushPromises()
     expect(apiMock.duplicates.distinct).toHaveBeenCalledWith({
       pairs: [{ listingId: idAt(1), otherId: FOUND_ID }],

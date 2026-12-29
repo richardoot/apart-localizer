@@ -72,6 +72,23 @@ const side = (
   photos: [`https://exemple.invalid/${id[0]}/1.jpg`],
   photoCount: 1,
   excerpt: `Description fictive ${id[0]}.`,
+  description: null,
+  gesClass: null,
+  propertyTax: null,
+  lotsCount: null,
+  heatingType: null,
+  outdoor: null,
+  parking: null,
+  cellar: null,
+  elevator: null,
+  figures: {
+    pricePerM2: null,
+    targetRent: null,
+    rentEstimated: false,
+    targetPrice: null,
+    grossYield: null,
+    verdict: null,
+  },
   sellers: [],
   links: [],
   counts: {
@@ -182,6 +199,39 @@ describe('lot 36 : les fiches côte à côte', () => {
       'Même surface'
     )
     expect(wrapper.text()).toContain('Description fictive 2.')
+  })
+
+  it('ADR 0057 : toutes les photos, tout le texte et les calculs, des deux fiches à la fois', async () => {
+    const value = group([A, B])
+    value.sides[0] = side(A, {
+      photos: [1, 2, 3].map(i => `https://exemple.invalid/a/${i}.jpg`),
+      excerpt: 'Début fictif…',
+      description: 'Début fictif, puis la suite.',
+      figures: {
+        pricePerM2: 3508,
+        targetRent: 800,
+        rentEstimated: true,
+        targetPrice: 165_000,
+        grossYield: 0.045,
+        verdict: 'to_dig',
+      },
+    })
+    const wrapper = await mountComparison(value)
+    const rent = wrapper.get('[data-figure="targetRent"]').text()
+    expect(rent).toContain('(estimé)')
+    expect(rent).toContain('À confirmer')
+    expect(
+      wrapper.get('[data-figure="targetPrice"]').text().replace(/\s/g, ' ')
+    ).toContain('165 000 €')
+    expect(wrapper.text()).not.toContain('puis la suite')
+    await wrapper.get('[data-action="toggle-text"]').trigger('click')
+    expect(wrapper.text()).toContain('puis la suite')
+    await wrapper.get('[data-action="toggle-photos"]').trigger('click')
+    const grids = wrapper.findAll('[data-testid="side-all-photos"]')
+    expect(grids.map(grid => grid.findAll('img').length)).toEqual([3, 1])
+    // Un autre bien : retour à la vue courte.
+    await wrapper.setProps({ group: group([C, D]) })
+    expect(wrapper.find('[data-testid="side-all-photos"]').exists()).toBe(false)
   })
 
   it('dit ce qui ne sera pas repris, et avertit de fiches dites distinctes', async () => {

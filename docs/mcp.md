@@ -878,7 +878,8 @@ de même agence et même référence qu'une annonce suivie (`attached` : lien aj
 avec ce qui a été lu, origine `exploration`, l'autre membre prévenu ; montré dans « À valider ›
 Liens rattachés d'office », où « Ce n'est pas la même » le détache ; refusé si le vendeur lu
 contredit la fiche ou si le lien est pris : l'annonce est alors à valider, `attached[].problem`).
-La réponse donne les identifiants créés, les fiches à compléter et le portail suivant. Même `runKey` :
+La réponse donne les identifiants créés, avec le loyer visé estimé, le prix cible et le verdict de
+chacune (ou ce qui manque pour les calculer, ADR 0057), les fiches à compléter et le portail suivant. Même `runKey` :
 rien n'est écrit, `replayed: true` et l'exploration enregistrée. Refus si un critère
 demandé est inconnu ou si `finishedAt` précède `startedAt`
 

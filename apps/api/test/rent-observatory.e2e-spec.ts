@@ -5,9 +5,18 @@
  * /market-context` et le connecteur. Aucune valeur réelle : contours, zones
  * et loyers sont inventés ; aucun appel réseau.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import request from 'supertest'
 import {
+  ListingInputSchema,
   NEIGHBOURHOOD_TERRITORY,
   RentObservatoryTableSchema,
 } from '@apart/contracts'
@@ -16,6 +25,7 @@ import { createE2eApp, e2eIdentity } from './e2e-app'
 import type { E2eContext } from './e2e-app'
 import { GeoService } from '../src/geo/geo.service'
 import type { NeighbourhoodRow } from '../src/geo/geo.service'
+import { FoundListingsService } from '../src/listings/found-listings.service'
 import { RENT_OBSERVATORY_KIND } from '../src/opendata/rent-observatory.service'
 
 const richard = e2eIdentity('richard')
@@ -477,6 +487,107 @@ describe('Loyers observés par l’observatoire (e2e)', () => {
       now = await read(kept.id)
       expect(now.rentalPlan?.targetRent).toBe(600)
       expect(now.fieldSources[KEY]?.source).toBe('estimated')
+    })
+  })
+
+  describe('ADR 0057 : une annonce trouvée est calculée dès son enregistrement', () => {
+    const record = async (
+      over: object = {},
+      discarded: { reason: string; at: Date } | null = null
+    ): Promise<{ id: string; workspaceId: string }> => {
+      const found = ctx.app.get(FoundListingsService)
+      const { id: workspaceId } = await ctx.prisma.workspace.findFirstOrThrow()
+      const prepared = await found.prepare({
+        input: ListingInputSchema.parse({
+          title: '[Exemple] T2 trouvé',
+          price: 150_000,
+          surface: 40,
+          rooms: 2,
+          location: {
+            commune: 'Commune fictive',
+            inseeCode: '33999',
+            point: { type: 'Point', coordinates: IN_ZONE_2 },
+            precision: 'exact',
+          },
+          ...over,
+        }),
+        placement: null,
+        duplicates: [],
+        warnings: [],
+        url: null,
+        origin: 'exploration',
+        extractedBy: 'claude',
+        receivedAt: new Date(),
+      })
+      // Coupée juste après l'écriture : aucun enrichissement n'a eu lieu.
+      const { id } = await ctx.prisma.$transaction(tx =>
+        found.create(tx, { workspaceId, id: null }, prepared, {
+          channel: 'mcp',
+          discarded,
+        })
+      )
+      return { id, workspaceId }
+    }
+    const read = async (id: string) =>
+      (
+        await request(ctx.server)
+          .get(`/listings/${id}`)
+          .set(ctx.auth(richard))
+          .expect(200)
+      ).body
+
+    it('à valider ou écartée : loyer estimé, prix cible et rentabilité', async () => {
+      await importAll()
+      const open = await record()
+      const out = await record({}, { reason: 'Trop loin', at: new Date() })
+      for (const { id } of [open, out]) {
+        const { listing, evaluation } = await read(id)
+        expect(listing.rentalPlan.targetRent).toBe(600)
+        expect(listing.fieldSources['rentalPlan.targetRent']).toMatchObject({
+          source: 'estimated',
+        })
+        // La phase 2 n'est pas dite « lue dans l'annonce ».
+        expect(listing.fieldSources).not.toHaveProperty('rentalPlan')
+        expect(evaluation.targetPrice.targetPrice).toBeGreaterThan(0)
+        expect(evaluation.metrics.grossYield).toBeGreaterThan(0)
+      }
+      expect((await read(out.id)).listing.status).toBe('discarded')
+    })
+
+    it('un loyer donné est gardé, et rien n’est inventé sans surface', async () => {
+      await importAll()
+      const given = await record({ rentalPlan: { targetRent: 710 } })
+      expect((await read(given.id)).listing).toMatchObject({
+        rentalPlan: { targetRent: 710 },
+      })
+      const bare = await record({ surface: null })
+      const { listing, evaluation } = await read(bare.id)
+      expect(listing.rentalPlan).toBeNull()
+      expect(evaluation.targetPrice?.targetPrice ?? null).toBeNull()
+    })
+
+    it('ce que la limite de temps a laissé est complété à une lecture suivante', async () => {
+      await importAll()
+      const { id, workspaceId } = await record()
+      const found = ctx.app.get(FoundListingsService)
+      const hasContext = async () =>
+        (await ctx.prisma.listing.findUniqueOrThrow({ where: { id } }))
+          .openDataContext !== null
+      // Doublons et adéquation faits, données ouvertes laissées de côté.
+      await found.settle({ workspaceId, id: null }, [id], 'system', -1)
+      expect(await hasContext()).toBe(false)
+      await ctx.db.query(
+        `UPDATE app.listings SET updated_at = now() - interval '5 minutes', criteria_fit_level = 'in' WHERE id = $1`,
+        [id]
+      )
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_000)
+      try {
+        await found.resume(workspaceId)
+      } finally {
+        vi.restoreAllMocks()
+      }
+      expect(await hasContext()).toBe(true)
+      expect((await read(id)).listing.rentalPlan.targetRent).toBe(600)
     })
   })
 

@@ -161,7 +161,8 @@ l'occupation, la projection, les scénarios, les comparables de loyer et la conf
 Règles :
 
 - Annonces trouvées (lot 34) : exploration et alertes passent par `FoundListingsService`, toute
-  création par `insertListing` ; aucun appel externe à l'enregistrement. Toute nouvelle lecture de
+  création par `insertListing` ; aucun appel externe à l'enregistrement, mais le loyer visé estimé
+  s'écrit avec l'annonce, quelle que soit son étape (ADR 0057). Toute nouvelle lecture de
   `listings` décide si elle compte les jamais gardées (`neverKept`).
 - Démarrage à froid (ADR 0048) : un paquet lourd qui ne sert qu'à une route ou qu'avec une
   variable se charge au premier usage (`common/lazy-module.ts` : Sentry sans DSN, SDK Anthropic,
@@ -444,6 +445,7 @@ MCP et consentement OAuth : 0017.
 - Lot 36, doublons à confirmer par bien, fusion en un geste, sources visibles : 0054
 - Lot 37, trier sans quitter l'application : 0055
 - Lot 38, connecteur : deux parcours guidés par les réponses, liste de travail : 0056
+- Lot 39, calculs dès l'enregistrement, comparaison complète des doublons : 0057
 
 Identifiants de code en anglais ; textes d'interface, messages d'erreur métier et descriptions
 Zod en français.

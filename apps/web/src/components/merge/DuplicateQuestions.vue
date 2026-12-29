@@ -9,7 +9,7 @@
   /**
    * Lot 30 (ADR 0043) : en haut de la fiche, la question « même bien ? »
    * posée quand Claude a enregistré l'annonce malgré un doublon probable. Les
-   * deux fiches la portent. Lot 36 : « Oui, comparer et fusionner » ouvre le
+   * deux fiches la portent. Lot 36 : « Comparer côte à côte » ouvre le
    * bien dans « Doublons à confirmer », toutes ses fiches ensemble ; « Non,
    * deux biens différents » tranche ici, avec « Annuler ». Une fiche
    * fusionnée ne pose plus de question. Une seule bannière, quel que soit le
@@ -73,9 +73,7 @@
           variant="primary"
           :to="{ name: 'duplicates', query: { avec: listingId } }"
           data-action="duplicate-compare"
-          >{{
-            only ? 'Oui, comparer et fusionner' : 'Comparer les fiches'
-          }}</UiButton
+          >{{ only ? 'Comparer côte à côte' : 'Comparer les fiches' }}</UiButton
         >
         <template v-if="only">
           <UiButton

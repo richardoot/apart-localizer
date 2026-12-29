@@ -1677,3 +1677,15 @@ variable ; une route (`POST /listings/:id/complete`).
   et un tri interrompu se reprend.
 
 Limite : une annonce dont les photos n'ont pas été relevées n'en montre pas.
+
+## Lot 39 : calculs dès l'enregistrement, comparaison complète des doublons
+
+Statut : développé le 29 décembre 2026 (code, tests, documentation ; ADR 0057). Aucune migration, route
+ni variable. À lancer une fois : `pnpm refresh:target-rent -- --dry-run`, puis sans `--dry-run`.
+
+- **Loyer visé estimé, prix cible et rentabilité** existent dès l'enregistrement, à valider et écartées
+  comprises ; Claude les dit dans sa réponse.
+- **Doublons côte à côte** : toutes les photos, les textes entiers, plus de faits et les calculs des deux
+  fiches, aussi depuis le tri.
+
+Limite : sans surface, sans nombre de pièces ou hors de l'observatoire des loyers, rien n'est estimé.

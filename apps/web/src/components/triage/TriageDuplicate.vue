@@ -1,5 +1,5 @@
 <script setup lang="ts">
-  import { computed } from 'vue'
+  import { computed, ref, watch } from 'vue'
   import type { DuplicateGroup, EvaluatedListing } from '@apart/contracts'
   import {
     defaultMergeRequest,
@@ -25,7 +25,8 @@
   /**
    * Lot 37 (ADR 0055) : « même bien ? » dans le tri, avec les règles et les
    * appels du lot 36 (ADR 0054). Deux fiches : une vue courte, lisible au
-   * téléphone, et la réponse sur place. Trois fiches ou plus : la comparaison
+   * téléphone, et la réponse sur place ; « Comparer en détail » ouvre la
+   * comparaison complète au même endroit (ADR 0057). Trois fiches ou plus : la comparaison
    * complète, où l'une peut rester à part. Le composant n'écrit rien : la
    * page exécute `merge` et `distinct`.
    */
@@ -48,6 +49,8 @@
   const query = useDuplicateCompare(ids)
   const group = computed(() => query.data.value ?? null)
   const several = computed(() => ids.value.length > 2)
+  const detailed = ref(false)
+  watch(currentId, () => (detailed.value = false))
 
   const rows = computed(() =>
     group.value ? duplicateFactRows(group.value.sides) : []
@@ -116,7 +119,7 @@
       error-fallback="Les fiches n’ont pas pu être comparées."
     >
       <DuplicateComparison
-        v-if="group && several"
+        v-if="group && (several || detailed)"
         class="mt-2"
         embedded
         :group="group"
@@ -205,6 +208,9 @@
             data-action="distinct"
             @click="emit('distinct', { pairs: distinctPairs(ids) })"
             >Deux biens différents</UiButton
+          >
+          <UiButton data-action="compare-detail" @click="detailed = true"
+            >Comparer en détail</UiButton
           >
           <UiButton
             variant="ghost"

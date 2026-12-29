@@ -6,6 +6,7 @@ import {
   ListingStatusSchema,
   LocationPrecisionSchema,
   SellerTypeSchema,
+  VerdictSchema,
 } from './enums.js'
 import { ListingLinkSchema } from './listing-links.js'
 import {
@@ -26,7 +27,7 @@ import {
 /** Au plus dix fiches comparées et fusionnées ensemble. */
 export const DUPLICATE_GROUP_MAX = 10
 /** Les photos du portail montrées par fiche dans la comparaison. */
-export const DUPLICATE_SIDE_PHOTOS = 6
+export const DUPLICATE_SIDE_PHOTOS = 30
 /** La longueur de l'extrait de description. */
 export const DUPLICATE_EXCERPT_MAX = 320
 
@@ -38,6 +39,22 @@ export const DuplicateSideSellerSchema = z.object({
   sellerReference: z.string().nullable(),
 })
 export type DuplicateSideSeller = z.infer<typeof DuplicateSideSellerSchema>
+
+/**
+ * ADR 0057 : ce que l'application calcule pour une fiche comparée ; null
+ * quand le prix ou le loyer manque (jamais un zéro).
+ */
+export const DuplicateSideFiguresSchema = z.object({
+  pricePerM2: z.number().nullable().describe('Prix affiché en euros par m²'),
+  targetRent: z.number().nullable().describe('Loyer visé en euros par mois'),
+  rentEstimated: z
+    .boolean()
+    .describe('Vrai si l’application a estimé ce loyer (ADR 0046)'),
+  targetPrice: z.number().nullable().describe('Prix cible en euros'),
+  grossYield: z.number().nullable().describe('Rendement brut (0,05 = 5 %)'),
+  verdict: VerdictSchema.nullable(),
+})
+export type DuplicateSideFigures = z.infer<typeof DuplicateSideFiguresSchema>
 
 /** Une des fiches comparées : ce qui permet de reconnaître le bien. */
 export const DuplicateSideSchema = z.object({
@@ -57,6 +74,15 @@ export const DuplicateSideSchema = z.object({
   dpeClass: DpeClassSchema.nullable(),
   constructionYear: z.number().nullable(),
   annualCharges: z.number().nullable().describe('Charges en euros par an'),
+  gesClass: DpeClassSchema.nullable(),
+  propertyTax: z.number().nullable().describe('Taxe foncière en euros par an'),
+  lotsCount: z.number().nullable().describe('Lots de la copropriété'),
+  heatingType: z.string().nullable(),
+  outdoor: z.string().nullable(),
+  parking: z.string().nullable(),
+  cellar: z.boolean().nullable(),
+  elevator: z.boolean().nullable(),
+  figures: DuplicateSideFiguresSchema,
   commune: z.string().nullable(),
   district: z.string().nullable(),
   address: z.string().nullable(),
@@ -69,6 +95,7 @@ export const DuplicateSideSchema = z.object({
     .describe('Les premières photos du portail (liens, jamais copiées)'),
   photoCount: z.number().int().min(0),
   excerpt: z.string().nullable().describe('Le début de la description'),
+  description: z.string().nullable().describe('La description entière'),
   sellers: z
     .array(DuplicateSideSellerSchema)
     .describe('Les agences de la fiche, la principale d’abord'),

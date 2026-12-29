@@ -9,12 +9,19 @@
    * Lot 36 (ADR 0054) : les photos d'une fiche comparée, une à la fois, pour
    * reconnaître la même pièce d'une annonce à l'autre. Des liens du portail
    * (lot 32), sans référent ; à défaut, la couverture (photo de visite).
+   * ADR 0057 : `large` à deux fiches, `all` pour les voir toutes ensemble.
    */
-  const props = defineProps<{
-    photos: readonly string[]
-    title: string
-    cover?: Cover | null
-  }>()
+  const props = withDefaults(
+    defineProps<{
+      photos: readonly string[]
+      title: string
+      cover?: Cover | null
+      large?: boolean
+      all?: boolean
+    }>(),
+    { cover: null, large: false, all: false }
+  )
+  const height = computed(() => (props.large ? 'h-32 sm:h-72' : 'h-28 sm:h-44'))
 
   const failed = ref<ReadonlySet<string>>(new Set())
   const index = ref(0)
@@ -36,7 +43,24 @@
 </script>
 
 <template>
-  <div class="grid gap-1">
+  <div
+    v-if="all && shown.length"
+    class="grid content-start gap-1.5 sm:grid-cols-2"
+    data-testid="side-all-photos"
+  >
+    <img
+      v-for="(photo, i) in shown"
+      :key="photo"
+      :src="photo"
+      :alt="`Photo ${i + 1} de « ${title} »`"
+      loading="lazy"
+      decoding="async"
+      referrerpolicy="no-referrer"
+      class="h-28 w-full rounded-lg bg-surface-2 object-cover sm:h-40"
+      @error="onError(photo)"
+    />
+  </div>
+  <div v-else class="grid gap-1">
     <img
       v-if="current"
       :key="current"
@@ -44,14 +68,16 @@
       :alt="`Photo ${position + 1} de « ${title} »`"
       decoding="async"
       referrerpolicy="no-referrer"
-      class="h-28 w-full rounded-lg bg-surface-2 object-cover sm:h-44"
+      class="w-full rounded-lg bg-surface-2 object-cover"
+      :class="height"
       data-testid="side-photo"
       @error="onError(current)"
     />
     <ListingCover v-else-if="cover?.thumbnailUrl" :cover="cover" size="card" />
     <span
       v-else
-      class="flex h-28 items-center justify-center rounded-lg bg-surface-2 text-xs text-muted sm:h-44"
+      class="flex items-center justify-center rounded-lg bg-surface-2 text-xs text-muted"
+      :class="height"
       data-testid="side-no-photo"
       >Pas de photo</span
     >

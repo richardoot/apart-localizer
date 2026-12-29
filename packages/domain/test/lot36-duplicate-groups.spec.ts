@@ -21,6 +21,7 @@ import {
   distinctPairsText,
   duplicateFactRows,
   duplicateFieldConflicts,
+  duplicateFigureRows,
   duplicateGroupKey,
   duplicateGroupShown,
   duplicateGroupsOf,
@@ -97,6 +98,23 @@ const side = (over: Partial<DuplicateSide> = {}): DuplicateSide => ({
   photos: [],
   photoCount: 0,
   excerpt: null,
+  description: null,
+  gesClass: null,
+  propertyTax: null,
+  lotsCount: null,
+  heatingType: null,
+  outdoor: null,
+  parking: null,
+  cellar: null,
+  elevator: null,
+  figures: {
+    pricePerM2: null,
+    targetRent: null,
+    rentEstimated: false,
+    targetPrice: null,
+    grossYield: null,
+    verdict: null,
+  },
   sellers: [],
   links: [],
   counts: {
@@ -823,5 +841,68 @@ describe('lot 36 : les sources', () => {
         now
       )[0]?.sellerText
     ).toBeNull()
+  })
+})
+
+describe('ADR 0057 : la comparaison complète', () => {
+  const figures = {
+    pricePerM2: 3508,
+    targetRent: 800,
+    rentEstimated: true,
+    targetPrice: 165_000,
+    grossYield: 0.045,
+    verdict: 'to_dig' as const,
+  }
+  const unknown = {
+    pricePerM2: null,
+    targetRent: null,
+    rentEstimated: false,
+    targetPrice: null,
+    grossYield: null,
+    verdict: null,
+  }
+
+  it('dit les calculs de chaque fiche, sans rien inventer ni marquer d’écart', () => {
+    const rows = duplicateFigureRows([
+      side({ figures }),
+      side({ id: 'b', figures: unknown }),
+      side({ id: 'c', figures: { ...figures, rentEstimated: false } }),
+    ])
+    const values = (key: string) =>
+      rows.find(row => row.key === key)?.values.map(v => v && n(v))
+    expect(values('pricePerM2')).toEqual(['3 508 €/m²', null, '3 508 €/m²'])
+    expect(values('targetRent')).toEqual([
+      '800 €/mois (estimé)',
+      null,
+      '800 €/mois',
+    ])
+    expect(values('targetPrice')?.[0]).toBe('165 000 €')
+    expect(values('grossYield')?.[0]).toBe('4,5 %')
+    expect(values('verdict')).toEqual(['À creuser', 'À confirmer', 'À creuser'])
+    expect(rows.every(row => !row.differs)).toBe(true)
+  })
+
+  it('compare les faits, montre les textes libres sans les dire différents', () => {
+    const rows = duplicateFactRows([
+      side({
+        heatingType: 'gaz',
+        cellar: true,
+        propertyTax: 1200,
+        lotsCount: 40,
+      }),
+      side({ heatingType: 'gaz individuel', cellar: false, lotsCount: 40 }),
+    ])
+    const row = (key: string) => rows.find(r => r.key === key)
+    expect(row('heating')).toMatchObject({
+      values: ['gaz', 'gaz individuel'],
+      differs: false,
+    })
+    expect(row('cellar')).toMatchObject({
+      values: ['Oui', 'Non'],
+      differs: true,
+    })
+    expect(row('lots')?.differs).toBe(false)
+    expect(row('tax')?.values[1]).toBeNull()
+    expect(row('parking')).toBeUndefined()
   })
 })

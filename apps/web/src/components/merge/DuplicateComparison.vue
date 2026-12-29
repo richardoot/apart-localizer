@@ -14,6 +14,7 @@
     defaultAbsorbed,
     distinctPairs,
     duplicateFactRows,
+    duplicateFigureRows,
     duplicateMergeCheck,
     duplicatePairView,
     duplicatePlaceText,
@@ -72,6 +73,9 @@
   const absorbedIds = ref<string[]>([])
   const overrides = ref<Record<string, string>>({})
   const showValues = ref(false)
+  /** ADR 0057 : toutes les photos et tout le texte, des fiches à la fois. */
+  const allPhotos = ref(false)
+  const wholeText = ref(false)
 
   /** Une autre fiche gardée : celles dites distinctes d'elle restent dehors. */
   function keep(id: string): void {
@@ -87,6 +91,8 @@
     () => {
       overrides.value = {}
       showValues.value = false
+      allPhotos.value = false
+      wholeText.value = false
       keep(props.group.suggestedKeepId)
     },
     { immediate: true }
@@ -95,6 +101,19 @@
   const sides = computed(() => props.group.sides)
   const several = computed(() => sides.value.length > 2)
   const rows = computed(() => duplicateFactRows(sides.value))
+  /** ADR 0057 : loyer visé, prix cible et rentabilité de chaque fiche. */
+  const figures = computed(() => duplicateFigureRows(sides.value))
+  const anyPhoto = computed(() =>
+    sides.value.some(side => side.photos.length > 0)
+  )
+  const morePhotos = computed(() =>
+    sides.value.some(side => side.photos.length > 1)
+  )
+  const moreText = computed(() =>
+    sides.value.some(
+      side => side.description !== null && side.description !== side.excerpt
+    )
+  )
   const included = computed(() => [keepId.value, ...absorbedIds.value])
   const check = computed(() =>
     duplicateMergeCheck(
@@ -272,13 +291,39 @@
       </template>
     </section>
 
+    <div v-if="morePhotos || moreText" class="flex flex-wrap gap-2">
+      <UiButton
+        v-if="morePhotos"
+        size="sm"
+        data-action="toggle-photos"
+        @click="allPhotos = !allPhotos"
+        >{{
+          allPhotos ? 'Une photo à la fois' : 'Voir toutes les photos'
+        }}</UiButton
+      >
+      <UiButton
+        v-if="moreText"
+        size="sm"
+        data-action="toggle-text"
+        @click="wholeText = !wholeText"
+        >{{
+          wholeText ? 'Réduire les textes' : 'Lire les textes en entier'
+        }}</UiButton
+      >
+    </div>
+
     <ScrollTable label="Les fiches côte à côte" :hint="several">
       <table
         class="w-full table-fixed border-separate border-spacing-0 text-sm"
       >
         <colgroup>
           <col class="w-20 sm:w-32" />
-          <col v-for="side in sides" :key="side.id" class="w-34 sm:w-64" />
+          <!-- À deux fiches, les colonnes se partagent la largeur, même dans le tri. -->
+          <col
+            v-for="side in sides"
+            :key="side.id"
+            :class="several ? 'w-34 sm:w-64' : ''"
+          />
         </colgroup>
         <thead>
           <tr class="align-top">
@@ -295,6 +340,8 @@
                   :photos="side.photos"
                   :title="side.title"
                   :cover="covers?.get(side.id) ?? null"
+                  :large="!several && anyPhoto"
+                  :all="allPhotos"
                 />
                 <span class="text-xs text-muted">Fiche {{ index + 1 }}</span>
                 <UiButton
@@ -366,6 +413,27 @@
               {{ value ?? 'Non relevé' }}
             </td>
           </tr>
+          <tr
+            v-for="row in figures"
+            :key="row.key"
+            class="align-top"
+            :data-figure="row.key"
+          >
+            <th
+              scope="row"
+              class="sticky left-0 z-10 border-t border-line py-2 pr-1.5 text-left text-xs font-medium text-muted sm:text-sm"
+              :class="columnBg"
+            >
+              {{ row.label }}
+            </th>
+            <td
+              v-for="(value, index) in row.values"
+              :key="index"
+              class="border-t border-line px-1.5 py-2 break-words tabular-nums"
+            >
+              {{ value ?? 'À confirmer' }}
+            </td>
+          </tr>
           <tr class="align-top">
             <th
               scope="row"
@@ -413,10 +481,13 @@
             <td
               v-for="side in sides"
               :key="side.id"
-              class="border-t border-line px-1.5 py-2 text-xs leading-relaxed break-words sm:text-sm"
+              class="border-t border-line px-1.5 py-2 text-xs leading-relaxed break-words whitespace-pre-line sm:text-sm"
               data-testid="side-excerpt"
             >
-              {{ side.excerpt ?? 'Pas de description' }}
+              {{
+                (wholeText ? side.description : side.excerpt) ??
+                'Pas de description'
+              }}
             </td>
           </tr>
         </tbody>

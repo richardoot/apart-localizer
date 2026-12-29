@@ -18,7 +18,8 @@ import type {
   ListingStatus,
 } from '@apart/contracts'
 import { formatActivityValue } from './activity.js'
-import { formatEuros } from './format.js'
+import { formatEuros, formatPercent } from './format.js'
+import { verdictLabel } from './known-figures.js'
 import {
   MERGE_FILL_FIELDS,
   fieldsReadTogether,
@@ -296,6 +297,9 @@ const area = (value: number | null): string | null =>
     ? null
     : `${value.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} m²`
 
+const yesNo = (value: boolean | null): string | null =>
+  value === null ? null : value ? 'Oui' : 'Non'
+
 function floorText(side: DuplicateSide): string | null {
   if (side.floor === null) return null
   const floor = side.floor === 0 ? 'RDC' : String(side.floor)
@@ -320,11 +324,13 @@ export function duplicateFactRows(
   const row = (
     key: string,
     label: string,
-    read: (side: DuplicateSide) => string | null
+    read: (side: DuplicateSide) => string | null,
+    /** Texte libre (« gaz », « gaz individuel ») : montré, jamais dit différent. */
+    free = false
   ): DuplicateFactRow => {
     const values = sides.map(read)
     const known = values.filter((v): v is string => v !== null)
-    return { key, label, values, differs: new Set(known).size > 1 }
+    return { key, label, values, differs: !free && new Set(known).size > 1 }
   }
   const rows = [
     row('price', 'Prix', side => formatEuros(side.price)),
@@ -338,12 +344,24 @@ export function duplicateFactRows(
     ),
     row('floor', 'Étage', floorText),
     row('dpe', 'DPE', side => side.dpeClass),
+    row('ges', 'GES', side => side.gesClass),
     row('year', 'Construction', side =>
       side.constructionYear === null ? null : String(side.constructionYear)
     ),
     row('charges', 'Charges par an', side =>
       side.annualCharges === null ? null : formatEuros(side.annualCharges)
     ),
+    row('tax', 'Taxe foncière', side =>
+      side.propertyTax === null ? null : formatEuros(side.propertyTax)
+    ),
+    row('lots', 'Lots', side =>
+      side.lotsCount === null ? null : String(side.lotsCount)
+    ),
+    row('elevator', 'Ascenseur', side => yesNo(side.elevator)),
+    row('heating', 'Chauffage', side => side.heatingType, true),
+    row('outdoor', 'Extérieur', side => side.outdoor, true),
+    row('parking', 'Stationnement', side => side.parking, true),
+    row('cellar', 'Cave', side => yesNo(side.cellar)),
     row('place', 'Lieu', duplicatePlaceText),
     row('seller', 'Vendeur', side =>
       side.sellers.length ? side.sellers.map(otherSellerText).join(' ; ') : null
@@ -351,6 +369,41 @@ export function duplicateFactRows(
     row('status', 'Étape', side => LISTING_STATUS_LABELS[side.status]),
   ]
   return rows.filter(r => r.values.some(value => value !== null))
+}
+
+/**
+ * ADR 0057 : ce que l'application calcule pour chaque fiche. Un écart ne dit
+ * rien du bien (il vient du prix ou du lieu) : jamais marqué « diffère ». Un
+ * chiffre inconnu se lit « À confirmer ».
+ */
+export function duplicateFigureRows(
+  sides: readonly Pick<DuplicateSide, 'figures'>[]
+): DuplicateFactRow[] {
+  const row = (
+    key: string,
+    label: string,
+    read: (figures: DuplicateSide['figures']) => string | null
+  ): DuplicateFactRow => ({
+    key,
+    label,
+    values: sides.map(side => read(side.figures)),
+    differs: false,
+  })
+  const euros = (value: number | null, unit = ''): string | null =>
+    value === null ? null : `${formatEuros(value)}${unit}`
+  return [
+    row('pricePerM2', 'Prix au m²', f => euros(f.pricePerM2, '/m²')),
+    row('targetRent', 'Loyer visé', f =>
+      f.targetRent === null
+        ? null
+        : `${euros(f.targetRent, '/mois')}${f.rentEstimated ? ' (estimé)' : ''}`
+    ),
+    row('targetPrice', 'Prix cible', f => euros(f.targetPrice)),
+    row('grossYield', 'Rendement brut', f =>
+      f.grossYield === null ? null : formatPercent(f.grossYield)
+    ),
+    row('verdict', 'Rentabilité', f => verdictLabel(f.verdict)),
+  ]
 }
 
 const pairOf = (

@@ -8,6 +8,7 @@ import type {
   FieldProvenanceMap,
   Listing as ListingDto,
   ListingContext,
+  ListingInput,
   ListingOpenDataContext,
   ListingPlacement,
   LocationPrecision,
@@ -27,6 +28,7 @@ import {
   locationApproximation,
   surroundingsDigest,
 } from '@apart/domain'
+import type { TargetRentEstimate } from '@apart/domain'
 import { ActivityService } from '../activity/activity.service'
 import { AssumptionsService } from '../assumptions/assumptions.service'
 import { DpeService } from '../opendata/dpe.service'
@@ -122,6 +124,30 @@ export class ListingEnrichmentService {
     private readonly surroundings: SurroundingsService,
     private readonly rentObservatory: RentObservatoryService
   ) {}
+
+  /**
+   * ADR 0057 : le loyer visé estimé d'une annonce pas encore enregistrée,
+   * depuis les données importées ; null si elle en porte déjà un, ou si rien
+   * ne permet de l'estimer. Ne lance jamais : le recalcul le posera.
+   */
+  async estimateFor(input: ListingInput): Promise<TargetRentEstimate | null> {
+    if (input.rentalPlan?.targetRent != null) return null
+    try {
+      return await this.rentObservatory.estimate({
+        point: input.location.point,
+        precision: input.location.precision,
+        inseeCode: input.location.inseeCode,
+        rooms: input.rooms,
+        surface: input.surface,
+        leaseType: null,
+      })
+    } catch (error) {
+      this.logger.warn(
+        `Loyer visé non estimé à la création : ${error instanceof Error ? error.message : String(error)}`
+      )
+      return null
+    }
+  }
 
   private async load(member: Member, id: string): Promise<ListingDto> {
     const row = await this.prisma.listing.findFirst({

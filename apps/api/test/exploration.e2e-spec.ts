@@ -615,6 +615,13 @@ describe('Exploration par les critères (e2e, lot 16)', () => {
     }>(result)
     expect(recorded.replayed).toBe(false)
     expect(recorded.drafts).toHaveLength(4)
+    // ADR 0057 : chaque créée dit ses calculs, ou ce qui manque pour les faire.
+    expect(recorded.drafts[0]).toMatchObject({
+      targetRent: null,
+      rentEstimated: false,
+      targetPrice: null,
+    })
+    expect(result.content[0]?.text).toContain('loyer visé non estimé')
     expect(recorded.checks).toEqual([
       expect.objectContaining({
         listingId: suivieId,

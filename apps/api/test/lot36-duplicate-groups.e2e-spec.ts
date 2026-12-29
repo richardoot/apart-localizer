@@ -10,6 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import request from 'supertest'
 import { duplicatePairOf } from '@apart/domain'
 import { Prisma } from '../src/generated/prisma'
+import { AssumptionsService } from '../src/assumptions/assumptions.service'
 import { GeoService } from '../src/geo/geo.service'
 import { DuplicateGroupsService } from '../src/listings/duplicate-groups.service'
 import { purgeExpiredMerges } from '../src/listings/merge-purge'
@@ -209,6 +210,14 @@ describe('Lot 36 : doublons à confirmer, fusion d’un groupe (e2e)', () => {
         price: 209_000,
         photos: B.portalPhotos,
         excerpt: B.description,
+        description: B.description,
+        figures: {
+          targetRent: null,
+          rentEstimated: false,
+          targetPrice: null,
+          grossYield: null,
+          verdict: null,
+        },
         address: '1 rue de l’Exemple',
         locationPrecision: 'exact',
         sellers: [
@@ -258,7 +267,8 @@ describe('Lot 36 : doublons à confirmer, fusion d’un groupe (e2e)', () => {
             calls.geo += 1
             return ctx.app.get(GeoService).listingPairGaps(...args)
           },
-        } as never
+        } as never,
+        ctx.app.get(AssumptionsService)
       )
       const d = await create({
         ...A,

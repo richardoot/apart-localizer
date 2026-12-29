@@ -67,8 +67,7 @@ loyers pour la zone et le nombre de pièces (lot 28).
 ## Conséquences
 
 - Aucune migration : la colonne `rental_plans.target_rent` et `listings.field_sources` suffisent.
-- Les brouillons « À valider » ne sont pas estimés : leur rentabilité reste « à confirmer »
-  jusqu'à ce qu'ils deviennent une annonce.
+- Les annonces « À valider » et écartées sont estimées dès leur enregistrement (ADR 0057).
 - Code : `domain/src/rent-observatory.ts` (`estimateTargetRent`, `targetRentAction`,
   `targetRentIsEstimated`, `TARGET_RENT_KEY`), `api/src/opendata/rent-observatory.service.ts`
   (`estimate`), `domain/src/listing-merge.ts`

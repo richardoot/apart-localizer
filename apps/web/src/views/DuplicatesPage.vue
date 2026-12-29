@@ -160,7 +160,7 @@
 <template>
   <section
     class="mx-auto grid min-w-0 gap-4 px-4 py-5"
-    :class="(current?.sides.length ?? 0) > 3 ? 'max-w-7xl' : 'max-w-5xl'"
+    :class="(current?.sides.length ?? 0) > 3 ? 'max-w-7xl' : 'max-w-6xl'"
   >
     <UiButton
       :to="{ name: 'listings', query: backQuery }"

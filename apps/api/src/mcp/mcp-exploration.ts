@@ -16,6 +16,7 @@ import {
 } from '@apart/contracts'
 import type {
   CandidateTriage,
+  EvaluatedListing,
   ExplorationPortal,
   ExplorationRecordResult,
   ExplorationSummary,
@@ -28,6 +29,7 @@ import {
   PAGE_READING_SUMMARY,
   briefSteps,
   formatEuros,
+  knownVerdict,
   outDigest,
   pagesToOpen,
   plural,
@@ -36,7 +38,10 @@ import {
   triageSteps,
   shown,
   portalRunsOf,
+  targetRentIsEstimated,
+  verdictLabel,
 } from '@apart/domain'
+import { mapLimit } from '../common/map-limit'
 import type { McpToolContext } from './mcp-tools'
 import { compactBrief, compactRecord, compactTriage } from './mcp-compact'
 import { toolConfig } from './mcp-catalog'
@@ -184,6 +189,30 @@ export function describeRecord(result: ExplorationRecordResult): string {
     .join('\n')
 }
 
+/** ADR 0057 : loyer visé, prix cible et verdict d'une annonce enregistrée, ou ce qui manque pour les calculer. */
+export function describeFoundFigures(item: EvaluatedListing): string {
+  const { listing, evaluation } = item
+  const head = `- [id ${listing.id}] `
+  const rent = listing.rentalPlan?.targetRent ?? null
+  if (rent === null) {
+    const missing = [
+      listing.surface === null ? 'la surface' : null,
+      listing.rooms === null ? 'le nombre de pièces' : null,
+      listing.location.commune ? null : 'la commune',
+    ].filter(Boolean)
+    return `${head}loyer visé non estimé : ${missing.length ? `il manque ${missing.join(', ')}` : 'l’observatoire des loyers ne couvre pas ce bien'}.`
+  }
+  const price = evaluation.targetPrice?.targetPrice ?? null
+  const estimated = targetRentIsEstimated(listing.fieldSources)
+  return `${head}${[
+    `loyer visé ${formatEuros(rent)}/mois${estimated ? ' (estimé, à confirmer avec le membre)' : ''}`,
+    price === null
+      ? 'prix cible à confirmer'
+      : `prix cible ${formatEuros(price)}`,
+    `verdict ${verdictLabel(knownVerdict(evaluation.metrics))}`,
+  ].join(', ')}.`
+}
+
 /** Les trois outils du lot 16. */
 export function registerExplorationTools(
   server: McpServer,
@@ -263,35 +292,65 @@ export function registerExplorationTools(
                 !opened.has(line.url) &&
                 result.drafts.some(d => d.id === line.draftId)
             )
-        const [incomplete, { searches }, duplicateQuestions] =
-          await Promise.all([
-            Promise.all(
-              unread.slice(0, 3).map(async line => {
-                const { listing } = await ctx.listings.get(
-                  ctx.member,
-                  line.draftId as string
-                )
-                return {
+        // ADR 0057 : les créées, avec leurs calculs, l'espace lu une fois.
+        // Tout est déjà enregistré : une relecture en échec ne perd que sa ligne.
+        const reading = result.drafts.length
+          ? await ctx.listings.readContext(ctx.member)
+          : null
+        const created = reading
+          ? (
+              await mapLimit(result.drafts, 4, draft =>
+                ctx.listings
+                  .getWith(ctx.member, draft.id, reading)
+                  .catch(() => null)
+              )
+            ).filter(item => item !== null)
+          : []
+        const incomplete = unread.slice(0, 3).flatMap(line => {
+          const listing = created.find(
+            item => item.listing.id === line.draftId
+          )?.listing
+          return listing
+            ? [
+                {
                   listingId: listing.id,
                   updatedAt: listing.updatedAt,
                   title: listing.title,
                   gaps: readingGaps(listing).length,
-                }
-              })
-            ),
-            ctx.exploration.plan(ctx.member, criteriaId ?? undefined),
-            ctx.worklist.pendingQuestions(ctx.member.workspaceId),
-          ])
+                },
+              ]
+            : []
+        })
+        const [{ searches }, duplicateQuestions] = await Promise.all([
+          ctx.exploration.plan(ctx.member, criteriaId ?? undefined),
+          ctx.worklist.pendingQuestions(ctx.member.workspaceId),
+        ])
         return dataResult(
           [
             describeRecord(shown(result)),
             unread.length
               ? `Page pas ouverte pour ${plural(unread.length, 'annonce')} : la fiche est incomplète.`
               : null,
+            created.length
+              ? `Calculé pour chaque nouvelle annonce :\n${created.map(describeFoundFigures).join('\n')}`
+              : null,
           ]
             .filter(Boolean)
             .join('\n'),
-          compactRecord(result),
+          {
+            ...compactRecord(result),
+            drafts: result.drafts.map(draft => {
+              const item = created.find(c => c.listing.id === draft.id)
+              return {
+                ...draft,
+                targetRent: item?.listing.rentalPlan?.targetRent ?? null,
+                rentEstimated: targetRentIsEstimated(
+                  item?.listing.fieldSources
+                ),
+                targetPrice: item?.evaluation.targetPrice?.targetPrice ?? null,
+              }
+            }),
+          },
           recordSteps({
             result,
             incomplete: incomplete.filter(i => i.gaps > 0),

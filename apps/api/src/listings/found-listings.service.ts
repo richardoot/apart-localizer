@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Injectable, Logger } from '@nestjs/common'
-import { isExternalUrl } from '@apart/contracts'
+import { isExternalUrl, RentalPlanInputSchema } from '@apart/contracts'
 import type {
   ActivityChannel,
   DraftExtractor,
@@ -10,7 +10,8 @@ import type {
   ListingInput,
   ListingPlacement,
 } from '@apart/contracts'
-import { duplicatesToAsk, linkKey } from '@apart/domain'
+import { duplicatesToAsk, linkKey, TARGET_RENT_KEY } from '@apart/domain'
+import type { TargetRentEstimate } from '@apart/domain'
 import { ActivityService } from '../activity/activity.service'
 import { mapLimit } from '../common/map-limit'
 import { Prisma } from '../generated/prisma'
@@ -51,6 +52,8 @@ export interface FoundListing {
 /** Une annonce trouvée, avec son repère hors ligne et sa zone : prête à écrire. */
 export interface PreparedFound extends FoundListing {
   area: ListingAreaRef | null
+  /** ADR 0057 : le loyer visé estimé, enregistré avec l'annonce. */
+  rentEstimate?: TargetRentEstimate | null
 }
 
 /** Écartée d'emblée : un brouillon écarté avant le lot 34. */
@@ -77,8 +80,8 @@ export function isLinkUrl(url: string): boolean {
 /** Enrichissements menés de front, sans réseau (données importées en base). */
 const ENRICH_CONCURRENCY = 4
 /**
- * Au-delà, le reste attend l'ouverture de la fiche (ADR 0052) : enregistrer
- * trente annonces ne retient pas la fonction plus longtemps.
+ * Au-delà, le reste attend la reprise (`resume`) ou l'ouverture de la fiche :
+ * enregistrer trente annonces ne retient pas la fonction plus longtemps.
  */
 export const FOUND_ENRICH_BUDGET_MS = 8000
 /** Au-delà, la recherche des doublons du reste attend la reprise (`resume`). */
@@ -113,6 +116,8 @@ export class FoundListingsService {
   private readonly logger = new Logger(FoundListingsService.name)
   /** Prochaine reprise possible en lecture, par espace. */
   private readonly resumeAfter = new Map<string, number>()
+  /** Enrichissements en échec : pas retentés à chaque lecture. */
+  private readonly notEnriched = new Set<string>()
 
   constructor(
     private readonly prisma: PrismaService,
@@ -125,7 +130,8 @@ export class FoundListingsService {
 
   /**
    * Le repère hors ligne (centre de la commune) d'une fiche qui n'en a pas,
-   * et la zone. Avant la transaction : ces lectures ont leur connexion.
+   * la zone, et le loyer visé estimé : le prix cible et la rentabilité
+   * existent dès l'enregistrement, quelle que soit l'étape. Avant la transaction : ces lectures ont leur connexion.
    */
   async prepare(found: FoundListing): Promise<PreparedFound> {
     const { listing, area } = await offlineLocation(
@@ -133,7 +139,8 @@ export class FoundListingsService {
       found.input,
       found.placement
     )
-    return { ...found, input: listing, area }
+    const rentEstimate = await this.enrichment.estimateFor(listing)
+    return { ...found, input: listing, area, rentEstimate }
   }
 
   /** Écrit l'annonce et sa trace, dans la transaction de l'appelant. */
@@ -194,6 +201,21 @@ export class FoundListingsService {
         provenance,
         found.receivedAt
       ),
+    }
+    const estimate = found.rentEstimate
+    if (estimate) {
+      listing.rentalPlan = RentalPlanInputSchema.parse({
+        ...(listing.rentalPlan ?? {}),
+        targetRent: estimate.targetRent,
+      })
+      listing.fieldSources = {
+        ...listing.fieldSources,
+        [TARGET_RENT_KEY]: {
+          source: 'estimated',
+          recordedAt: new Date().toISOString(),
+          evidence: estimate.evidence,
+        },
+      }
     }
     await insertListing(tx, {
       id,
@@ -277,15 +299,7 @@ export class FoundListingsService {
     duplicatesMs: number = FOUND_DUPLICATES_BUDGET_MS
   ): Promise<void> {
     if (ids.length === 0) return
-    const until = Date.now() + budgetMs
-    // Les lectures d'enrichissement ne lisent que l'espace et l'identifiant.
-    const member = actor as Member
-    await mapLimit(ids, ENRICH_CONCURRENCY, async id => {
-      if (Date.now() > until) return
-      await this.enrichment
-        .enrich(member, id, { dpe: false, channel, journal: false })
-        .catch(() => null)
-    })
+    await this.enrichWithin(actor, ids, channel, budgetMs)
     const searched = await this.duplicates
       .refreshQuestionsFor(actor, ids, channel, Date.now() + duplicatesMs)
       .catch((error: unknown) => {
@@ -325,7 +339,9 @@ export class FoundListingsService {
    * calculée : la fonction a été coupée après leur enregistrement. En
    * lecture, une fois par minute au plus et jamais celles qui viennent d'être
    * écrites (leur enregistrement se termine peut-être) ; `force` avant une
-   * décision qui lit l'adéquation. Ne lance jamais.
+   * décision qui lit l'adéquation. Puis celles que la limite de temps a
+   * laissées sans données ouvertes (ADR 0057), quelle que soit leur étape :
+   * sans cela, elles restaient incomplètes. Ne lance jamais.
    */
   async resume(
     workspaceId: string,
@@ -359,11 +375,61 @@ export class FoundListingsService {
         // Avant une décision, toutes sont comparées.
         options.force ? Infinity : RESUME_BUDGET_MS
       )
+      if (!options.force && rows.length === 0) {
+        await this.resumeEnrichment(workspaceId, now)
+      }
     } catch (error) {
       this.logger.warn(
         `Reprise des annonces à valider remise à plus tard : ${error instanceof Error ? error.message : String(error)}`
       )
     }
+  }
+
+  /** Les annonces jamais gardées sans données ouvertes, à valider d'abord. */
+  private async resumeEnrichment(
+    workspaceId: string,
+    now: number
+  ): Promise<void> {
+    const rows = await this.prisma.listing.findMany({
+      where: {
+        workspaceId,
+        neverKept: true,
+        mergedIntoId: null,
+        openDataContext: { equals: Prisma.DbNull },
+        updatedAt: { lt: new Date(now - RESUME_DELAY_MS) },
+        ...(this.notEnriched.size
+          ? { id: { notIn: [...this.notEnriched] } }
+          : {}),
+      },
+      select: { id: true },
+      orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
+      take: RESUME_BATCH,
+    })
+    await this.enrichWithin(
+      { workspaceId, id: null },
+      rows.map(row => row.id),
+      'system',
+      RESUME_BUDGET_MS
+    )
+  }
+
+  /** Les données ouvertes, quatre annonces de front, dans la limite de temps. */
+  private async enrichWithin(
+    actor: FoundActor,
+    ids: readonly string[],
+    channel: ActivityChannel,
+    budgetMs: number
+  ): Promise<void> {
+    const until = Date.now() + budgetMs
+    // Les lectures d'enrichissement ne lisent que l'espace et l'identifiant.
+    const member = actor as Member
+    await mapLimit(ids, ENRICH_CONCURRENCY, async id => {
+      if (Date.now() > until) return
+      const done = await this.enrichment
+        .enrich(member, id, { dpe: false, channel, journal: false })
+        .catch(() => null)
+      if (done === null) this.notEnriched.add(id)
+    })
   }
 
   /** L'adéquation aux critères, sans notification ni erreur. */

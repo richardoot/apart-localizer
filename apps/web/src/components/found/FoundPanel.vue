@@ -144,15 +144,16 @@
                 : 'Garder celles « dans les critères »'
             }}
           </UiButton>
-          <span
+          <RouterLink
             v-if="duplicates"
-            class="text-sm text-muted"
+            :to="{ name: 'duplicates' }"
+            class="text-sm text-accent underline underline-offset-2 hover:text-fg"
             data-testid="waiting-duplicates"
             >{{
               duplicates > 1
                 ? `${duplicates} doublons probables attendent toujours ton choix.`
                 : 'Un doublon probable attend toujours ton choix.'
-            }}</span
+            }}</RouterLink
           >
           <span
             v-if="message"

@@ -105,7 +105,7 @@ const CATALOG = {
     description:
       'Enregistre une annonce que le MEMBRE a demandé d’ajouter ; elle est suivie tout de suite. Une annonce que TU as trouvée passe par triage_candidates puis record_exploration (« À valider »), jamais par ici. Une adresse de page donnée : lookup_listing_url d’abord.\n' +
       'Avant d’appeler, ouvre la page, déplie ses sections et relève tout : prix, surface Carrez, pièces, étage, DPE, `annualCharges` ANNUELLES (« 120 €/mois » → 1440), taxe foncière avec son extrait, honoraires, chauffage, lots, description entière, `portalPhotos`, vendeur et référence, `location.addressRaw` le plus précis, `location.district`, `location.commune`. Exemple : { "listing": { "url": "https://…", "title": "T3 Talence", "price": 214000, "surface": 62, "rooms": 3, "location": { "commune": "Talence" } }, "provenance": "ai" }\n' +
-      'Laisse vide ce que la page ne dit pas. `status` est ignoré (« À étudier ») : set_listing_status. Le serveur calcule seul l’adresse normalisée, le plafond de loyer et le loyer visé estimé ; taxe foncière et charges non récupérables lues sont gardées avec leur extrait (`fieldSources.<champ>.evidence`).\n' +
+      'Laisse vide ce que la page ne dit pas. `status` est ignoré (« À étudier ») : set_listing_status. Le serveur calcule seul l’adresse normalisée, le plafond de loyer et, avec surface, pièces et commune, le loyer visé estimé et le prix cible : dis-les au membre ; taxe foncière et charges non récupérables lues sont gardées avec leur extrait (`fieldSources.<champ>.evidence`).\n' +
       'Refusé si le lien, ou l’agence et la référence, sont déjà ceux d’une fiche (la réponse la nomme : add_listing_link). Un doublon probable n’empêche pas la création : l’application demande au membre si c’est le même bien. `ignoreDuplicates: true` seulement s’il a déjà dit que c’est un autre bien. `provenance: "user"` si le membre a dicté. ' +
       W,
     annotations: { ...WRITE, openWorldHint: true },
@@ -300,7 +300,7 @@ const CATALOG = {
     description:
       'Enregistre la lecture d’un portail : les annonces retenues entrent « À valider » (le membre garde ou écarte), les annonces déjà suivies sont vérifiées, les hors critères comptées. À appeler après CHAQUE portail, même sans annonce ou bloqué : c’est ce qui permet de reprendre. La réponse donne la suite.\n' +
       `\`candidates\` : toutes les annonces lues, hors critères comprises (${EXPLORATION_MAX_CANDIDATES} au plus ; au-delà, un autre appel avec un autre \`runKey\`). Celles dont tu as ouvert la page portent \`opened: true\`, \`description\` entière, \`photos\` et tout ce qu’elle affiche. \`portals\` : { portal, status: read | blocked | skipped, count, note }. \`runKey\` : celui proposé par triage_candidates, ou un UUID ; le même en cas de renvoi (rien n’est écrit deux fois).\n` +
-      'Le serveur trie de nouveau. Aucune annonce n’est suivie sans le choix d’un membre, aucun statut ne change. ' +
+      'Le serveur trie de nouveau, estime le loyer visé et calcule le prix cible de chaque annonce créée (il lui faut `surface`, `rooms` et `commune`) : dis-les au membre. Aucune annonce n’est suivie sans le choix d’un membre, aucun statut ne change. ' +
       W,
     annotations: { ...REPLACE_AGAIN, openWorldHint: true },
   },
