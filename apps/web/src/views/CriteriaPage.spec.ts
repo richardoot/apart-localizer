@@ -80,6 +80,13 @@ describe('CriteriaPage', () => {
     expect(first.text()).toContain('Polygone dessiné')
     expect(first.text()).toContain('≤ 200')
     expect(first.text()).toContain('Voir les annonces')
+    // Lot 33 : archiver et supprimer attendent derrière « Plus ».
+    expect(first.find('[data-action="archive"]').exists()).toBe(false)
+    expect(first.find('[data-action="delete"]').exists()).toBe(false)
+    const more = first.get('[data-action="more"]')
+    expect(more.attributes('aria-expanded')).toBe('false')
+    await more.trigger('click')
+    expect(more.attributes('aria-expanded')).toBe('true')
     await first.get('[data-action="archive"]').trigger('click')
     expect(apiMock.searchCriteria.update).toHaveBeenCalledWith(
       'cccccccc-cccc-4ccc-8ccc-cccccccccccc',

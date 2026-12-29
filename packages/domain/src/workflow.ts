@@ -381,7 +381,8 @@ const plural = (n: number, one: string, many: string): string =>
 function stageSub(
   stage: WorkflowStage,
   counts: { total: number; toSort: number; noDate: number; toRate: number },
-  offersPending: number
+  offersPending: number,
+  counterOffers: number
 ): string {
   switch (stage) {
     case 'a-valider':
@@ -400,6 +401,8 @@ function stageSub(
           ? 'Avis donnés'
           : 'Aucune encore'
     case 'offres':
+      // Lot 33 : répondre au vendeur passe avant attendre sa réponse.
+      if (counterOffers > 0) return `${counterOffers} à répondre`
       return offersPending > 0
         ? offersPending > 1
           ? `${offersPending} réponses attendues`
@@ -437,6 +440,8 @@ interface AgendaInput {
   others: readonly DecisionMemberRef[]
   /** Lot 24 : les visites planifiées d'aujourd'hui (heure de Paris). */
   today: readonly WorkflowVisitFact[]
+  /** Lot 33 : les annonces dont le vendeur a répondu par un autre montant. */
+  counterOffers: readonly string[]
   upcoming: readonly WorkflowVisitFact[]
   toApprove: readonly string[]
   followUps: readonly string[]
@@ -451,14 +456,50 @@ const item = (
 
 /**
  * « Ce qui t'attend » : ce qui demande quelque chose au membre connecté,
- * dans l'ordre du bandeau. Les décisions d'abord (trier, confirmer,
- * trancher, finaliser), puis les visites (à venir, à planifier), les avis à
+ * dans l'ordre du bandeau. Lot 33 : d'abord ce qui n'attend pas (la visite
+ * du jour, une contre-proposition du vendeur) ; puis les décisions (trier,
+ * confirmer, trancher, finaliser), les visites (à venir, à planifier), les avis à
  * donner, les messages à valider, les relances dues et les tâches en
  * retard. Aucune note n'y entre : « avis à donner » ne lit que « a noté ou
  * non » pour le membre connecté.
  */
 function agendaOf(input: AgendaInput): WorkflowAgendaItem[] {
   const items: WorkflowAgendaItem[] = []
+  if (input.today.length > 0) {
+    const next = input.today[0] as WorkflowVisitFact
+    const when = visitWhen(next.visitedAt)
+    const hour = when.slice(when.indexOf(',') + 2)
+    items.push(
+      item({
+        key: 'visit_today',
+        count: input.today.length,
+        label: plural(
+          input.today.length,
+          'visite aujourd’hui',
+          'visites aujourd’hui'
+        ),
+        stage: 'a-visiter',
+        detail: input.today.length > 1 ? `première à ${hour}` : `à ${hour}`,
+        listingId: onlyListing(input.today.map(v => v.listingId)),
+      })
+    )
+  }
+  if (input.counterOffers.length > 0) {
+    items.push(
+      item({
+        key: 'counter_offers',
+        count: input.counterOffers.length,
+        label: plural(
+          input.counterOffers.length,
+          'contre-proposition reçue',
+          'contre-propositions reçues'
+        ),
+        stage: 'offres',
+        detail: 'le vendeur attend une réponse',
+        listingId: onlyListing(input.counterOffers),
+      })
+    )
+  }
   const totalToSort = input.toSort['a-valider'] + input.toSort['a-etudier']
   if (totalToSort > 0) {
     items.push(
@@ -498,25 +539,6 @@ function agendaOf(input: AgendaInput): WorkflowAgendaItem[] {
         label: 'à finaliser',
         stage: input.ready[0]?.fromStage ?? null,
         listingId: onlyListing(input.ready.map(p => p.listingId)),
-      })
-    )
-  }
-  if (input.today.length > 0) {
-    const next = input.today[0] as WorkflowVisitFact
-    const when = visitWhen(next.visitedAt)
-    const hour = when.slice(when.indexOf(',') + 2)
-    items.push(
-      item({
-        key: 'visit_today',
-        count: input.today.length,
-        label: plural(
-          input.today.length,
-          'visite aujourd’hui',
-          'visites aujourd’hui'
-        ),
-        stage: 'a-visiter',
-        detail: input.today.length > 1 ? `première à ${hour}` : `à ${hour}`,
-        listingId: onlyListing(input.today.map(v => v.listingId)),
       })
     )
   }
@@ -630,6 +652,8 @@ export function agendaActionLabel(key: WorkflowAgendaItem['key']): string {
       return 'Finaliser'
     case 'visit_today':
       return 'Mode visite'
+    case 'counter_offers':
+      return 'Répondre'
     case 'upcoming_visits':
       return 'Préparer'
     case 'visits_to_plan':
@@ -707,6 +731,7 @@ export function workflowOverview(
     }
   >
   let offersPending = 0
+  const counterOffers: string[] = []
   for (const draft of input.drafts) {
     const bucket = counts['a-valider']
     if (isFoldedOut(draft.fit, draft.decision)) {
@@ -736,11 +761,9 @@ export function workflowOverview(
       bucket.toRate += 1
       opinionsToGive.push(listing.id)
     }
-    if (
-      listing.status === 'offer_made' &&
-      listing.lastOffer !== 'counter_offer'
-    ) {
-      offersPending += 1
+    if (listing.status === 'offer_made') {
+      if (listing.lastOffer === 'counter_offer') counterOffers.push(listing.id)
+      else offersPending += 1
     }
   }
   const stages: WorkflowStageCount[] = WORKFLOW_STAGES.map(stage => ({
@@ -748,7 +771,7 @@ export function workflowOverview(
     count: counts[stage].total,
     outOfCriteria: counts[stage].out,
     toSort: counts[stage].toSort,
-    sub: stageSub(stage, counts[stage], offersPending),
+    sub: stageSub(stage, counts[stage], offersPending, counterOffers.length),
   }))
   const toConfirm = input.proposals.filter(p => p.viewer.canRespond)
   const toSettle = input.proposals.filter(p => p.viewer.canSettle)
@@ -794,6 +817,7 @@ export function workflowOverview(
       ready,
       visitsToPlan,
       opinionsToGive,
+      counterOffers,
       others,
       ...splitToday(
         upcomingVisits(input.plannedVisits ?? [], tracked, now),

@@ -778,6 +778,7 @@
             tabindex="-1"
             class="scroll-mt-[var(--fiche-sticky)]"
             :decision="item.decision"
+            :compact="tab !== 'synthese'"
             :busy="decisionBusy"
             :error="decisionError"
             @withdraw="withdrawDecision"

@@ -29,7 +29,12 @@
       v-if="items.length"
       class="m-0 grid list-none divide-y divide-line overflow-hidden rounded-2xl border border-line bg-surface p-0 sm:grid-cols-2 sm:divide-y-0 sm:gap-px sm:bg-line"
     >
-      <li v-for="item in items" :key="item.key" class="bg-surface">
+      <!-- Lot 33 : une dernière ligne seule prend toute la largeur (plus de case grise vide). -->
+      <li
+        v-for="item in items"
+        :key="item.key"
+        class="bg-surface sm:last:odd:col-span-2"
+      >
         <RouterLink
           :to="agendaTarget(item)"
           class="flex min-h-14 items-center gap-3 px-3.5 py-2 hover:bg-surface-2"

@@ -23,6 +23,7 @@
   )
 
   const TONES: Partial<Record<WorkflowAgendaKey, string>> = {
+    counter_offers: 'bg-ai-soft text-ai',
     to_sort: 'bg-accent-soft text-accent',
     to_confirm: 'bg-warn-soft text-warn',
     to_settle: 'bg-ai-soft text-ai',

@@ -12,8 +12,8 @@
    * La barre d'enregistrement collée en bas de la page Hypothèses (lot 13) :
    * nombre et liste des modifications non enregistrées, nom facultatif de la
    * version, Annuler, « Voir l'impact » (aperçu au-dessus de la barre) et
-   * Enregistrer. Sans modification, une ligne d'état seulement (et le
-   * message du dernier enregistrement).
+   * Enregistrer. Lot 33 : sans rien à dire ni à enregistrer, la barre ne prend
+   * plus de place à l'écran ; son état reste lu par un lecteur d'écran.
    */
   const props = defineProps<{
     changes: FieldChange[]
@@ -36,6 +36,14 @@
   const label = defineModel<string>('label', { required: true })
 
   const pending = computed(() => props.changes.length > 0)
+  const idle = computed(
+    () =>
+      !pending.value &&
+      !props.message &&
+      !props.failure &&
+      props.errors.length === 0 &&
+      !props.impactVisible
+  )
   const changedLabels = computed(() =>
     props.changes.map(change => change.label).join(', ')
   )
@@ -43,7 +51,11 @@
 
 <template>
   <div
-    class="sticky bottom-[var(--bottom-nav,0px)] z-10 border-t border-line bg-bg/95 backdrop-blur"
+    :class="
+      idle
+        ? 'sr-only'
+        : 'sticky bottom-[var(--bottom-nav,0px)] z-10 border-t border-line bg-bg/95 backdrop-blur'
+    "
     data-testid="save-bar"
   >
     <div

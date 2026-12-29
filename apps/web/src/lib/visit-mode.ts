@@ -1,4 +1,4 @@
-import type { Opinion, Visit, VisitStatus } from '@apart/contracts'
+import type { Listing, Opinion, Visit, VisitStatus } from '@apart/contracts'
 import { appendVisitRemark, visitRemarkLine } from '@apart/domain'
 import { LOCAL_PREFIX, laneOf } from './outbox'
 import type { OutboxData, OutboxEntry, VisitRef } from './outbox'
@@ -196,4 +196,42 @@ export function namesText(names: readonly string[]): string {
  */
 export function visitFinishLabel(status: VisitStatus): string {
   return status === 'planned' ? 'Terminer la visite' : 'Fermer'
+}
+
+// ---------------------------------------------------------------------------
+// Lot 33 : y aller
+// ---------------------------------------------------------------------------
+
+export interface VisitAddress {
+  text: string | null
+  /** Connue à la rue ou au numéro : assez sûre pour un itinéraire. */
+  exact: boolean
+}
+
+/** L'adresse à montrer sur place ; à défaut, le quartier et la commune. */
+export function visitAddressOf(
+  location: Pick<
+    Listing['location'],
+    'addressRaw' | 'addressNormalized' | 'district' | 'commune' | 'precision'
+  >
+): VisitAddress {
+  const address = location.addressNormalized ?? location.addressRaw
+  const exact =
+    Boolean(address) &&
+    (location.precision === 'exact' || location.precision === 'street')
+  const area = [location.district, location.commune].filter(Boolean).join(', ')
+  return { text: address || area || null, exact }
+}
+
+/** Le lien d'itinéraire, ouvert par le membre seulement ; null si l'adresse n'est pas sûre. */
+export function directionsUrl(address: VisitAddress | null): string | null {
+  if (!address?.exact || !address.text) return null
+  const query = new URLSearchParams({ api: '1', destination: address.text })
+  return `https://www.google.com/maps/dir/?${query.toString()}`
+}
+
+/** « 05 56 00 00 00 » → « tel:0556000000 » ; null si ce n'est pas un numéro. */
+export function phoneHref(phone: string | null): string | null {
+  const digits = (phone ?? '').replace(/[^\d+]/g, '')
+  return /^\+?\d{6,15}$/.test(digits) ? `tel:${digits}` : null
 }

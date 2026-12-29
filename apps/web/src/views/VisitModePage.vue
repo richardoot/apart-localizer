@@ -36,7 +36,9 @@
   import UiCheckbox from '@/components/ui/UiCheckbox.vue'
   import UiField from '@/components/ui/UiField.vue'
   import UiIcon from '@/components/ui/UiIcon.vue'
+  import VisitPlace from '@/components/visit-mode/VisitPlace.vue'
   import VisitPendingList from '@/components/visit-mode/VisitPendingList.vue'
+  import { useListingExchanges } from '@/composables/useAgencyRequests'
   import { useListing, useListingMutations } from '@/composables/useListings'
   import { useOutbox } from '@/composables/useOutbox'
   import { useVisits } from '@/composables/useVisits'
@@ -55,10 +57,11 @@
     projectScores,
     projectTaskDone,
     projectVisit,
+    visitAddressOf,
     visitFinishLabel,
     visitViewOf,
   } from '@/lib/visit-mode'
-  import type { VisitView } from '@/lib/visit-mode'
+  import type { VisitAddress, VisitView } from '@/lib/visit-mode'
   import { useAuthStore } from '@/stores/auth'
   import { useFeedbackStore } from '@/stores/feedback'
 
@@ -86,6 +89,8 @@
   const { me, members } = useWorkspace()
   const mutations = useListingMutations()
   const meId = computed(() => me.value?.id ?? null)
+  /** Lot 33 : le contact de l'annonceur, pour l'appeler ; son échec ne bloque pas la visite. */
+  const exchanges = useListingExchanges(listingId)
 
   // -------------------------------------------------------------------------
   // Le dernier état lu, gardé sur l'appareil (rouvrir l'écran sans réseau)
@@ -97,6 +102,8 @@
       title: string
       status: ListingStatus
       commune: string | null
+      /** Lot 33 : absente d'un état gardé avant. Le contact, lui, n'est jamais gardé sur l'appareil. */
+      address?: VisitAddress
     }
     tasks: Task[]
     mine: Opinion | null
@@ -132,6 +139,7 @@
         title: item.listing.title,
         status: item.listing.status,
         commune: item.listing.location.commune ?? null,
+        address: visitAddressOf(item.listing.location),
       },
       tasks: item.tasks,
       mine: item.opinions.find(o => o.memberId === meId.value) ?? null,
@@ -687,7 +695,7 @@
       </div>
     </header>
 
-    <main
+    <div
       class="mx-auto grid w-full max-w-[40rem] flex-1 content-start gap-4 px-4 pt-4 pb-32"
     >
       <p
@@ -731,6 +739,11 @@
           </section>
 
           <template v-else>
+            <VisitPlace
+              v-if="visit.status === 'planned'"
+              :address="context.listing.address ?? null"
+              :contact="exchanges.data.value?.contact ?? null"
+            />
             <!-- Les points à vérifier -->
             <section
               :class="card"
@@ -1092,7 +1105,7 @@
           </template>
         </template>
       </QueryState>
-    </main>
+    </div>
 
     <footer
       v-if="visit && context"

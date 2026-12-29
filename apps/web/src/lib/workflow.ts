@@ -269,8 +269,16 @@ function stageStats(
       ]
     default:
       // Lot 25 : la rentabilité est dans les jugements étiquetés de la ligne.
+      // Lot 33 : le prix cible à côté du prix affiché, pour juger l'écart sans ouvrir la fiche.
       return [
         { label: 'Prix', value: price },
+        {
+          label: 'Prix cible',
+          value:
+            item.evaluation.targetPrice.targetPrice === null
+              ? '—'
+              : formatEuros(item.evaluation.targetPrice.targetPrice),
+        },
         { label: 'Coût tout compris', value: formatEuros(m.totalCost) },
       ]
   }

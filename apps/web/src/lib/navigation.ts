@@ -11,7 +11,13 @@ import type { IconName } from '@/lib/icons'
 
 /** Les entrées de l'en-tête d'ordinateur ; `account` est le menu du compte. */
 export type DesktopEntry =
-  'home' | 'listings' | 'criteria' | 'assumptions' | 'activity' | 'account'
+  | 'home'
+  | 'listings'
+  | 'criteria'
+  | 'assumptions'
+  | 'claude'
+  | 'activity'
+  | 'account'
 
 /** Les entrées de la barre du bas au téléphone. */
 export type PhoneEntry = 'home' | 'listings' | 'add' | 'notifications' | 'more'
@@ -21,6 +27,8 @@ export interface NavLink<E extends string> {
   to: string
   label: string
   icon: IconName
+  /** Lot 33 : montrée à partir de 1024 px ; en dessous, elle reste dans le menu du compte. */
+  wideOnly?: boolean
 }
 
 export const DESKTOP_LINKS: readonly NavLink<DesktopEntry>[] = [
@@ -32,6 +40,14 @@ export const DESKTOP_LINKS: readonly NavLink<DesktopEntry>[] = [
     to: '/hypotheses',
     label: 'Hypothèses',
     icon: 'sliders',
+  },
+  // Lot 33 : Claude trouve les annonces et prépare les messages, il a son entrée.
+  {
+    entry: 'claude',
+    to: '/claude',
+    label: 'Claude',
+    icon: 'spark',
+    wideOnly: true,
   },
   { entry: 'activity', to: '/activite', label: 'Activité', icon: 'clock' },
 ]
@@ -113,7 +129,7 @@ const DESKTOP_OF: Record<string, DesktopEntry> = {
   workspace: 'account',
   'opinion-criteria': 'account',
   notifications: 'account',
-  claude: 'account',
+  claude: 'claude',
   more: 'account',
 }
 

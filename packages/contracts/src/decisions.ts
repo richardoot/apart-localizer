@@ -391,6 +391,7 @@ export const WorkflowAgendaKeySchema = z.enum([
   'to_settle',
   'ready',
   'visit_today',
+  'counter_offers',
   'upcoming_visits',
   'visits_to_plan',
   'opinions_to_give',
@@ -403,9 +404,11 @@ export type WorkflowAgendaKey = z.infer<typeof WorkflowAgendaKeySchema>
 /**
  * Lot 23 (ADR 0033) : les lignes de « Ce qui t'attend » que la page Annonces
  * montre ; l'accueil les montre toutes (messages, relances, visites à venir,
- * tâches en retard en plus).
+ * tâches en retard en plus). Lot 33 : une contre-proposition du vendeur en
+ * fait partie, elle attend notre réponse.
  */
 export const STAGE_AGENDA_KEYS: readonly WorkflowAgendaKey[] = [
+  'counter_offers',
   'to_sort',
   'to_confirm',
   'to_settle',

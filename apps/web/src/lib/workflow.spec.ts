@@ -103,7 +103,11 @@ describe('les lignes d’une annonce', () => {
       context
     )
     // Lot 25 : la rentabilité n'est plus une colonne « Verdict » sans étiquette.
-    expect(row.stats.map(s => s.label)).toEqual(['Prix', 'Coût tout compris'])
+    expect(row.stats.map(s => s.label)).toEqual([
+      'Prix',
+      'Prix cible',
+      'Coût tout compris',
+    ])
     expect(row.judgements.map(j => j.label)).toEqual([
       'Rentabilité',
       'Location',

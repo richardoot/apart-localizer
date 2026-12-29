@@ -30,6 +30,7 @@ const stage = (etape: WorkflowStage | null): RouteLocationRaw => ({
 /** L'onglet de la fiche qu'ouvre une ligne qui ne vise qu'une annonce. */
 const TAB_OF: Partial<Record<WorkflowAgendaKey, ListingTab>> = {
   ready: 'synthese',
+  counter_offers: 'negocier',
   upcoming_visits: 'a-faire',
   visits_to_plan: 'a-faire',
   opinions_to_give: 'synthese',
@@ -78,6 +79,7 @@ export const AGENDA_TONES: Record<WorkflowAgendaKey, string> = {
   to_settle: 'bg-ai-soft text-ai',
   ready: 'bg-info-soft text-info',
   visit_today: 'bg-good-soft text-good',
+  counter_offers: 'bg-ai-soft text-ai',
   upcoming_visits: 'bg-good-soft text-good',
   visits_to_plan: 'bg-surface-2 text-fg',
   opinions_to_give: 'bg-opinion-soft text-opinion',

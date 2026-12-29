@@ -434,6 +434,7 @@ MCP et consentement OAuth : 0017.
 - Coût CPU sur Vercel (même origine `/api`, portier des requêtes, paquets au premier usage) : 0048
 - Requêtes lentes (tram par l'index, décomptes des imports en mémoire) : 0049
 - Cartes : couches fiables, un repère par endroit, affichage retenu : 0050
+- Lot 33, audit de l'interface (ce qui presse d'abord, chaque chose une fois, listes repliées) : 0051
 
 Identifiants de code en anglais ; textes d'interface, messages d'erreur métier et descriptions
 Zod en français.

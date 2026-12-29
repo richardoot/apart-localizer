@@ -76,6 +76,28 @@ describe('CompareTable', () => {
     expect(precision.findAll('[data-testid="precision-badge"]')).toHaveLength(2)
   })
 
+  it('lot 33 : seulement les différences ; retirer une annonce, jamais sous deux', async () => {
+    const same = {
+      ...result,
+      items: result.items.map(i => ({
+        ...i,
+        listing: { ...i.listing, surface: 50 },
+      })),
+    }
+    const wrapper = mount(CompareTable, { props: { result: same } })
+    expect(wrapper.find('[data-row="precision"]').exists()).toBe(true)
+    await wrapper.get('input[type="checkbox"]').setValue(true)
+    expect(wrapper.find('[data-row="precision"]').exists()).toBe(false)
+    expect(wrapper.find('[data-row="price"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="compare-remove"]').exists()).toBe(false)
+    const third = { ...result.items[1]!, listing: { ...dear.listing, id: 'c' } }
+    await wrapper.setProps({
+      result: { ...result, items: [...result.items, third] },
+    })
+    await wrapper.findAll('[data-testid="compare-remove"]')[2]?.trigger('click')
+    expect(wrapper.emitted('remove')).toEqual([['c']])
+  })
+
   it('lot 9 : « Coût tout compris » et la base de calcul de chaque indicateur', () => {
     const wrapper = mount(CompareTable, { props: { result } })
     const basis = (row: string) =>

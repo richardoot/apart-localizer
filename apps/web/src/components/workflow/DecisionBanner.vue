@@ -16,6 +16,8 @@
   const props = defineProps<{
     decision: DecisionProposal
     busy?: boolean
+    /** Lot 33 : hors de la Synthèse, une ligne sans la phrase d'explication. */
+    compact?: boolean
     /** Lot 22 : l'échec de la dernière réponse, dit dans le bandeau. */
     error?: string | null
   }>()
@@ -89,10 +91,14 @@
         class="flex flex-wrap items-center justify-between gap-x-3.5 gap-y-2"
       >
         <span class="min-w-0 flex-[1_1_20rem]">
-          <strong>{{ text.head }}</strong>
-          {{ text.body }}
+          <strong>{{ text.head }}</strong
+          >{{ ' ' }}
+          <span :class="compact ? 'max-sm:sr-only' : ''">{{ text.body }}</span>
         </span>
-        <span v-if="decision.viewer.isAuthor" class="flex flex-wrap gap-2">
+        <span
+          v-if="decision.viewer.isAuthor"
+          class="flex flex-wrap gap-2 max-sm:w-full max-sm:*:flex-1 max-sm:*:px-2"
+        >
           <UiButton
             :disabled="busy"
             data-action="withdraw"

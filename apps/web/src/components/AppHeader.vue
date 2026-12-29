@@ -52,12 +52,13 @@
           v-for="link in DESKTOP_LINKS"
           :key="link.entry"
           :to="link.to"
-          class="inline-flex min-h-11 items-center rounded-lg px-3 text-sm hover:bg-surface-2 hover:text-fg"
-          :class="
+          class="min-h-11 items-center rounded-lg px-3 text-sm hover:bg-surface-2 hover:text-fg"
+          :class="[
+            link.wideOnly ? 'hidden lg:inline-flex' : 'inline-flex',
             current === link.entry
               ? 'bg-accent-soft font-medium text-fg'
-              : 'text-muted'
-          "
+              : 'text-muted',
+          ]"
           :aria-current="current === link.entry ? 'page' : undefined"
           :data-entry="link.entry"
         >
@@ -74,10 +75,12 @@
       v-if="me"
       to="/plus"
       class="inline-flex min-h-11 min-w-0 items-center gap-2 text-sm text-muted sm:hidden"
-      :aria-label="`${me.displayName} : compte et réglages`"
       data-testid="phone-who"
     >
-      <span class="truncate">{{ me.displayName }}</span>
+      <span class="truncate"
+        >{{ me.displayName
+        }}<span class="sr-only"> : compte et réglages</span></span
+      >
       <span
         aria-hidden="true"
         class="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent-soft text-sm font-semibold text-accent"

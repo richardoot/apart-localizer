@@ -115,6 +115,9 @@
       .filter(t => !t.done && t.field !== null)
       .map(t => t.field as ListingQuestionField)
   )
+  const highlightSides = computed(() =>
+    (['good', 'watch'] as const).filter(side => highlights.value[side].length)
+  )
   const highlights = computed(() =>
     listingHighlights({
       metrics: props.evaluation?.metrics ?? null,
@@ -265,8 +268,9 @@
         Pas encore de réponse : saisis un prix et un loyer visé pour que
         l’application la calcule.
       </p>
+      <!-- Lot 33 : le bandeau de la proposition est juste au-dessus, avec ses boutons : pas de second bouton qui y renvoie. -->
       <div
-        v-if="action.kind !== 'none'"
+        v-if="action.kind !== 'none' && action.kind !== 'decision'"
         class="flex flex-wrap items-center gap-x-3 gap-y-1.5"
       >
         <UiButton
@@ -406,9 +410,14 @@
       <PortalPhotos :photos="listing.portalPhotos" />
     </section>
 
-    <div class="grid gap-4 @3xl:grid-cols-2">
+    <!-- Lot 33 : un côté vide n'est pas montré ; l'autre prend la place. -->
+    <div
+      v-if="highlightSides.length"
+      class="grid gap-4"
+      :class="highlightSides.length > 1 ? '@3xl:grid-cols-2' : ''"
+    >
       <section
-        v-for="side in ['good', 'watch'] as const"
+        v-for="side in highlightSides"
         :key="side"
         :class="[card, 'grid content-start gap-2.5']"
         :aria-labelledby="`highlights-${side}-title`"
@@ -417,7 +426,7 @@
         <h2 :id="`highlights-${side}-title`" class="text-base font-semibold">
           {{ side === 'good' ? 'Ce qui plaît' : 'À surveiller' }}
         </h2>
-        <ul v-if="highlights[side].length" class="grid gap-2 leading-snug">
+        <ul class="grid gap-2 leading-snug">
           <li
             v-for="point in highlights[side]"
             :key="point.key"
@@ -439,13 +448,6 @@
             </UiButton>
           </li>
         </ul>
-        <p v-else class="text-sm text-muted">
-          {{
-            side === 'good'
-              ? 'Rien à mettre en avant pour l’instant.'
-              : 'Rien à signaler pour l’instant.'
-          }}
-        </p>
       </section>
     </div>
 

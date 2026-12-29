@@ -19,6 +19,8 @@
    * téléphone) ; devant, la photo de couverture quand l'annonce en a une.
    * Lot 26 : un jugement « à confirmer » n'est pas montré dans une ligne
    * (`rowJudgements`) ; au téléphone, symbole et forme courte sur une ligne.
+   * Lot 33 : au téléphone aussi, chaque chiffre porte son intitulé (« 139 000 €
+   * · 149 425 € » ne disait pas lequel était le prix).
    */
   const props = withDefaults(
     defineProps<{
@@ -59,8 +61,6 @@
     props.selected?.includes(row.id) ?? false
 
   const isExpanded = (id: string): boolean => props.expanded.includes(id)
-  const compact = (row: StageRowView): string =>
-    row.stats.map(s => s.value).join(' · ')
   const empty = computed(() => props.rows.length === 0)
   const phone = useMediaQuery('(max-width: 639px)')
   const coverOf = (row: StageRowView): Cover | null =>
@@ -89,7 +89,7 @@
             <!-- Lot 26 : cocher pour comparer, depuis la liste. -->
             <UiCheckbox
               v-if="selectable(row)"
-              class="-my-2 -mr-1.5 flex-none"
+              class="-my-3 -mr-1.5 flex-none"
               :model-value="isSelected(row)"
               :disabled="selectionFull && !isSelected(row)"
               :aria-label="`Comparer « ${row.title} »`"
@@ -104,7 +104,7 @@
                 v-if="linkTo(row)"
                 :to="linkTo(row)"
                 variant="link"
-                class="w-fit justify-start text-left font-semibold no-underline hover:underline"
+                class="-my-2.5 w-fit justify-start text-left font-semibold no-underline hover:underline sm:my-0"
                 data-testid="row-title"
               >
                 {{ row.title }}
@@ -112,7 +112,7 @@
               <UiButton
                 v-else
                 variant="link"
-                class="w-fit justify-start text-left font-semibold no-underline hover:underline"
+                class="-my-2.5 w-fit justify-start text-left font-semibold no-underline hover:underline sm:my-0"
                 :aria-expanded="
                   row.kind === 'draft' ? isExpanded(row.id) : undefined
                 "
@@ -121,14 +121,9 @@
               >
                 {{ row.title }}
               </UiButton>
-              <span class="hidden text-xs text-muted sm:inline">{{
+              <span class="text-xs text-muted" data-testid="row-meta">{{
                 row.meta
               }}</span>
-              <!-- Lot 25 : au téléphone, les chiffres et le lieu sur une ligne, pour garder trois annonces à l'écran malgré les jugements. -->
-              <p class="truncate text-sm sm:hidden">
-                <span class="text-fg tabular-nums">{{ compact(row) }}</span
-                ><span class="text-xs text-muted"> · {{ row.meta }}</span>
-              </p>
               <!-- Lot 26 : les jugements à confirmer sont omis (domain) ; au téléphone, symbole et forme courte, une ligne. -->
               <JudgementPills
                 :judgements="rowJudgements(row.judgements)"
@@ -138,13 +133,23 @@
               />
             </div>
           </div>
+          <!-- Lot 33 : une grille de chiffres étiquetés au téléphone, des colonnes de la ligne sur ordinateur. -->
           <div
-            v-for="stat in row.stats"
-            :key="stat.label"
-            class="hidden min-w-0 flex-col gap-px sm:flex sm:flex-[1_1_108px]"
+            class="grid grid-cols-3 gap-x-3 sm:contents"
+            data-testid="row-stats"
           >
-            <span class="text-xs text-muted">{{ stat.label }}</span>
-            <span class="tabular-nums">{{ stat.value }}</span>
+            <div
+              v-for="stat in row.stats"
+              :key="stat.label"
+              class="flex min-w-0 flex-col gap-px sm:flex-[1_1_108px]"
+            >
+              <span class="truncate text-xs text-muted sm:whitespace-normal">{{
+                stat.label
+              }}</span>
+              <span class="text-sm tabular-nums sm:text-base">{{
+                stat.value
+              }}</span>
+            </div>
           </div>
           <!-- Lot 23 : au téléphone, l'état et le bouton sur une même ligne (trois annonces à l'écran). -->
           <div class="flex items-center gap-3 sm:contents">

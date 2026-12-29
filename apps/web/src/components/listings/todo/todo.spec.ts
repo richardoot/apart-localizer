@@ -260,6 +260,17 @@ describe('onglet « À faire » (lot 19)', () => {
   it('une seule liste : visites, questions à l’annonceur et tâches ; filtres, compteur, le fait en bas', async () => {
     const wrapper = mountTab()
     await flushPromises()
+    // Lot 33 : le fait est replié, sauf une réponse dont une valeur attend « Appliquer ».
+    const keys = () =>
+      wrapper
+        .findAll('[data-testid="todo-item"]')
+        .map(i => i.attributes('data-key'))
+    expect(keys()).not.toContain(`task:${id(8)}`)
+    expect(keys()).toContain(`task:${id(3)}`)
+    const toggle = wrapper.get('[data-testid="todo-done-toggle"]')
+    expect(toggle.text()).toBe('Voir ce qui est fait (1)')
+    await toggle.trigger('click')
+    expect(toggle.text()).toBe('Masquer ce qui est fait')
     const items = wrapper.findAll('[data-testid="todo-item"]')
     expect(items.map(i => i.attributes('data-key'))).toEqual([
       `visit:${VISIT.id}`,
@@ -345,6 +356,7 @@ describe('onglet « À faire » (lot 19)', () => {
     apiMock.tasks.create.mockResolvedValue({})
     const wrapper = mountTab()
     await flushPromises()
+    await wrapper.get('[data-testid="todo-done-toggle"]').trigger('click')
     const loan = row(wrapper, `task:${id(6)}`)
     const box = loan.get('[data-testid="todo-toggle"]')
     expect(box.attributes('aria-label')).toBe(
@@ -680,6 +692,7 @@ describe('lot 22 : retours au bon endroit', () => {
     )
     const wrapper = mountTab()
     await flushPromises()
+    await wrapper.get('[data-testid="todo-done-toggle"]').trigger('click')
     const loan = row(wrapper, `task:${id(6)}`)
     await loan.get('[data-testid="todo-toggle"]').setValue(true)
     await flushPromises()

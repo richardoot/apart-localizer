@@ -1,7 +1,8 @@
 <script setup lang="ts">
   import type { RouteLocationRaw } from 'vue-router'
   import UiButton from '@/components/ui/UiButton.vue'
-  import { computed } from 'vue'
+  import UiCheckbox from '@/components/ui/UiCheckbox.vue'
+  import { computed, ref } from 'vue'
   import { CRITERIA_FIT_LEVEL_LABELS, JUDGEMENT_LABELS } from '@apart/contracts'
   import type {
     CompareItem,
@@ -42,7 +43,7 @@
     }>(),
     { meId: null, linkOf: null }
   )
-  const emit = defineEmits<{ open: [id: string] }>()
+  const emit = defineEmits<{ open: [id: string]; remove: [id: string] }>()
 
   interface Row {
     key: string
@@ -250,6 +251,25 @@
     return [global, ...criteria, common, disagreements]
   })
 
+  /**
+   * Lot 33 : « Seulement les différences » cache les lignes où toutes les
+   * annonces disent la même chose (le critère d'avis que personne n'a noté
+   * compris).
+   */
+  const onlyDifferences = ref(false)
+  const differs = (values: readonly string[]): boolean =>
+    new Set(values).size > 1
+  const shownRows = computed(() =>
+    onlyDifferences.value
+      ? rows.value.filter(r => differs(props.result.items.map(r.value)))
+      : rows.value
+  )
+  const shownOpinionRows = computed(() =>
+    onlyDifferences.value
+      ? opinionRows.value.filter(r => differs(r.cells))
+      : opinionRows.value
+  )
+
   const isBest = (row: Row, item: CompareItem): boolean =>
     row.best !== undefined &&
     props.result.best[row.best] === item.listing.id &&
@@ -257,109 +277,142 @@
 </script>
 
 <template>
-  <div
-    class="relative overflow-x-auto rounded-2xl border border-line bg-surface"
-  >
-    <table class="w-full text-sm" data-testid="compare-table">
-      <thead class="bg-surface-2 text-left text-xs text-muted">
-        <tr>
-          <th scope="col" class="px-3 py-2 font-medium">Indicateur</th>
-          <th
-            v-for="item in result.items"
-            :key="item.listing.id"
-            scope="col"
-            class="px-3 py-2 font-medium"
-          >
-            <UiButton
-              v-if="linkOf"
-              :to="linkOf(item.listing.id)"
-              variant="link"
-              size="sm"
-              class="justify-start text-left font-display font-bold text-fg no-underline hover:text-accent"
-              data-testid="compare-title"
-            >
-              {{ item.listing.title }}
-            </UiButton>
-            <UiButton
-              v-else
-              variant="link"
-              size="sm"
-              class="justify-start text-left font-display font-bold text-fg no-underline hover:text-accent"
-              data-testid="compare-title"
-              @click="emit('open', item.listing.id)"
-            >
-              {{ item.listing.title }}
-            </UiButton>
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr
-          v-for="row in rows"
-          :key="row.key"
-          class="border-t border-line"
-          :data-row="row.key"
-        >
-          <th scope="row" class="px-3 py-2 text-left font-medium text-muted">
-            <span class="inline-flex items-center gap-1.5"
-              >{{ row.label }}
-              <CostBasisBadge v-if="row.basis" :basis="row.basis" compact
-            /></span>
-          </th>
-          <td
-            v-for="item in result.items"
-            :key="item.listing.id"
-            class="px-3 py-2 tabular-nums"
-            :class="isBest(row, item) ? 'font-semibold text-good' : ''"
-            :data-best="isBest(row, item) ? 'true' : undefined"
-          >
-            <PrecisionBadge
-              v-if="row.key === 'precision'"
-              :location="item.listing.location"
-            />
-            <template v-else>{{ row.value(item) }}</template>
-            <span v-if="isBest(row, item)" aria-label="meilleure">★</span>
-          </td>
-        </tr>
-        <template v-if="opinionRows.length">
-          <tr class="border-t-2 border-line bg-surface-2">
+  <div class="grid min-w-0 gap-2">
+    <UiCheckbox
+      v-model="onlyDifferences"
+      label="Seulement les différences"
+      data-testid="compare-differences"
+    />
+    <!-- Lot 33 : le cadre défile, l'intitulé de chaque ligne reste à gauche. -->
+    <div
+      role="region"
+      aria-label="Comparaison des annonces"
+      tabindex="0"
+      class="relative overflow-x-auto overscroll-x-contain rounded-2xl border border-line bg-surface focus-visible:outline-2 focus-visible:outline-accent"
+    >
+      <table class="w-full text-sm" data-testid="compare-table">
+        <thead class="bg-surface-2 text-left text-xs text-muted">
+          <tr>
             <th
-              scope="colgroup"
-              :colspan="result.items.length + 1"
-              class="px-3 py-2 text-left text-xs font-semibold text-muted"
+              scope="col"
+              class="sticky left-0 z-10 bg-surface-2 px-3 py-2 font-medium"
             >
-              Nos avis côte à côte
+              Indicateur
+            </th>
+            <th
+              v-for="item in result.items"
+              :key="item.listing.id"
+              scope="col"
+              class="min-w-36 px-3 py-2 align-top font-medium"
+            >
+              <UiButton
+                v-if="linkOf"
+                :to="linkOf(item.listing.id)"
+                variant="link"
+                size="sm"
+                class="justify-start text-left font-display font-bold text-fg no-underline hover:text-accent"
+                data-testid="compare-title"
+              >
+                {{ item.listing.title }}
+              </UiButton>
+              <UiButton
+                v-else
+                variant="link"
+                size="sm"
+                class="justify-start text-left font-display font-bold text-fg no-underline hover:text-accent"
+                data-testid="compare-title"
+                @click="emit('open', item.listing.id)"
+              >
+                {{ item.listing.title }}
+              </UiButton>
+              <UiButton
+                v-if="result.items.length > 2"
+                variant="ghost"
+                size="sm"
+                icon="close"
+                class="-ml-2.5"
+                :aria-label="`Retirer « ${item.listing.title} » de la comparaison`"
+                data-testid="compare-remove"
+                @click="emit('remove', item.listing.id)"
+                >Retirer</UiButton
+              >
             </th>
           </tr>
+        </thead>
+        <tbody>
           <tr
-            v-for="row in opinionRows"
+            v-for="row in shownRows"
             :key="row.key"
             class="border-t border-line"
             :data-row="row.key"
           >
-            <th scope="row" class="px-3 py-2 text-left font-medium text-muted">
-              {{ row.label }}
+            <th
+              scope="row"
+              class="sticky left-0 bg-surface px-3 py-2 text-left font-medium text-muted max-sm:max-w-32"
+            >
+              <span class="inline-flex items-center gap-1.5"
+                >{{ row.label }}
+                <CostBasisBadge v-if="row.basis" :basis="row.basis" compact
+              /></span>
             </th>
             <td
-              v-for="(cell, index) in row.cells"
-              :key="index"
+              v-for="item in result.items"
+              :key="item.listing.id"
               class="px-3 py-2 tabular-nums"
-              :class="row.best.includes(index) ? 'font-bold text-fg' : ''"
-              :data-best="row.best.includes(index) ? 'true' : undefined"
+              :class="isBest(row, item) ? 'font-semibold text-good' : ''"
+              :data-best="isBest(row, item) ? 'true' : undefined"
             >
-              {{ cell }}
+              <PrecisionBadge
+                v-if="row.key === 'precision'"
+                :location="item.listing.location"
+              />
+              <template v-else>{{ row.value(item) }}</template>
+              <span v-if="isBest(row, item)" aria-label="meilleure">★</span>
             </td>
           </tr>
-        </template>
-      </tbody>
-    </table>
-    <p
-      v-if="opinionRows.length && memberNames.length"
-      class="border-t border-line px-3 py-2 text-xs text-muted"
-      data-testid="compare-opinions-legend"
-    >
-      Chaque case : {{ memberNames.join(' / ') }} ; en gras, la meilleure note
-      commune de la ligne.
-    </p>
+          <template v-if="shownOpinionRows.length">
+            <tr class="border-t-2 border-line bg-surface-2">
+              <th
+                scope="colgroup"
+                :colspan="result.items.length + 1"
+                class="px-3 py-2 text-left text-xs font-semibold text-muted"
+              >
+                Nos avis côte à côte
+              </th>
+            </tr>
+            <tr
+              v-for="row in shownOpinionRows"
+              :key="row.key"
+              class="border-t border-line"
+              :data-row="row.key"
+            >
+              <th
+                scope="row"
+                class="sticky left-0 bg-surface px-3 py-2 text-left font-medium text-muted max-sm:max-w-32"
+              >
+                {{ row.label }}
+              </th>
+              <td
+                v-for="(cell, index) in row.cells"
+                :key="index"
+                class="px-3 py-2 tabular-nums"
+                :class="row.best.includes(index) ? 'font-bold text-fg' : ''"
+                :data-best="row.best.includes(index) ? 'true' : undefined"
+              >
+                {{ cell }}
+              </td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+      <p
+        v-if="shownOpinionRows.length && memberNames.length"
+        class="border-t border-line px-3 py-2 text-xs text-muted"
+        data-testid="compare-opinions-legend"
+      >
+        Chaque case : {{ memberNames.join(' / ') }} ; en gras, la meilleure note
+        commune de la ligne.
+      </p>
+    </div>
   </div>
 </template>

@@ -38,7 +38,7 @@
     variant="ghost"
     icon="user"
     width="w-72"
-    :class="active ? 'bg-accent-soft text-fg' : 'text-muted'"
+    :class="active ? 'bg-accent-soft text-fg!' : 'text-muted'"
     :aria-label="`Compte de ${name} : Claude, espace, notifications, thème, déconnexion`"
     data-testid="account-menu"
   >

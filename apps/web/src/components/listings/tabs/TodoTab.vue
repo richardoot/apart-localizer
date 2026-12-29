@@ -25,6 +25,7 @@
   import { cardClasses } from '@/lib/ui'
   import {
     TODO_FILTERS,
+    hasProposedValue,
     requestRows,
     taskLabelFor,
     todoCounts,
@@ -72,7 +73,25 @@
   const shown = computed(() => filterTodo(items.value, filter.value))
   const counts = computed(() => todoCounts(items.value))
   const progress = computed(() => todoProgress(items.value))
-  const rows = computed(() => requestRows(shown.value))
+  /**
+   * Lot 33 : ce qui est fait se replie. Une réponse dont une valeur attend
+   * encore « Appliquer » reste montrée : la tâche est cochée, pas finie.
+   */
+  const doneOpen = ref(false)
+  const visible = computed(() =>
+    doneOpen.value
+      ? shown.value
+      : shown.value.filter(
+          i => !i.done || hasProposedValue(requestOf(i.requestId))
+        )
+  )
+  const foldedCount = computed(
+    () =>
+      shown.value.filter(
+        i => i.done && !hasProposedValue(requestOf(i.requestId))
+      ).length
+  )
+  const rows = computed(() => requestRows(visible.value))
 
   const taskOf = (id: string): Task | null =>
     props.item.tasks.find(t => t.id === id) ?? null
@@ -245,14 +264,14 @@
       </div>
 
       <ul
-        v-if="shown.length"
+        v-if="visible.length"
         id="echanges"
         class="grid scroll-mt-32 gap-2"
         aria-label="Ce qu’il reste à faire"
         data-testid="todo-list"
       >
         <TodoItemRow
-          v-for="row in shown"
+          v-for="row in visible"
           :key="row.key"
           :item="row"
           :task="row.kind === 'task' ? taskOf(row.id) : null"
@@ -318,7 +337,7 @@
         />
       </ul>
       <p
-        v-else
+        v-else-if="!foldedCount"
         class="text-sm text-muted"
         :class="cardClasses('default', 'sm')"
         data-testid="todo-empty"
@@ -329,6 +348,21 @@
             : 'Rien de ce type pour cette annonce : choisis « Tout » pour voir le reste.'
         }}
       </p>
+
+      <UiButton
+        v-if="foldedCount"
+        variant="link"
+        class="w-fit"
+        :icon-right="doneOpen ? 'chevron-up' : 'chevron-down'"
+        :aria-expanded="doneOpen"
+        data-testid="todo-done-toggle"
+        @click="doneOpen = !doneOpen"
+        >{{
+          doneOpen
+            ? 'Masquer ce qui est fait'
+            : `Voir ce qui est fait (${foldedCount})`
+        }}</UiButton
+      >
 
       <form
         class="grid gap-2"

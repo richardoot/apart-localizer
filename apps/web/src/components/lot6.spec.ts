@@ -23,7 +23,6 @@ const apiMock = vi.hoisted(() => ({
     updatePreferences: vi.fn(),
   },
   whatsNew: { report: vi.fn(), markSeen: vi.fn(), visit: vi.fn() },
-  drafts: { list: vi.fn(), decide: vi.fn() },
   activity: { list: vi.fn() },
   export: vi.fn(),
   covers: {
@@ -58,7 +57,6 @@ vi.mock('@/lib/download', () => ({ saveFile: vi.fn() }))
 import VisitsSection from './visits/VisitsSection.vue'
 import NotificationBell from './notifications/NotificationBell.vue'
 import WhatsNewBanner from './whats-new/WhatsNewBanner.vue'
-import DraftsInbox from './drafts/DraftsInbox.vue'
 import ExportMenu from './listings/ExportMenu.vue'
 import ActivityPage from '@/views/ActivityPage.vue'
 import NotificationsPage from '@/views/NotificationsPage.vue'
@@ -522,7 +520,7 @@ describe('NotificationBell', () => {
   })
 })
 
-describe('WhatsNewBanner et DraftsInbox', () => {
+describe('WhatsNewBanner', () => {
   it('résume ce qui a changé et marque tout comme vu', async () => {
     apiMock.whatsNew.report.mockResolvedValue({
       since: '2026-11-02T20:00:00.000Z',
@@ -589,47 +587,6 @@ describe('WhatsNewBanner et DraftsInbox', () => {
     const wrapper = withClient(WhatsNewBanner)
     await flushPromises()
     expect(document.body.querySelector('[data-testid="whats-new"]')).toBeNull()
-    wrapper.unmount()
-  })
-
-  it('résume les annonces à valider (e-mail et Claude) et renvoie vers l’onglet « À valider »', async () => {
-    const draft = (id: string, over: Record<string, unknown> = {}) => ({
-      id,
-      origin: 'email',
-      status: 'pending',
-      extractedBy: 'parser',
-      portal: null,
-      distinct: false,
-      listing: {
-        title: `T2 Bègles ${id}`,
-        price: 165000,
-        publishedAt: null,
-        location: { commune: 'Bègles' },
-      },
-      duplicates: [],
-      receivedAt: new Date().toISOString(),
-      ...over,
-    })
-    apiMock.drafts.list.mockResolvedValue([
-      draft('d1', { duplicates: [{ listingId: 'x', reasons: [] }] }),
-      draft('d2', { origin: 'exploration', portal: 'leboncoin' }),
-      draft('d3'),
-      draft('d4'),
-    ])
-    const wrapper = withClient(DraftsInbox)
-    await flushPromises()
-    const text =
-      document.body.querySelector('[data-testid="drafts"]')?.textContent ?? ''
-    expect(text).toContain('À valider')
-    expect(text).toContain('T2 Bègles d1')
-    expect(text).toContain('E-mail')
-    expect(text).toContain('Leboncoin')
-    expect(text).toContain('doublon probable')
-    expect(text).not.toContain('T2 Bègles d4')
-    expect(text).toContain('Et 1 autre.')
-    expect(
-      document.body.querySelector('[data-testid="drafts-open"]')
-    ).not.toBeNull()
     wrapper.unmount()
   })
 })

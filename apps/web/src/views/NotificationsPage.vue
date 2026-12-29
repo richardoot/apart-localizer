@@ -1,5 +1,5 @@
 <script setup lang="ts">
-  import { computed } from 'vue'
+  import { computed, ref } from 'vue'
   import { useRouter } from 'vue-router'
   import {
     NOTIFICATION_CHANNEL_LABELS,
@@ -56,6 +56,25 @@
     resolveNotificationPreferences(settings.data.value?.preferences ?? {})
   )
 
+  const READ_SHOWN = 10
+  const allRead = ref(false)
+  const groups = computed(() => {
+    const items = data.value?.items ?? []
+    const unread = items.filter(i => !i.readAt)
+    const read = items.filter(i => i.readAt)
+    // Une seule de plus se montre au lieu d'être annoncée.
+    const cut = !allRead.value && read.length > READ_SHOWN + 1
+    return [
+      { key: 'unread', title: 'Non lues', items: unread, hidden: 0 },
+      {
+        key: 'read',
+        title: 'Déjà lues',
+        items: cut ? read.slice(0, READ_SHOWN) : read,
+        hidden: cut ? read.length - READ_SHOWN : 0,
+      },
+    ].filter(group => group.items.length > 0)
+  })
+
   function toggle(
     type: NotificationType,
     channel: NotificationChannel,
@@ -79,11 +98,17 @@
     <header class="flex flex-wrap items-baseline justify-between gap-2">
       <div>
         <h1 class="font-display text-2xl font-bold">Notifications</h1>
-        <p class="text-sm text-muted">
-          Nouvelle annonce de l'autre membre ou de Claude, changement de statut,
-          tâche assignée, entrée dans un critère, réponse à une offre, annonces
-          reçues par e-mail, mise à jour trouvée en vérifiant une annonce,
-          réponse d'une agence enregistrée.
+        <p v-if="data" class="text-sm text-muted">
+          {{
+            data.unreadCount
+              ? plural(data.unreadCount, 'non lue', 'non lues')
+              : 'Tout est lu'
+          }}.
+          <a
+            href="#notification-preferences"
+            class="text-accent underline underline-offset-2 hover:text-fg"
+            >Choisir ce qui me prévient</a
+          >
         </p>
       </div>
       <UiButton v-if="data?.unreadCount" @click="markAllRead.mutate()">
@@ -99,39 +124,76 @@
       skeleton="rows"
       loading-label="des notifications"
     >
-      <ul class="grid gap-1" data-testid="notifications">
-        <li v-for="item in data?.items ?? []" :key="item.id">
-          <div
-            class="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-sm"
-            :class="item.readAt ? 'text-muted' : ''"
+      <!-- Lot 33 : ce qui n'est pas lu d'abord, à part ; le reste, plus discret et replié au-delà de dix. -->
+      <div class="grid gap-5" data-testid="notifications">
+        <section
+          v-for="group in groups"
+          :key="group.key"
+          class="grid gap-2"
+          :aria-labelledby="`notifications-${group.key}`"
+          :data-group="group.key"
+        >
+          <h2
+            :id="`notifications-${group.key}`"
+            class="text-base font-semibold"
           >
-            <UiButton
-              variant="ghost"
-              size="sm"
-              class="grid! justify-start! justify-items-start gap-0.5 py-1.5 text-left"
-              :class="item.readAt ? 'text-muted' : 'text-fg'"
-              @click="follow(item)"
+            {{ group.title }}
+          </h2>
+          <ul
+            class="m-0 grid list-none divide-y divide-line overflow-hidden rounded-2xl border border-line bg-surface p-0"
+          >
+            <li
+              v-for="item in group.items"
+              :key="item.id"
+              class="flex items-center gap-1 border-l-4 pr-1"
+              :class="item.readAt ? 'border-l-transparent' : 'border-l-accent'"
+              data-testid="notification"
             >
-              <strong class="font-medium">{{ item.title }}</strong>
-              <span>{{ item.body }}</span>
-            </UiButton>
-            <span class="flex items-center gap-2 text-xs text-muted">
-              {{ formatRelativeDays(item.createdAt) }}
               <UiButton
-                variant="link"
-                size="sm"
-                @click="markRead.mutate({ id: item.id, read: !item.readAt })"
+                variant="ghost"
+                class="grid! min-w-0 flex-1 justify-start! justify-items-start gap-0.5 rounded-none! px-3! py-2.5 text-left"
+                :class="item.readAt ? 'text-muted' : 'text-fg'"
+                @click="follow(item)"
               >
-                {{ item.readAt ? 'Marquer non lue' : 'Marquer lue' }}
+                <strong
+                  :class="item.readAt ? 'font-medium' : 'font-semibold'"
+                  >{{ item.title }}</strong
+                >
+                <span>{{ item.body }}</span>
+                <span class="text-xs text-muted">{{
+                  formatRelativeDays(item.createdAt)
+                }}</span>
               </UiButton>
-            </span>
-          </div>
-        </li>
-      </ul>
+              <UiButton
+                variant="ghost"
+                size="icon"
+                :icon="item.readAt ? 'undo' : 'check'"
+                class="flex-none"
+                :aria-label="`${item.readAt ? 'Marquer non lue' : 'Marquer lue'} : ${item.title}`"
+                :title="item.readAt ? 'Marquer non lue' : 'Marquer lue'"
+                data-testid="notification-toggle"
+                @click="markRead.mutate({ id: item.id, read: !item.readAt })"
+              />
+            </li>
+          </ul>
+          <UiButton
+            v-if="group.hidden"
+            variant="link"
+            class="w-fit"
+            data-testid="notifications-more"
+            @click="allRead = true"
+            >Voir les {{ group.hidden }} plus anciennes</UiButton
+          >
+        </section>
+      </div>
     </QueryState>
 
     <QueryState :query="settings" skeleton="block" loading-label="des réglages">
-      <UiCard v-if="settings.data.value" title="Préférences">
+      <UiCard
+        v-if="settings.data.value"
+        id="notification-preferences"
+        title="Préférences"
+      >
         <div class="grid gap-4">
           <div class="overflow-x-auto">
             <table class="w-full text-sm" data-testid="preferences">

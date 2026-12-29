@@ -48,6 +48,10 @@ Supabase>` ; la file d'un membre n'est jamais rejouée sous le compte d'un autre
   IndexedDB, la file ne vit qu'en mémoire et l'écran le dit. Safari peut effacer ce stockage
   après sept jours sans usage du site (règle de WebKit, l'application installée sur l'écran
   d'accueil a son propre compteur) : une file non envoyée depuis une semaine peut être perdue.
+- **« Y aller » (lot 33, ADR 0051)** : « Itinéraire » est un lien vers Google Maps ; l'adresse du
+  bien n'est transmise qu'au clic du membre, sans référent. L'adresse est gardée sur l'appareil
+  avec la visite en cours ; le contact de l'annonceur (nom, téléphone) est relu au serveur à chaque
+  fois et n'y est jamais gardé.
 - **Presse-papiers (lot 24)** : « Coller » lit le presse-papiers seulement au toucher du bouton
   (Safari demande de confirmer « Coller ») ; le texte lu sert à remplir le lien et, s'il est long,
   le texte de l'annonce, sans être envoyé ailleurs qu'à l'analyse habituelle quand le membre la

@@ -95,7 +95,7 @@ describe('la navigation (lot 23)', () => {
     wrapper.unmount()
   })
 
-  it('l’en-tête : cinq entrées sur ordinateur, la page parente allumée, le membre connecté', async () => {
+  it('l’en-tête : six entrées sur ordinateur, la page parente allumée, le membre connecté', async () => {
     routeName.value = 'exploration'
     const wrapper = withClient(AppHeader)
     await flushPromises()
@@ -105,6 +105,7 @@ describe('la navigation (lot 23)', () => {
       'Annonces',
       'Critères',
       'Hypothèses',
+      'Claude',
       'Activité',
     ])
     expect(nav.get('a[aria-current="page"]').attributes('data-entry')).toBe(

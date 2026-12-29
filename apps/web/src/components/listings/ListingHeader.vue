@@ -83,6 +83,7 @@
         :judgements="judgements"
         compact
         nowrap
+        tabindex="0"
         class="-mx-4 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:px-0"
       />
       <!-- Lot 26 : au téléphone, les faits et les pastilles sur une seule ligne qui défile ; rien n'est retiré. -->
@@ -93,6 +94,9 @@
             ? '-mx-4 flex-nowrap items-center overflow-x-auto px-4 whitespace-nowrap [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:px-0 sm:whitespace-normal'
             : 'flex-col'
         "
+        :tabindex="layout === 'panel' ? 0 : undefined"
+        :role="layout === 'panel' ? 'group' : undefined"
+        :aria-label="layout === 'panel' ? 'Faits de l’annonce' : undefined"
         data-testid="listing-facts-line"
       >
         <p

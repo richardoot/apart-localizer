@@ -110,9 +110,9 @@
   >
     <header class="flex flex-wrap items-start justify-between gap-2">
       <div class="grid gap-0.5">
-        <h3 id="contact-title" class="font-display text-base font-bold">
+        <h2 id="contact-title" class="font-display text-base font-bold">
           Contact de l’annonceur
-        </h3>
+        </h2>
         <p class="text-xs text-muted">
           Ce que l’annonce donne, rien de plus ; modifiable et effaçable à tout
           moment.

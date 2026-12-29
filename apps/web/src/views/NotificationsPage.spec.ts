@@ -52,6 +52,48 @@ describe('NotificationsPage (lot 22 : états de lecture)', () => {
     wrapper.unmount()
   })
 
+  it('lot 33 : les non lues d’abord et à part ; les déjà lues repliées au-delà de dix', async () => {
+    const item = (id: string, readAt: string | null) => ({
+      id,
+      type: 'visit_planned',
+      title: `Titre ${id}`,
+      body: 'Texte',
+      url: '/annonces',
+      createdAt: '2026-11-03T10:00:00.000Z',
+      readAt,
+    })
+    apiMock.notifications.list.mockResolvedValue({
+      unreadCount: 1,
+      items: [
+        ...Array.from({ length: 13 }, (_, i) =>
+          item(`lue-${i}`, '2026-11-04T10:00:00.000Z')
+        ),
+        item('neuve', null),
+      ],
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    const groups = wrapper.findAll('[data-group]')
+    expect(groups.map(g => g.get('h2').text())).toEqual([
+      'Non lues',
+      'Déjà lues',
+    ])
+    expect(groups[0]?.text()).toContain('Titre neuve')
+    const read = () =>
+      wrapper.findAll('[data-group="read"] [data-testid="notification"]').length
+    expect(read()).toBe(10)
+    const more = wrapper.get('[data-testid="notifications-more"]')
+    expect(more.text()).toBe('Voir les 3 plus anciennes')
+    await more.trigger('click')
+    expect(read()).toBe(13)
+    expect(
+      groups[0]
+        ?.get('[data-testid="notification-toggle"]')
+        .attributes('aria-label')
+    ).toBe('Marquer lue : Titre neuve')
+    wrapper.unmount()
+  })
+
   it('à l’échec : le message et « Réessayer », qui relit', async () => {
     apiMock.notifications.list.mockRejectedValueOnce(
       new ApiError(503, 'Le serveur est indisponible.')

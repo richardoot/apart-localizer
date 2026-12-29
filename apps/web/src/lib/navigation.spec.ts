@@ -27,7 +27,7 @@ describe('les entrées allumées', () => {
     expect(desktopEntryOf('opinion-criteria')).toBe('account')
     expect(desktopEntryOf('notifications')).toBe('account')
     // Lot 26 : la page « Claude » est dans le menu du compte (et dans « Plus »).
-    expect(desktopEntryOf('claude')).toBe('account')
+    expect(desktopEntryOf('claude')).toBe('claude')
     expect(phoneEntryOf('claude')).toBe('more')
     expect(desktopEntryOf('login')).toBeNull()
     expect(desktopEntryOf(undefined)).toBeNull()
@@ -55,7 +55,7 @@ describe('les entrées allumées', () => {
     expect(phoneEntryOf('oauth-consent')).toBeNull()
   })
 
-  it('cinq entrées en bas, cinq en haut sur ordinateur, « Plus » range le reste', () => {
+  it('cinq entrées en bas, six en haut sur ordinateur, « Plus » range le reste', () => {
     expect(PHONE_LINKS.map(l => l.label)).toEqual([
       'Accueil',
       'Annonces',
@@ -68,6 +68,7 @@ describe('les entrées allumées', () => {
       'Annonces',
       'Critères',
       'Hypothèses',
+      'Claude',
       'Activité',
     ])
     expect(MORE_LINKS.map(l => l.to)).toEqual([

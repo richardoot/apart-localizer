@@ -103,13 +103,13 @@
         @update:model-value="value => emit('toggle', value === true)"
       />
       <UiBadge
-        class="flex-none"
+        class="flex-none max-sm:order-1 max-sm:ml-9"
         :tone="TODO_GROUP_TONES[item.group]"
         data-testid="todo-kind"
         >{{ TODO_GROUP_LABELS[item.group] }}</UiBadge
       >
       <span
-        class="min-w-0 flex-[1_1_16rem] font-semibold break-words"
+        class="min-w-0 flex-[1_1_16rem] font-semibold break-words max-sm:flex-[1_1_calc(100%-3rem)]"
         :class="item.done ? 'text-muted line-through' : 'text-fg'"
         data-testid="todo-title"
       >
@@ -125,14 +125,14 @@
       </span>
       <span
         v-if="stateText"
-        class="text-sm"
+        class="text-sm max-sm:order-2"
         :class="STATE_TONES[item.state]"
         data-testid="todo-state"
         >{{ stateText }}</span
       >
       <span
         v-if="task?.origin === 'manual' || task?.origin === 'opinion'"
-        class="inline-flex flex-wrap items-center gap-2"
+        class="inline-flex flex-wrap items-center gap-2 max-sm:order-3"
         data-testid="todo-remove-confirm"
       >
         <UiConfirm

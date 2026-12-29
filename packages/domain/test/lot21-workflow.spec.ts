@@ -509,7 +509,7 @@ describe('les compteurs et « Ce qui t’attend »', () => {
     })
     expect(count(o, 'offres')).toMatchObject({
       count: 3,
-      sub: 'Réponse attendue',
+      sub: '1 à répondre',
     })
     expect(count(o, 'archives')).toMatchObject({
       count: 1,

@@ -402,9 +402,8 @@ describe('ListingSynthesis (lot 19)', () => {
     })
     expect(wrapper.text()).toContain('Saisis un prix et un loyer visé')
     expect(wrapper.find('[data-figure]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="highlights-good"]').text()).toContain(
-      'Rien à mettre en avant pour l’instant.'
-    )
+    // Lot 33 : un côté vide n'est pas montré.
+    expect(wrapper.find('[data-testid="highlights-good"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="next-steps"]').text()).toContain(
       'Demander la taxe foncière'
     )

@@ -1,6 +1,6 @@
 <script setup lang="ts">
   import { computed } from 'vue'
-  import { useRoute } from 'vue-router'
+  import { useRoute, useRouter } from 'vue-router'
   import type { LocationQuery, RouteLocationRaw } from 'vue-router'
   import { COMPARE_MAX } from '@apart/contracts'
   import CompareTable from '@/components/listings/CompareTable.vue'
@@ -11,6 +11,7 @@
   import UiButton from '@/components/ui/UiButton.vue'
 
   const route = useRoute()
+  const router = useRouter()
 
   /** `?ids=a,b,c` : 2 à 6 identifiants, dans l'ordre choisi. */
   const ids = computed(() => {
@@ -46,6 +47,16 @@
   function linkOf(id: string): RouteLocationRaw {
     return { name: 'listing', params: { id }, query: { ...origin.value } }
   }
+  /** Lot 33 : retirer une annonce sans repasser par la liste. */
+  function remove(id: string): void {
+    void router.replace({
+      name: 'compare',
+      query: {
+        ...origin.value,
+        ids: ids.value.filter(other => other !== id).join(','),
+      },
+    })
+  }
 </script>
 
 <template>
@@ -78,6 +89,7 @@
         :result="data"
         :me-id="me?.id ?? null"
         :link-of="linkOf"
+        @remove="remove"
       />
     </QueryState>
   </section>

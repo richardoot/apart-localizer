@@ -32,12 +32,19 @@ export interface VisitPoint {
 }
 
 const ON_SITE = /^(vérifier|évaluer)\b/i
+/**
+ * Lot 33 : ce qui se vérifie à un bureau (mairie, règlement de copropriété,
+ * loyers du marché), pas dans l'appartement. Ces tâches restent dans « À
+ * faire », jamais dans la liste de la visite.
+ */
+const OFF_SITE = /\bmairie\b|règlement de copropriété|loyer de marché/i
 
 /**
  * Les points à vérifier pendant la visite, cochables : les tâches à nous
  * (jamais une question pour l'annonceur) nées d'un désaccord des avis (« À
  * revoir à la contre-visite », lot 20), puis celles qui commencent par
- * « Vérifier … » ou « Évaluer … ». Les points faits restent dans la liste,
+ * « Vérifier … » ou « Évaluer … », sauf ce qui ne se voit pas sur place
+ * (`OFF_SITE`). Les points faits restent dans la liste,
  * cochés, à leur place : décocher se fait d'un geste, rien ne saute. Aucun
  * point n'est inventé : sans tâche de ce genre, la liste est vide.
  */
@@ -49,7 +56,7 @@ export function visitPoints(
     const kind: VisitPointKind | null =
       task.origin === 'opinion'
         ? 'counter_visit'
-        : ON_SITE.test(task.label.trim())
+        : ON_SITE.test(task.label.trim()) && !OFF_SITE.test(task.label)
           ? 'check'
           : null
     return kind ? [{ task, kind }] : []

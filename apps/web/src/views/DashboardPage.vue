@@ -9,7 +9,6 @@
   import UiButton from '@/components/ui/UiButton.vue'
   import UiCard from '@/components/ui/UiCard.vue'
   import ListingCards from '@/components/listings/ListingCards.vue'
-  import DraftsInbox from '@/components/drafts/DraftsInbox.vue'
   import PendingMessages from '@/components/agency/PendingMessages.vue'
   import WhatsNewBanner from '@/components/whats-new/WhatsNewBanner.vue'
   import GettingStarted from '@/components/home/GettingStarted.vue'
@@ -37,7 +36,10 @@
    * les étapes (à la place du « Par statut »), les tâches ; puis les
    * nouvelles annonces et les critères ; les chiffres généraux en bas. Un
    * espace vide montre la mise en route à la place des zéros. Une fiche
-   * ouverte d'ici revient ici à la fermeture.
+   * ouverte d'ici revient ici à la fermeture. Lot 33 : chaque chose une
+   * seule fois : « À valider » est dans « Ce qui t'attend » et dans les étapes
+   * (plus de troisième bloc), les chiffres du bas ne répètent plus les
+   * nouvelles annonces ni l'étape À visiter.
    */
   const router = useRouter()
   const { data: workspace } = useWorkspace()
@@ -141,7 +143,6 @@
 
       <WhatsNewBanner @open="open" />
       <PendingMessages />
-      <DraftsInbox />
 
       <div v-if="overview" class="grid gap-3 lg:grid-cols-[1fr_auto]">
         <HomeStages :stages="overview.stages" />
@@ -266,14 +267,9 @@
             Les chiffres de l’espace
           </h2>
           <div
-            class="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-line bg-line sm:grid-cols-3 lg:grid-cols-6"
+            class="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-line bg-line lg:grid-cols-4"
             data-testid="home-figures"
           >
-            <StatTile
-              label="Nouvelles annonces"
-              :value="String(summary.newForMeCount)"
-              hint="pas encore consultées"
-            />
             <StatTile
               label="Annonces suivies"
               :value="String(summary.activeCount)"
@@ -301,11 +297,6 @@
                   : formatEurosPerM2(summary.averagePricePerM2)
               "
               hint="annonces suivies"
-            />
-            <StatTile
-              label="À visiter"
-              :value="String(summary.toVisitCount)"
-              hint="visites à caler"
             />
           </div>
         </section>

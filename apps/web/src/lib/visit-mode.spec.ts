@@ -3,14 +3,17 @@ import type { Opinion, Visit } from '@apart/contracts'
 import { emptyOutbox, enqueue, succeed } from './outbox'
 import type { OutboxData, OutboxOp } from './outbox'
 import {
+  directionsUrl,
   entriesOfListing,
   localVisits,
   myScoresOf,
   namesText,
   pendingPhotos,
+  phoneHref,
   projectScores,
   projectTaskDone,
   projectVisit,
+  visitAddressOf,
   visitFinishLabel,
   visitViewOf,
 } from './visit-mode'
@@ -193,5 +196,37 @@ describe('Lot 24 : ce que le mode visite affiche', () => {
     )
     expect(visitFinishLabel('planned')).toBe('Terminer la visite')
     expect(visitFinishLabel('done')).toBe('Fermer')
+  })
+})
+
+describe('Lot 33 : y aller', () => {
+  const place = {
+    addressRaw: '12 rue Fictive, Bordeaux',
+    addressNormalized: null,
+    district: 'Bastide',
+    commune: 'Bordeaux',
+    precision: 'exact',
+  } as const
+
+  it('l’itinéraire seulement pour une adresse connue à la rue ou au numéro', () => {
+    const address = visitAddressOf(place)
+    expect(address).toEqual({ text: '12 rue Fictive, Bordeaux', exact: true })
+    expect(directionsUrl(address)).toBe(
+      'https://www.google.com/maps/dir/?api=1&destination=12+rue+Fictive%2C+Bordeaux'
+    )
+    expect(
+      directionsUrl(visitAddressOf({ ...place, precision: 'district' }))
+    ).toBeNull()
+    const area = visitAddressOf({ ...place, addressRaw: null })
+    expect(area).toEqual({ text: 'Bastide, Bordeaux', exact: false })
+    expect(directionsUrl(area)).toBeNull()
+    expect(directionsUrl(null)).toBeNull()
+  })
+
+  it('appeler : un numéro lisible, rien sinon', () => {
+    expect(phoneHref('05 56 00 00 00')).toBe('tel:0556000000')
+    expect(phoneHref('+33 5 56 00 00 00')).toBe('tel:+33556000000')
+    expect(phoneHref('par la messagerie')).toBeNull()
+    expect(phoneHref(null)).toBeNull()
   })
 })

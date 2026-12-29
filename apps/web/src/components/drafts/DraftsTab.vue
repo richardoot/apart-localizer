@@ -274,7 +274,7 @@
             explorant les portails arrivent ici.
             <RouterLink
               :to="{ name: 'criteria' }"
-              class="font-semibold text-accent underline-offset-2 hover:underline"
+              class="font-semibold text-accent underline underline-offset-2 hover:text-fg"
               >Lancer une exploration</RouterLink
             >
             depuis la page Critères.
@@ -372,7 +372,7 @@
           {{ latest.summary }}.
           <RouterLink
             :to="{ name: 'exploration', params: { id: latest.id } }"
-            class="text-accent underline-offset-2 hover:underline"
+            class="text-accent underline underline-offset-2 hover:text-fg"
             >Voir le compte rendu</RouterLink
           >
         </p>
@@ -428,7 +428,7 @@
       }}, même avec la marge, ne sont pas proposées ici. Elles restent dans le
       <RouterLink
         :to="{ name: 'exploration', params: { id: latest.id } }"
-        class="text-accent underline-offset-2 hover:underline"
+        class="text-accent underline underline-offset-2 hover:text-fg"
         >compte rendu</RouterLink
       >, avec la raison : si un critère s’élargit, Claude les retrouvera.
     </p>

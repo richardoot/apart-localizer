@@ -1602,3 +1602,17 @@ ni variable.
   un repère numéroté par endroit ; carte cadrée sur les annonces ; couches et couleur retenues.
 
 Limites : pas de message quand le fond de carte entier est injoignable ; non vérifié sur un iPhone.
+
+## Lot 33 : audit de l'interface et des parcours
+
+Statut : livré le 28 décembre 2026 (code, tests, documentation ; ADR 0051). Aucune migration, route
+ni variable.
+
+- **Accueil et étapes** : la visite du jour et la contre-proposition d'un vendeur en tête de « Ce qui
+  t'attend » ; plus de bloc en double ; chiffres étiquetés au téléphone, prix cible à À étudier.
+- **Listes longues** : tâches, notifications, journal et tâches faites repliés ou groupés.
+- **Fiche** : bandeau de décision court hors de la Synthèse, cartes vides retirées.
+- **Mode visite** : « Y aller » (adresse, itinéraire, appel) ; seulement ce qui se vérifie sur place.
+- **Comparer** : colonne fixe, « Seulement les différences », « Retirer ».
+- **Critères, Hypothèses, navigation** : actions rares derrière « Plus », barre d'enregistrement
+  seulement quand elle sert, « Claude » dans l'en-tête ; accessibilité relue avec axe.

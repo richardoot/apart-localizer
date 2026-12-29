@@ -1,4 +1,4 @@
-import type { Task } from '@apart/contracts'
+import type { AgencyRequest, Task } from '@apart/contracts'
 import { visitPoints } from '@apart/domain'
 import type { TodoFilter, TodoGroup, TodoItem } from '@apart/domain'
 import type { Tone } from './ui'
@@ -70,6 +70,17 @@ export function requestRows(
     else row.others.push(item.title)
   }
   return rows
+}
+
+/** Lot 33 : une valeur lue dans une réponse attend encore d'être appliquée. */
+export function hasProposedValue(
+  request: Pick<AgencyRequest, 'answers'> | null
+): boolean {
+  return (
+    request?.answers.some(a =>
+      a.changes.some(c => c.disposition === 'proposed')
+    ) ?? false
+  )
 }
 
 /**

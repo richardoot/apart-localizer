@@ -43,6 +43,8 @@
   const mutations = useCriteriaMutations()
   const editing = ref<SearchCriteriaSummary | null>(null)
   const creating = ref(false)
+  /** La carte dont les actions rares sont montrées. */
+  const moreId = ref<string | null>(null)
   const criteria = computed(() => data.value ?? [])
   /** L'action de chaque carte (archiver, supprimer) : l'erreur dans sa carte. */
   const actionOf = new Map<string, ReturnType<typeof useAction>>()
@@ -225,7 +227,20 @@
             <UiButton size="sm" icon="edit" @click="editing = c">
               Modifier
             </UiButton>
+            <!-- Lot 33 : archiver et supprimer, rares et lourds, attendent derrière « Plus ». -->
             <UiButton
+              variant="ghost"
+              size="sm"
+              icon="more"
+              :aria-expanded="moreId === c.id"
+              :aria-label="`Plus d’actions pour « ${c.name} »`"
+              data-action="more"
+              @click="moreId = moreId === c.id ? null : c.id"
+            >
+              Plus
+            </UiButton>
+            <UiButton
+              v-if="!c.active || moreId === c.id"
               size="sm"
               :loading="action(c.id).pending.value"
               data-action="archive"
@@ -234,6 +249,7 @@
               {{ c.active ? 'Archiver' : 'Réactiver' }}
             </UiButton>
             <UiConfirm
+              v-if="moreId === c.id"
               label="Supprimer"
               icon="trash"
               :question="`Supprimer définitivement le critère « ${c.name} » ?`"

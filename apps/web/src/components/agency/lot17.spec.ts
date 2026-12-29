@@ -475,6 +475,7 @@ describe('Suivi, onglet et Synthèse (lot 17)', () => {
       meId: MEMBERS[0]?.id ?? null,
     })
     await flushPromises()
+    await wrapper.get('[data-testid="todo-done-toggle"]').trigger('click')
     const states = wrapper
       .findAll('[data-testid="todo-item"]')
       .map(i => [

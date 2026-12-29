@@ -29,6 +29,7 @@ const VISIT_ID = '99999999-9999-4999-8999-999999999999'
 const state = vi.hoisted(() => ({
   item: null as unknown,
   visits: [] as unknown[],
+  contact: null as unknown,
   query: {} as Record<string, string>,
   setStatus: vi.fn(),
   back: vi.fn(),
@@ -60,6 +61,9 @@ vi.mock('@/composables/useVisits', () => ({
     isPending: ref(false),
     error: ref(null),
   }),
+}))
+vi.mock('@/composables/useAgencyRequests', () => ({
+  useListingExchanges: () => ({ data: ref({ contact: state.contact }) }),
 }))
 vi.mock('@/composables/useWorkspace', () => ({
   useWorkspace: () => ({
@@ -134,6 +138,7 @@ describe('Lot 24 : le mode visite', () => {
     document.body.innerHTML = ''
     vi.clearAllMocks()
     state.query = {}
+    state.contact = null
     const mine = fakeOpinion({
       memberId: RICHARD.id,
       rating: 0,
@@ -189,6 +194,25 @@ describe('Lot 24 : le mode visite', () => {
       schedule: () => () => undefined,
     })
     useAuthStore().user = { id: 'sb-richard' } as never
+  })
+
+  it('lot 33 : l’adresse et l’appel en tête ; sans adresse sûre, pas d’itinéraire', async () => {
+    state.contact = {
+      agencyName: '[Exemple] Agence',
+      contactName: null,
+      phone: '05 56 00 00 00',
+    }
+    const wrapper = await mountPage()
+    const place = wrapper.get('[data-testid="visit-place"]')
+    expect(place.get('[data-testid="visit-contact"]').text()).toBe(
+      '[Exemple] Agence'
+    )
+    expect(place.get('[data-testid="visit-call"]').attributes('href')).toBe(
+      'tel:0556000000'
+    )
+    // Un seul repère principal par page : celui de la coquille.
+    expect(wrapper.find('main').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('un écran : points à vérifier (contre-visite d’abord), photos, remarque, mes notes, compte rendu', async () => {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_TASKS } from '@apart/contracts'
 import {
   VISIT_EDIT_REFUSAL,
   agendaActionLabel,
@@ -56,7 +57,7 @@ describe('Lot 24 : les points à vérifier pendant la visite', () => {
     }),
     task({
       id: 'done',
-      label: 'Vérifier le loyer de marché',
+      label: 'Vérifier les fenêtres',
       position: 4,
       done: true,
     }),
@@ -97,11 +98,33 @@ describe('Lot 24 : les points à vérifier pendant la visite', () => {
       },
       {
         id: 'done',
-        label: 'Vérifier le loyer de marché',
+        label: 'Vérifier les fenêtres',
         done: true,
         kind: 'check',
       },
     ])
+  })
+
+  it('lot 33 : ce qui se vérifie à la mairie, au règlement ou sur les loyers n’est pas dans la visite', () => {
+    const points = visitPoints(
+      DEFAULT_TASKS.map((label, position) =>
+        task({ id: String(position), label, position })
+      )
+    )
+    expect(points.map(p => p.label)).toEqual([
+      "Évaluer l'ampleur réelle des travaux",
+      'Vérifier la desserte (tram, bus) et le stationnement',
+    ])
+    // Un désaccord des avis reste un point de la contre-visite, quel que soit son libellé.
+    expect(
+      visitPoints([
+        task({
+          id: 'x',
+          label: 'À revoir : bruit de la mairie',
+          origin: 'opinion',
+        }),
+      ])
+    ).toHaveLength(1)
   })
 
   it('rien d’inventé sans tâche de ce genre ; la progression', () => {

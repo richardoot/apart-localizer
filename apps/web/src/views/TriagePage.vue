@@ -798,7 +798,7 @@
       </div>
     </header>
 
-    <main
+    <div
       id="triage-main"
       class="mx-auto flex w-full max-w-[1040px] min-w-0 flex-1 flex-col gap-3 px-4 py-3.5 pb-56 sm:px-5 sm:py-4.5 sm:pb-10"
     >
@@ -1213,7 +1213,7 @@
           <UiAlert v-if="shownError">{{ shownError }}</UiAlert>
         </article>
       </QueryState>
-    </main>
+    </div>
 
     <!-- Lot 27 : « Déjà vue » : les annonces suivies, par ressemblance. -->
     <SidePanel

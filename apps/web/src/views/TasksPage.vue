@@ -6,7 +6,6 @@
   import { openTaskAgeText, openTasksSummaryText } from '@apart/domain'
   import QueryState from '@/components/ui/QueryState.vue'
   import UiAlert from '@/components/ui/UiAlert.vue'
-  import UiBadge from '@/components/ui/UiBadge.vue'
   import UiButton from '@/components/ui/UiButton.vue'
   import UiCard from '@/components/ui/UiCard.vue'
   import UiCheckbox from '@/components/ui/UiCheckbox.vue'
@@ -25,7 +24,8 @@
    * une annonce, la tâche la plus en retard en tête (`openTasksView` de
    * `domain`). Cocher se fait comme dans la fiche (même route, même journal)
    * et se défait par « Annuler » ; l'erreur s'affiche sous la tâche. Le titre
-   * ouvre la fiche sur « À faire », et la fermer revient ici.
+   * ouvre la fiche sur « À faire », et la fermer revient ici. Lot 33 : trois
+   * tâches par annonce, les autres à la demande (la checklist en pose neuf).
    */
   const route = useRoute()
   const router = useRouter()
@@ -50,6 +50,14 @@
       .map(g => ({ ...g, tasks: g.tasks.filter(t => t.overdue) }))
       .filter(g => g.tasks.length > 0)
   })
+  const SHOWN = 3
+  const opened = ref<string[]>([])
+  /** Une seule tâche de plus se montre : « Voir l'autre » prendrait la même place. */
+  const folded = (group: OpenTasksGroup): boolean =>
+    group.tasks.length > SHOWN + 1 && !opened.value.includes(group.listing.id)
+  const shownTasks = (group: OpenTasksGroup): OpenTask[] =>
+    folded(group) ? group.tasks.slice(0, SHOWN) : group.tasks
+
   const filterOptions = computed(() => [
     { value: 'all' as const, label: 'Toutes', count: data.value?.open ?? null },
     {
@@ -169,7 +177,7 @@
         </header>
         <ul class="m-0 grid list-none gap-0 p-0">
           <li
-            v-for="task in group.tasks"
+            v-for="task in shownTasks(group)"
             :key="task.id"
             class="grid border-t border-line first:border-t-0"
             :data-task="task.id"
@@ -185,15 +193,14 @@
               @update:model-value="tick(task)"
             >
               <span class="font-medium">{{ task.label }}</span>
-              <span class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-                <UiBadge v-if="task.overdue" tone="warn">en retard</UiBadge>
-                <span class="text-xs text-muted"
-                  >{{ openTaskAgeText(task.openDays)
-                  }}<template v-if="task.assigneeId">
-                    · {{ memberName(task.assigneeId) }}</template
-                  ></span
-                >
-              </span>
+              <span class="mt-0.5 block text-xs text-muted"
+                ><span :class="task.overdue ? 'font-medium text-warn' : ''"
+                  ><span v-if="task.overdue" class="sr-only">en retard, </span
+                  >{{ openTaskAgeText(task.openDays) }}</span
+                ><template v-if="task.assigneeId">
+                  · {{ memberName(task.assigneeId) }}</template
+                ></span
+              >
             </UiCheckbox>
             <UiAlert
               v-if="errorAt === task.id && action.error.value"
@@ -203,6 +210,15 @@
             >
           </li>
         </ul>
+        <UiButton
+          v-if="folded(group)"
+          variant="link"
+          class="w-fit"
+          :aria-label="`Voir les ${group.tasks.length - SHOWN} autres tâches de « ${group.listing.title} »`"
+          data-testid="tasks-more"
+          @click="opened = [...opened, group.listing.id]"
+          >Voir les {{ group.tasks.length - SHOWN }} autres</UiButton
+        >
       </UiCard>
     </QueryState>
   </section>

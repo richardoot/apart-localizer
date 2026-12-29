@@ -68,6 +68,11 @@
   const filtered = computed(
     () => !!memberId.value || !!channel.value || !!kind.value
   )
+  const filterCount = computed(
+    () => [memberId.value, channel.value, kind.value].filter(Boolean).length
+  )
+  /** Lot 33 : au téléphone, les trois listes sont repliées (elles prenaient tout l'écran). */
+  const filtersOpen = ref(false)
   function clearFilters(): void {
     memberId.value = ''
     channel.value = ''
@@ -90,8 +95,21 @@
         <span v-if="isFetching && !isPending"> · actualisation…</span>
       </p>
     </header>
+    <UiButton
+      icon="filter"
+      class="w-fit sm:hidden!"
+      :aria-expanded="filtersOpen"
+      aria-controls="activity-filters"
+      data-testid="activity-filters-toggle"
+      @click="filtersOpen = !filtersOpen"
+      >Filtres<template v-if="filterCount">
+        ({{ filterCount }})</template
+      ></UiButton
+    >
     <form
-      class="grid gap-3 sm:grid-cols-3"
+      id="activity-filters"
+      class="gap-3 sm:grid sm:grid-cols-3"
+      :class="filtersOpen ? 'grid' : 'hidden'"
       aria-label="Filtres du journal"
       @submit.prevent
     >
@@ -146,7 +164,7 @@
       @clear-filters="clearFilters"
     >
       <template v-if="data">
-        <ActivityList :entries="data.items" show-listing @open="open" />
+        <ActivityList by-day :entries="data.items" show-listing @open="open" />
         <nav
           v-if="data.pageCount > 1"
           class="flex items-center justify-between text-sm"

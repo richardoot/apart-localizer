@@ -138,6 +138,32 @@ describe('TasksPage (lot 23)', () => {
     wrapper.unmount()
   })
 
+  it('lot 33 : trois tâches par annonce, les autres à la demande', async () => {
+    const group = data.groups[0]!
+    apiMock.tasks.open.mockResolvedValue({
+      ...data,
+      groups: [
+        {
+          ...group,
+          tasks: Array.from({ length: 6 }, (_, i) => ({
+            ...group.tasks[0]!,
+            id: `t${i}`,
+          })),
+        },
+      ],
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    const count = () => wrapper.findAll('[data-testid="tasks-item"]').length
+    expect(count()).toBe(3)
+    const more = wrapper.get('[data-testid="tasks-more"]')
+    expect(more.text()).toBe('Voir les 3 autres')
+    await more.trigger('click')
+    expect(count()).toBe(6)
+    expect(wrapper.find('[data-testid="tasks-more"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('cocher : la route de l’annonce ; « Annuler » rouvre', async () => {
     const wrapper = mountPage()
     await flushPromises()
