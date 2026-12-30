@@ -459,23 +459,20 @@ export function readLinkSteps(
 }
 
 /**
- * Une annonce plus en ligne nulle part : son statut revient au membre. Suivie,
- * elle passe « Vendu ou retiré » ; jamais gardée, elle s'écarte. La question
- * d'abord, l'appel ensuite.
+ * Une annonce plus en ligne nulle part, suivie ou à valider, passe « Vendu ou
+ * retiré » si le membre est d'accord. La question d'abord, l'appel ensuite.
  */
 function goneCall(
   gone: Pick<ListingCheckSuggestion, 'listingId' | 'currentStatus'>
 ): NextStep {
-  const unkept = gone.currentStatus === 'to_validate'
   return step(
-    `${unkept ? 'Écarte' : 'Passe « Vendu ou retiré »'} l’annonce ${gone.listingId}.`,
+    `Passe « Vendu ou retiré » l’annonce ${gone.listingId} : tous ses liens sont hors ligne.`,
     {
       tool: 'set_listing_status',
       arguments: {
         listingId: gone.listingId,
-        status: unkept ? 'discarded' : 'sold_or_withdrawn',
+        status: 'sold_or_withdrawn',
         expectedStatus: gone.currentStatus,
-        ...(unkept ? { reason: 'Plus en ligne' } : {}),
       },
       complete: ['confirmedInChat'],
       when: 'il est d’accord',
@@ -521,7 +518,7 @@ export function updateReportSteps(list: UpdateWorklist): NextStep[] {
   if (gone.length) {
     steps.push(
       step(
-        `Demande au membre, pour ${list.offline.length > 1 ? `chacune des ${list.offline.length} annonces` : 'l’annonce'} plus en ligne nulle part, si elle passe « Vendu ou retiré » (jamais gardée : si elle est à écarter). Attends sa réponse.`
+        `Demande au membre, pour ${list.offline.length > 1 ? `chacune des ${list.offline.length} annonces` : 'l’annonce'} plus en ligne nulle part, si elle passe « Vendu ou retiré ». Attends sa réponse.`
       ),
       ...gone.map(g =>
         goneCall({ listingId: g.listingId, currentStatus: g.status })
@@ -641,7 +638,7 @@ export function checkAppliedSteps(input: {
   if (input.suggestion && !reported) {
     steps.push(
       step(
-        `Au bilan, demande au membre si l’annonce ${input.suggestion.listingId}, plus en ligne, ${input.suggestion.currentStatus === 'to_validate' ? 'est à écarter' : 'passe « Vendu ou retiré »'}.`
+        `Au bilan, demande au membre si l’annonce ${input.suggestion.listingId}, dont plus aucun lien n’est en ligne, passe « Vendu ou retiré ».`
       ),
       goneCall(input.suggestion)
     )

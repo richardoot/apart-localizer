@@ -1,4 +1,5 @@
 import {
+  LISTING_PORTAL_LABELS,
   LISTING_STATUS_LABELS,
   OPEN_DECISION_STATES,
   STAGE_STATUSES,
@@ -12,6 +13,7 @@ import type {
   DecisionState,
   DecisionTargetKind,
   DecisionViewer,
+  ListingPortal,
   ListingStatus,
   WorkflowStage,
 } from '@apart/contracts'
@@ -68,14 +70,36 @@ export function statusChangeRefusal(input: {
       : 'Cette annonce est déjà suivie : elle ne redevient pas « À valider ».'
   }
   if (current === 'to_validate') {
-    return next === 'to_study' || next === 'discarded'
+    // Disparue du portail avant d'avoir été triée : un fait, pas un choix.
+    return next === 'to_study' ||
+      next === 'discarded' ||
+      next === 'sold_or_withdrawn'
       ? null
       : 'Cette annonce est à valider : garde-la (À étudier) ou écarte-la d’abord.'
   }
   if (neverKept) {
-    return 'Cette annonce a été écartée sans avoir été gardée : remets-la d’abord « À valider ».'
+    return 'Cette annonce est archivée sans avoir été gardée : remets-la d’abord « À valider ».'
   }
   return null
+}
+
+/**
+ * Pourquoi le connecteur ne peut pas passer l'annonce « Vendu ou retiré », ou
+ * null. Une fiche porte souvent plusieurs liens : tant qu'un seul est noté en
+ * ligne, le bien est peut-être encore à vendre. Le membre, dans l'application,
+ * reste libre (il peut le savoir par l'agence).
+ */
+export function withdrawalRefusal(
+  next: ListingStatus,
+  links: readonly { online: boolean; portal: ListingPortal }[]
+): string | null {
+  if (next !== 'sold_or_withdrawn') return null
+  const online = links.filter(link => link.online)
+  if (online.length === 0) return null
+  const portals = [
+    ...new Set(online.map(link => LISTING_PORTAL_LABELS[link.portal])),
+  ].join(', ')
+  return `« Vendu ou retiré » demande que tous les liens de l’annonce soient hors ligne : ${online.length} sur ${links.length} encore noté${online.length > 1 ? 's' : ''} en ligne (${portals}). Ouvre chacun et enregistre ce que tu lis avec apply_listing_check (\`observed.online: false\` seulement si la page dit que l’annonce a disparu ; un captcha ou un blocage ne prouve rien). Rien n’a été modifié.`
 }
 
 /** Lot 34 : pourquoi ce choix ne vaut pas pour une annonce à ce statut, ou null. */

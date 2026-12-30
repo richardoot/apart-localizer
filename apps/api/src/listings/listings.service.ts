@@ -76,6 +76,7 @@ import {
   restoreKeptProvenance,
   sameUrlMatchOf,
   statusChangeRefusal,
+  withdrawalRefusal,
   touchesDuplicateFacts,
 } from '@apart/domain'
 import type {
@@ -1055,6 +1056,18 @@ export class ListingsService {
           neverKept: current.neverKept,
         })
     if (refused) throw new ConflictException(refused)
+    // Le connecteur ne range une annonce que si plus aucun lien n'est en ligne.
+    const stillOnline =
+      channel === 'mcp'
+        ? withdrawalRefusal(
+            change.status,
+            current.links.map(link => ({
+              portal: link.portal,
+              online: link.offlineSince === null,
+            }))
+          )
+        : null
+    if (stillOnline) throw new ConflictException(stillOnline)
     if (change.status === 'discarded' && !change.reason) {
       throw new BadRequestException('Écarter une annonce demande une raison')
     }

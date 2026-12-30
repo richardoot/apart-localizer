@@ -170,8 +170,11 @@ export class AssumptionsService {
       where: {
         workspaceId: member.workspaceId,
         rentalPlan: { isNot: null },
-        // Lot 34 : une annonce écartée sans avoir été gardée attend d'être repêchée.
-        NOT: { status: 'discarded', neverKept: true },
+        // Lot 34 : une annonce archivée sans avoir été gardée attend d'être repêchée.
+        NOT: {
+          status: { in: ['discarded', 'sold_or_withdrawn'] },
+          neverKept: true,
+        },
       },
       select: { id: true },
       orderBy: { createdAt: 'asc' },

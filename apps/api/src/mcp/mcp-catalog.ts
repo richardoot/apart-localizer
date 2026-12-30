@@ -123,7 +123,8 @@ const CATALOG = {
     title: 'Changer le statut',
     description:
       'Change l’étape d’une annonce après une décision du MEMBRE, jamais de ta propre initiative : to_study, to_visit, visited, offer_made, offer_accepted, offer_refused, discarded (`reason` obligatoire), sold_or_withdrawn. Passe `expectedStatus` : refusé si le statut a changé.\n' +
-      'Deux temps : demande au membre et attends sa réponse, puis appelle avec `confirmedInChat: true` (obligatoire, sinon refusé). Annonce à valider : to_study la garde, discarded l’écarte ; une annonce jamais gardée revient avec to_validate.\n' +
+      'Deux temps : demande au membre et attends sa réponse, puis appelle avec `confirmedInChat: true` (obligatoire, sinon refusé). Annonce à valider : to_study la garde, discarded l’écarte, sold_or_withdrawn si elle a disparu ; une annonce jamais gardée revient avec to_validate.\n' +
+      'sold_or_withdrawn (« Vendu ou retiré ») : seulement si TOUS les liens de la fiche sont hors ligne. Ouvre chacun et enregistre le constat avec apply_listing_check ; un captcha, une connexion demandée ou une page bloquée ne prouvent pas un retrait. Un seul lien encore en ligne : refusé.\n' +
       'À plusieurs (« Décider à plusieurs »), garder, passer à visiter ou écarter crée une proposition au nom du membre connecté : l’annonce ne bouge pas tant que les autres n’ont pas répondu dans l’application. Tu ne réponds jamais à la proposition d’un autre membre. ' +
       W,
     annotations: REPLACE_AGAIN,

@@ -22,6 +22,7 @@ import {
   stageOfDecision,
   stageOfStatus,
   statusChangeRefusal,
+  withdrawalRefusal,
   suggestKeep,
   validationStep,
   whatsNewKindOf,
@@ -68,13 +69,14 @@ describe('Lot 34 : le statut « À valider »', () => {
     expect(isToValidate('to_study')).toBe(false)
   })
 
-  it('se garde ou s’écarte, rien d’autre', () => {
+  it('se garde, s’écarte ou a disparu du portail, rien d’autre', () => {
     const from = (next: (typeof ListingStatusSchema.options)[number]) =>
       statusChangeRefusal({ current: 'to_validate', next, neverKept: true })
     expect(from('to_validate')).toBeNull()
     expect(from('to_study')).toBeNull()
     expect(from('discarded')).toBeNull()
-    for (const next of ['to_visit', 'offer_made', 'sold_or_withdrawn'] as const)
+    expect(from('sold_or_withdrawn')).toBeNull()
+    for (const next of ['to_visit', 'offer_made'] as const)
       expect(from(next)).toContain('garde-la')
     expect(decisionChoiceRefusal('to_validate', 'keep')).toBeNull()
     expect(decisionChoiceRefusal('to_validate', 'discard')).toBeNull()
@@ -83,6 +85,33 @@ describe('Lot 34 : le statut « À valider »', () => {
     )
     expect(decisionChoiceRefusal('to_study', 'keep')).toContain('À visiter')
     expect(decisionChoiceRefusal('to_study', 'to_visit')).toBeNull()
+  })
+
+  it('« Vendu ou retiré » par le connecteur : tous les liens hors ligne', () => {
+    const link = (portal: 'seloger' | 'leboncoin', online: boolean) => ({
+      portal,
+      online,
+    })
+    const refused = withdrawalRefusal('sold_or_withdrawn', [
+      link('leboncoin', false),
+      link('seloger', true),
+    ])
+    expect(refused).toContain('1 sur 2 encore noté en ligne (SeLoger)')
+    expect(refused).toContain('apply_listing_check')
+    expect(
+      withdrawalRefusal('sold_or_withdrawn', [
+        link('seloger', true),
+        link('seloger', true),
+      ])
+    ).toContain('2 sur 2 encore notés en ligne (SeLoger)')
+    expect(
+      withdrawalRefusal('sold_or_withdrawn', [
+        link('leboncoin', false),
+        link('seloger', false),
+      ])
+    ).toBeNull()
+    expect(withdrawalRefusal('sold_or_withdrawn', [])).toBeNull()
+    expect(withdrawalRefusal('discarded', [link('seloger', true)])).toBeNull()
   })
 
   it('repêcher : une jamais gardée revient À valider, une suivie jamais', () => {

@@ -269,6 +269,76 @@ describe('Lot 21 : décisions au connecteur MCP (e2e)', () => {
     expect(row.state).toBe('stale')
   })
 
+  it('« Vendu ou retiré » : refusé tant qu’un lien de la fiche est en ligne', async () => {
+    const row = await ctx.prisma.listing.findUniqueOrThrow({
+      where: { id },
+      select: { workspaceId: true },
+    })
+    const link = (portal: 'leboncoin' | 'seloger', url: string, on: boolean) =>
+      ctx.prisma.listingLink.create({
+        data: {
+          workspaceId: row.workspaceId,
+          listingId: id,
+          portal,
+          url,
+          normalizedUrl: url,
+          offlineSince: on ? null : new Date(),
+          origin: 'manual',
+        },
+      })
+    await link('leboncoin', 'https://www.leboncoin.fr/ad/ventes/9900', false)
+    const second = await link(
+      'seloger',
+      'https://www.seloger.com/annonces/9900',
+      true
+    )
+    const sell = () =>
+      callTool(richard, 'set_listing_status', {
+        listingId: id,
+        confirmedInChat: true,
+        status: 'sold_or_withdrawn',
+      })
+    const refused = await sell()
+    expect(refused.isError).toBe(true)
+    expect(text(refused)).toContain('1 sur 2 encore noté en ligne (SeLoger)')
+    expect(await statusOf()).toBe('to_study')
+
+    await ctx.prisma.listingLink.update({
+      where: { id: second.id },
+      data: { offlineSince: new Date() },
+    })
+    expect((await sell()).isError).toBeUndefined()
+    expect(await statusOf()).toBe('sold_or_withdrawn')
+  })
+
+  it('à valider et disparue : « Vendu ou retiré » tout de suite, jamais gardée, repêchable', async () => {
+    await ctx.prisma.listing.update({
+      where: { id },
+      data: { status: 'to_validate', neverKept: true },
+    })
+    const sold = await callTool(richard, 'set_listing_status', {
+      listingId: id,
+      confirmedInChat: true,
+      status: 'sold_or_withdrawn',
+      expectedStatus: 'to_validate',
+    })
+    expect(sold.isError).toBeUndefined()
+    const row = await ctx.prisma.listing.findUniqueOrThrow({ where: { id } })
+    expect(row).toMatchObject({ status: 'sold_or_withdrawn', neverKept: true })
+    expect(await ctx.prisma.decisionProposal.count()).toBe(0)
+    const dismissed = await callTool(richard, 'list_drafts', {
+      status: 'dismissed',
+    })
+    expect(text(dismissed)).toContain(id)
+    const back = await callTool(richard, 'set_listing_status', {
+      listingId: id,
+      confirmedInChat: true,
+      status: 'to_validate',
+    })
+    expect(back.isError).toBeUndefined()
+    expect(await statusOf()).toBe('to_validate')
+  })
+
   it('espace qui décide tout de suite : le statut change, comme avant', async () => {
     await ctx.prisma.workspace.updateMany({ data: { decideTogether: false } })
     const result = await callTool(richard, 'set_listing_status', {

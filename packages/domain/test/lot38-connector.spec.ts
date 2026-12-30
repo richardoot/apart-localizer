@@ -523,7 +523,7 @@ describe('mise à jour', () => {
     ).toHaveLength(3)
   })
 
-  it('bilan : disparues à confirmer, jamais gardée à écarter, blocage, questions', () => {
+  it('bilan : disparues à confirmer, jamais gardée comprise, blocage, questions', () => {
     const steps = worklistSteps(
       {
         ...empty,
@@ -551,7 +551,10 @@ describe('mise à jour', () => {
       complete: ['confirmedInChat'],
     })
     expect(steps[3]).toMatchObject({
-      arguments: { status: 'discarded', reason: 'Plus en ligne' },
+      arguments: {
+        status: 'sold_or_withdrawn',
+        expectedStatus: 'to_validate',
+      },
       complete: ['confirmedInChat'],
     })
     expect(steps[4]?.when).toContain('SeLoger')

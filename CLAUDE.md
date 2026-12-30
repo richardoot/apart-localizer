@@ -236,7 +236,8 @@ Règles :
 - Statut : jamais changé d'office par une offre ni par une vérification (`apply_listing_check`
   propose) ; `create_listing` et `update_listing` l'ignorent ; `set_listing_status` demande toujours
   `confirmedInChat: true` et propose au nom du membre connecté quand la décision demande un accord ;
-  la proposition d'un autre membre se tranche dans l'application seulement.
+  la proposition d'un autre membre se tranche dans l'application seulement ; « Vendu ou retiré »,
+  à valider comprise, exige que tous les liens soient hors ligne (`withdrawalRefusal`).
 - Accord dans la conversation : `record_request_sent` est refusé sans validation dans l'application
   ni `approvedInChat: true`, `merge_listings` et `add_listing_seller` sans `confirmedInChat: true`.
   Le serveur n'envoie jamais de message.
@@ -446,6 +447,7 @@ MCP et consentement OAuth : 0017.
 - Lot 37, trier sans quitter l'application : 0055
 - Lot 38, connecteur : deux parcours guidés par les réponses, liste de travail : 0056
 - Lot 39, calculs dès l'enregistrement, comparaison complète des doublons : 0057
+- « Vendu ou retiré » par le connecteur : tous les liens hors ligne : 0058
 
 Identifiants de code en anglais ; textes d'interface, messages d'erreur métier et descriptions
 Zod en français.

@@ -252,7 +252,10 @@ export class DraftsService {
       const items = await this.listings.listAll(
         member,
         ListingFiltersSchema.parse({
-          status: [status === 'pending' ? 'to_validate' : 'discarded'],
+          status:
+            status === 'pending'
+              ? ['to_validate']
+              : ['discarded', 'sold_or_withdrawn'],
           fit: [...ALL_FITS],
         })
       )
@@ -444,7 +447,14 @@ export class DraftsService {
           ? [{ status: 'to_validate' as const }]
           : []),
         ...(statuses.includes('dismissed')
-          ? [{ status: 'discarded' as const, neverKept: true }]
+          ? [
+              {
+                status: {
+                  in: ['discarded' as const, 'sold_or_withdrawn' as const],
+                },
+                neverKept: true,
+              },
+            ]
           : []),
         ...(statuses.includes('accepted')
           ? [

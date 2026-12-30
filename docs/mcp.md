@@ -71,7 +71,8 @@ qui reprend au premier portail pas encore lu. Un envoi perdu se renvoie avec le 
    n'est utile que pour voir l'effet avant d'écrire.
    - Baisse de prix : appliquée, dans l'historique.
    - Page disparue : `observed: { online: false }` ; quand aucun lien n'est plus en ligne, le statut
-     est proposé, à demander au membre.
+     est proposé, à demander au membre. « Vendu ou retiré » est refusé tant qu'un seul lien de la
+     fiche est noté en ligne (ADR 0058) ; un captcha ne prouve pas un retrait.
    - Bloquée : `outcome: "inaccessible"` ; les autres pages de ce portail attendent six heures.
    - Republiée : `republishedListingId`, ou `observed.url` si le lien a changé.
    - La même annonce sur un autre portail : `add_listing_link`, seulement si l'agence et la référence
@@ -804,7 +805,7 @@ aucun lien de la fiche est refusée (l'ajouter d'abord avec `add_listing_link`).
 500 caractères, téléphones et e-mails masqués. Réponse : `check`, `listing` à jour (avec
 `criteriaChanges`), `suggestion` (« Vendu ou retiré » pour une annonce plus en ligne sur aucun
 portail ou pour la publication d'origine), **jamais appliquée** : demander au membre, puis
-`set_listing_status`. Aucune suppression
+`set_listing_status`, refusé (`sold_or_withdrawn`) tant qu'un lien est noté en ligne. Aucune suppression
 
 #### `add_visit`
 
