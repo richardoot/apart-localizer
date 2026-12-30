@@ -415,9 +415,23 @@ describe('ListingSynthesis (lot 19)', () => {
 })
 
 describe('ListingSynthesis (lot 32) : les photos du portail', () => {
-  it('montre la galerie quand la fiche a des photos, rien sinon', () => {
-    const without = mountSynthesis()
+  it('montre la galerie quand la fiche a des photos, sinon dit qu’elles manquent', () => {
+    const bare = example()
+    bare.listing.portalPhotos = []
+    bare.listing.status = 'to_study'
+    bare.listing.url = 'https://portail.example.test/annonce/1'
+    const without = mountSynthesis({ item: bare })
     expect(without.find('[data-testid="portal-photos"]').exists()).toBe(false)
+    expect(without.get('[data-testid="no-photos"]').text()).toBe(
+      'Photos non relevées : à voir sur le portail.'
+    )
+
+    const sold = example()
+    sold.listing.portalPhotos = []
+    sold.listing.status = 'sold_or_withdrawn'
+    expect(mountSynthesis({ item: sold }).text()).not.toContain(
+      'Photos de l’annonce'
+    )
 
     const item = example()
     item.listing.portalPhotos = ['https://img.example.test/annonce/1.jpg']
@@ -426,5 +440,6 @@ describe('ListingSynthesis (lot 32) : les photos du portail', () => {
       withPhotos.get('[data-testid="portal-photo-main"]').attributes('src')
     ).toBe('https://img.example.test/annonce/1.jpg')
     expect(withPhotos.text()).toContain('Photos de l’annonce')
+    expect(withPhotos.find('[data-testid="no-photos"]').exists()).toBe(false)
   })
 })

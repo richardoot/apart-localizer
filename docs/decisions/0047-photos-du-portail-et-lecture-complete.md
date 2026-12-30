@@ -51,6 +51,10 @@ dernier recours. Pour les fiches créées au connecteur, la taxe foncière envoy
    `update_listing`, `get_listing`, `get_draft` et `update_draft` disent ce qui n'a pas été relevé
    (`readingGaps`, « Non relevé : charges de copropriété, taxe foncière et photos ») et demandent
    de relire la page ou de le dire au membre, sans rien estimer.
+6. **Une fiche sans photos le dit** (ajout du 30 décembre 2026) : « Photos non relevées : à voir sur
+   le portail » (`missingPhotosText`), dans la Synthèse et au tri, sauf annonce écartée ou vendue.
+   La remarque est calculée à l'affichage, pas rangée avec les remarques d'exploration, figées à la
+   découverte : elle vaut pour les annonces déjà là et part dès que les photos arrivent.
 
 ## Options écartées
 

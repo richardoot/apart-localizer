@@ -13,6 +13,7 @@ import {
   draftInputFromCandidate,
   formatActivityValue,
   mergeFieldPlan,
+  missingPhotosText,
   readingChecklist,
   readingGaps,
 } from '../src/index.js'
@@ -171,6 +172,29 @@ describe('brouillon né d’une page ouverte', () => {
         'Taxe foncière non affichée : à demander.',
       ])
     )
+  })
+})
+
+describe('photos non relevées', () => {
+  const url = 'https://portail.example.test/annonce/1'
+  it('le dit tant que la fiche suivie ou à valider n’en a aucune', () => {
+    for (const status of ['to_validate', 'to_study'] as const) {
+      expect(missingPhotosText({ portalPhotos: [], status, url })).toBe(
+        'Photos non relevées : à voir sur le portail.'
+      )
+    }
+    expect(
+      missingPhotosText({ portalPhotos: [], status: 'to_study', url: null })
+    ).toBe('Photos non relevées.')
+  })
+
+  it('ne dit rien avec des photos, ni pour une annonce écartée ou vendue', () => {
+    expect(
+      missingPhotosText({ portalPhotos: [photo(1)], status: 'to_study', url })
+    ).toBeNull()
+    for (const status of ['discarded', 'sold_or_withdrawn'] as const) {
+      expect(missingPhotosText({ portalPhotos: [], status, url })).toBeNull()
+    }
   })
 })
 

@@ -31,6 +31,7 @@
     isFoldedOut,
     isWorkflowStage,
     knownVerdict,
+    missingPhotosText,
     orderTriageQueue,
     refuseLabel,
     sessionIntro,
@@ -1088,7 +1089,10 @@
                       class="flex min-h-24 items-center justify-center rounded-xl bg-surface-2 p-4 text-center text-sm text-muted lg:min-h-64"
                       data-testid="triage-no-photo"
                     >
-                      Pas de photo enregistrée : elles sont sur le portail.
+                      {{
+                        missingPhotosText(current.listing.listing) ??
+                        'Photos non relevées.'
+                      }}
                     </p>
                   </template>
 

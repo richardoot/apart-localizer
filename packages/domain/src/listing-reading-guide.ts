@@ -1,5 +1,5 @@
 import { PORTAL_PHOTOS_MAX } from '@apart/contracts'
-import type { ListingInput } from '@apart/contracts'
+import type { Listing, ListingInput } from '@apart/contracts'
 import { joinFrench } from './exploration.js'
 
 /**
@@ -169,6 +169,27 @@ export function describeReadingGaps(
 ): string | null {
   if (gaps.length === 0) return null
   return `Non relevé : ${joinFrench(gaps.map(g => g.label))}. Si la page de l’annonce les affiche (sections repliées « Copropriété », « Diagnostics », « Voir plus »), relis-la et complète avec ${tool} ; sinon dis au membre ce qui manque, sans l’estimer.`
+}
+
+/**
+ * La fiche n'a aucune photo du portail : le dire, et où les voir. Calculé à
+ * l'affichage, jamais enregistré : la remarque part dès que les photos
+ * arrivent. Null quand il y en a, ou pour une annonce écartée ou vendue (sa
+ * page n'est plus à relire).
+ */
+export function missingPhotosText(
+  listing: Pick<Listing, 'portalPhotos' | 'status' | 'url'>
+): string | null {
+  if (
+    listing.portalPhotos.length > 0 ||
+    listing.status === 'discarded' ||
+    listing.status === 'sold_or_withdrawn'
+  ) {
+    return null
+  }
+  return listing.url
+    ? 'Photos non relevées : à voir sur le portail.'
+    : 'Photos non relevées.'
 }
 
 /** Les consignes de lecture d'une page d'annonce, en liste. */

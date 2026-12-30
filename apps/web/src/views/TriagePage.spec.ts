@@ -1071,6 +1071,18 @@ describe('lot 37 : décider sans quitter l’application', () => {
     apiMock.listings.context.mockRejectedValue(new Error('hors ligne'))
   })
 
+  it('sans photos, la carte dit qu’elles n’ont pas été relevées', async () => {
+    const bare = rich(1)
+    state.listings = [
+      { ...bare, listing: { ...bare.listing, portalPhotos: [] } },
+    ]
+    const { wrapper } = await open()
+    expect(wrapper.get('[data-testid="triage-no-photo"]').text()).toBe(
+      'Photos non relevées : à voir sur le portail.'
+    )
+    wrapper.unmount()
+  })
+
   it('photos, description entière, ce qui manque : tout est sur la carte', async () => {
     const { wrapper } = await open()
     expect(mainPhoto(wrapper)).toBe(photo(1, 1))

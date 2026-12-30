@@ -21,6 +21,7 @@
     listingChangesLine,
     listingHighlights,
     locationApproximation,
+    missingPhotosText,
     nextSteps,
     nextStepTarget,
     rentKnown,
@@ -96,6 +97,8 @@
   }>()
 
   const listing = computed(() => props.item.listing)
+  /** « Photos non relevées », tant que la fiche n'en a aucune. */
+  const noPhotos = computed(() => missingPhotosText(listing.value))
   const figures = computed(() =>
     props.evaluation
       ? keyFigures({
@@ -405,14 +408,17 @@
 
     <!-- Lot 32 (ADR 0047) : les photos du portail, pour la regarder sans y retourner. -->
     <section
-      v-if="listing.portalPhotos.length"
+      v-if="listing.portalPhotos.length || noPhotos"
       :class="[card, 'grid gap-2']"
       aria-labelledby="portal-photos-title"
     >
       <h2 id="portal-photos-title" class="text-sm font-semibold">
         Photos de l’annonce
       </h2>
-      <PortalPhotos :photos="listing.portalPhotos" />
+      <p v-if="noPhotos" class="text-sm text-muted" data-testid="no-photos">
+        {{ noPhotos }}
+      </p>
+      <PortalPhotos v-else :photos="listing.portalPhotos" />
     </section>
 
     <!-- Lot 33 : un côté vide n'est pas montré ; l'autre prend la place. -->
