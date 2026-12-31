@@ -159,6 +159,37 @@ type MergeSideFacts = Pick<
   'id' | 'title' | 'neverKept' | 'mergedIntoId' | 'counts'
 >
 
+/**
+ * Lot 34 : une fiche jamais gardée ne peut pas en absorber une suivie. Le
+ * suivi (visites, offres, décisions) reste sur une fiche suivie : une jamais
+ * gardée ne compte nulle part, écartée comprise.
+ */
+export function neverKeptOverKept(
+  keep: { neverKept: boolean },
+  absorb: { neverKept: boolean }
+): boolean {
+  return keep.neverKept && !absorb.neverKept
+}
+
+/** Dit à la place du choix, quand une fiche ne peut pas être celle qu'on garde. */
+export const NEVER_KEPT_CHOICE_TEXT =
+  'Jamais gardée : sera fusionnée dans la fiche suivie.'
+
+/**
+ * Pourquoi cette fiche ne peut pas être choisie comme fiche gardée ; null si
+ * elle peut en absorber au moins une autre.
+ */
+export function keepChoiceRefusal(
+  side: { id: string; neverKept: boolean },
+  sides: readonly { id: string; neverKept: boolean }[]
+): string | null {
+  const others = sides.filter(other => other.id !== side.id)
+  return others.length > 0 &&
+    others.every(other => neverKeptOverKept(side, other))
+    ? NEVER_KEPT_CHOICE_TEXT
+    : null
+}
+
 /** Pourquoi ces deux fiches ne peuvent pas être fusionnées ; null si elles le peuvent. */
 export function mergeRefusal(
   keep: MergeSideFacts,
@@ -173,9 +204,7 @@ export function mergeRefusal(
   if (absorb.mergedIntoId) {
     return `« ${absorb.title} » a déjà été fusionnée dans une autre fiche.`
   }
-  // Lot 34 : le suivi (visites, offres, décisions) reste sur une fiche suivie.
-  // Une jamais gardée ne compte nulle part, écartée comprise.
-  if (keep.neverKept && !absorb.neverKept) {
+  if (neverKeptOverKept(keep, absorb)) {
     return `« ${absorb.title} » est déjà suivie et « ${keep.title} » n’a jamais été gardée : garde plutôt la fiche suivie.`
   }
   const links = keep.counts.links + absorb.counts.links
@@ -218,20 +247,88 @@ const photosOf = (value: unknown): string[] =>
     ? value.filter((url): url is string => typeof url === 'string')
     : []
 
-/** Rien de connu dans le groupe, ou au moins une valeur commune et aucune contraire. */
+/**
+ * La consommation la plus haute de chaque classe, en kWh/m²/an (arrêté du
+ * 31 mars 2021). Une petite surface a des seuils plus larges : dans le doute,
+ * les deux valeurs ne se mêlent pas.
+ */
+const DPE_CLASS_MAX: Readonly<Record<string, number>> = {
+  A: 70,
+  B: 110,
+  C: 180,
+  D: 250,
+  E: 330,
+  F: 420,
+}
+
+/** L'étage écrit dans un libellé (« RDC surélevé », « 2e étage ») ; null s'il n'y est pas. */
+function floorOfLabel(text: string): number | null {
+  if (/\brdc\b|\brez\b/i.test(text)) return 0
+  const read = /\d+/.exec(text)
+  return read ? Number(read[0]) : null
+}
+
+/** Une année tient-elle dans une époque (« 1960-1975 », « avant 1948 ») ? */
+function yearInPeriod(year: number, period: string): boolean {
+  const years = [...period.matchAll(/\b1[5-9]\d\d\b|\b20\d\d\b/g)].map(Number)
+  if (years.length === 0) return true
+  if (years.length === 1) {
+    const [bound] = years as [number]
+    if (/avant/i.test(period)) return year <= bound
+    if (/après|depuis/i.test(period)) return year >= bound
+    return Math.abs(year - bound) <= 10
+  }
+  return year >= Math.min(...years) && year <= Math.max(...years)
+}
+
+/**
+ * Deux moitiés d'un même fait, venues de deux fiches, tiennent-elles
+ * ensemble ? Un montant et un pourcentage d'honoraires disent la même chose :
+ * l'un connu, l'autre ne manque pas.
+ */
+function halvesHold(values: MergeFieldValues): boolean {
+  const has = (field: MergeFillField) => !isEmpty(values[field])
+  if (has('feesAmount') && has('feesPercent')) return false
+  if (has('dpeClass') && has('dpeConsumption')) {
+    const max = DPE_CLASS_MAX[String(values.dpeClass)]
+    if (max !== undefined && Number(values.dpeConsumption) > max) return false
+  }
+  if (has('floor') && has('floorLabel')) {
+    const read = floorOfLabel(String(values.floorLabel))
+    if (read !== null && read !== Number(values.floor)) return false
+  }
+  if (has('constructionYear') && has('constructionPeriod')) {
+    return yearInPeriod(
+      Number(values.constructionYear),
+      String(values.constructionPeriod)
+    )
+  }
+  return true
+}
+
+/**
+ * Un vide de la fiche gardée peut-il se compléter, vu les champs qui se lisent
+ * avec lui ? Oui si elle n'en connaît aucun, ou si les deux fiches disent la
+ * même chose des champs connus des deux côtés ; sans champ commun, si la
+ * valeur tient avec ce que la fiche gardée dit déjà.
+ */
 function groupAgrees(
+  field: MergeFillField,
   group: readonly MergeFillField[],
   keep: MergeFieldValues,
   absorb: MergeFieldValues
 ): boolean {
-  const known = group.filter(field => !isEmpty(keep[field]))
+  const known = group.filter(name => !isEmpty(keep[name]))
   if (known.length === 0) return true
-  const shared = known.filter(field => !isEmpty(absorb[field]))
-  return (
-    shared.length > 0 &&
-    shared.every(
-      field => JSON.stringify(keep[field]) === JSON.stringify(absorb[field])
-    )
+  const shared = known.filter(name => !isEmpty(absorb[name]))
+  if (shared.length === 0) {
+    return halvesHold({
+      ...Object.fromEntries(known.map(name => [name, keep[name]])),
+      [field]: absorb[field],
+    })
+  }
+  return shared.every(
+    name => JSON.stringify(keep[name]) === JSON.stringify(absorb[name])
   )
 }
 
@@ -247,8 +344,8 @@ export interface MergeReplacement {
  * l'emporte), et, lot 36, ceux dont le membre a retenu l'autre valeur
  * (`chosen` → `taken`, l'ancienne valeur gardée dans `replaced` pour
  * l'annulation). Les photos du portail se réunissent. Les champs qui se
- * lisent ensemble viennent d'une seule fiche : un vide ne se complète que si
- * le reste du groupe est vide ou dit la même chose, et le groupe choisi sur
+ * lisent ensemble ne se contredisent pas : un vide ne se complète que si le
+ * reste du groupe s'y accorde (`groupAgrees`), et le groupe choisi sur
  * l'autre fiche est repris entier, ses vides compris.
  */
 export function mergeFieldPlan(
@@ -294,7 +391,7 @@ export function mergeFieldPlan(
       other: formatActivityValue(field, other),
     }
     if (isEmpty(kept)) {
-      if (wholeGroup || groupAgrees(group, keep, absorb)) {
+      if (wholeGroup || groupAgrees(field, group, keep, absorb)) {
         fills.push(line)
         values[field] = other
       } else {
@@ -462,6 +559,8 @@ export function mergedFieldSources(
 /**
  * Les agences après la fusion : si la fiche gardée ne sait rien de son
  * vendeur, l'agence principale de l'autre devient la sienne (`principal`) ;
+ * si c'est la même agence, le nom, la référence ou le type qui lui manquent se
+ * complètent (`principal`, `completed` vrai) ;
  * chaque autre agence inconnue de la fiche gardée s'y ajoute (`add`), sans
  * doublon, dans la limite de `LISTING_SELLERS_MAX` (`dropped` compte le
  * reste).
@@ -473,6 +572,7 @@ export function mergeSellersPlan(input: {
   absorbOthers: readonly SellerFacts[]
 }): {
   principal: NormalizedSeller | null
+  completed: boolean
   add: NormalizedSeller[]
   dropped: number
 } {
@@ -481,6 +581,13 @@ export function mergeSellersPlan(input: {
   const known = knownSellers(input.keep, input.keepOthers)
   const add: NormalizedSeller[] = []
   let dropped = 0
+  const completed = isEmptySeller(input.keep)
+    ? null
+    : completedSeller(input.keep, incoming)
+  if (completed) {
+    principal = completed
+    known[0] = completed
+  }
   for (const seller of incoming) {
     if (known.some(existing => sameSeller(existing, seller))) continue
     const normalized = normalizeSeller(seller)
@@ -494,7 +601,29 @@ export function mergeSellersPlan(input: {
     }
     known.push(normalized)
   }
-  return { principal, add, dropped }
+  return { principal, completed: completed !== null, add, dropped }
+}
+
+/** Le vendeur de la fiche gardée, complété par le même vendeur sur l'autre ; null si rien n'y manque. */
+function completedSeller(
+  own: SellerFacts,
+  incoming: readonly SellerFacts[]
+): NormalizedSeller | null {
+  const before = normalizeSeller(own)
+  const same = incoming.find(
+    seller =>
+      sameSeller(own, seller) &&
+      ((!own.sellerName && seller.sellerName) ||
+        (!own.sellerReference && seller.sellerReference) ||
+        (own.sellerType === 'unknown' && seller.sellerType !== 'unknown'))
+  )
+  if (!same) return null
+  return normalizeSeller({
+    sellerType:
+      before.sellerType === 'unknown' ? same.sellerType : before.sellerType,
+    sellerName: before.sellerName ?? same.sellerName,
+    sellerReference: before.sellerReference ?? same.sellerReference,
+  })
 }
 
 /** Les agences de la fiche gardée après la fusion, une ligne chacune, la principale d'abord. */
@@ -507,7 +636,7 @@ export function mergedSellerLines(input: {
   const lines: string[] = []
   if (!isEmptySeller(principal)) {
     lines.push(
-      `${otherSellerText(principal)}${input.plan.principal ? ' (reprise de l’autre fiche)' : ''}`
+      `${otherSellerText(principal)}${input.plan.principal ? (isEmptySeller(input.keep) ? ' (reprise de l’autre fiche)' : ' (complétée par l’autre fiche)') : ''}`
     )
   }
   for (const seller of input.keepOthers) lines.push(otherSellerText(seller))

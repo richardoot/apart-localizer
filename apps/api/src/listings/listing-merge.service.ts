@@ -9,6 +9,7 @@ import {
   EMPTY_MERGE_COUNTS,
   MERGE_LOCATION_CHOICE,
   MERGE_PRICE_CHOICE,
+  SellerTypeSchema,
 } from '@apart/contracts'
 import type {
   ActivityChannel,
@@ -56,6 +57,7 @@ import {
   mergedRenovation,
   mergedRentalPlan,
   mergedSellerLines,
+  normalizeSeller,
   priceTrigger,
   suggestKeep,
   tasksToMove,
@@ -118,10 +120,19 @@ const MergeMovedSchema = z.object({
   checkIds: ids,
   /** Les autres agences créées sur la fiche gardée. */
   sellerIds: ids,
-  /** L'agence principale donnée à la fiche gardée, qui n'en avait pas. */
+  /** L'agence principale donnée à la fiche gardée, ou complétée. */
   principalSeller: z
     .object({
       sellerType: z.string(),
+      sellerName: z.string().nullable(),
+      sellerReference: z.string().nullable(),
+    })
+    .nullable()
+    .default(null),
+  /** Ce qu'elle était avant d'être complétée ; null : la gardée n'en avait pas. */
+  principalBefore: z
+    .object({
+      sellerType: SellerTypeSchema,
       sellerName: z.string().nullable(),
       sellerReference: z.string().nullable(),
     })
@@ -606,7 +617,10 @@ export class ListingMergeService {
     if (photos) values.portalPhotos = photos.after as Prisma.InputJsonValue
     const { principal } = sellersOf(plan.keep)
     const sellerKeys = plan.sellersPlan.principal
-      ? ['sellerType', 'sellerName', 'sellerReference']
+      ? changedSellerKeys(
+          plan.moved.principalBefore,
+          plan.sellersPlan.principal
+        )
       : []
     let fieldSources = mergedFieldSources(
       keep.fieldSources,
@@ -964,9 +978,10 @@ export class ListingMergeService {
       keep.sellerType === moved.principalSeller.sellerType &&
       keep.sellerName === moved.principalSeller.sellerName &&
       keep.sellerReference === moved.principalSeller.sellerReference
-    const sellerKeys = principalStillThere
-      ? ['sellerType', 'sellerName', 'sellerReference']
-      : []
+    const sellerKeys =
+      principalStillThere && moved.principalSeller
+        ? changedSellerKeys(moved.principalBefore, moved.principalSeller)
+        : []
     const notes = moved.notesAppended
       ? withoutMergedNotes(keep.notes, moved.notesAppended)
       : keep.notes
@@ -1035,10 +1050,9 @@ export class ListingMergeService {
           : {}),
         ...(principalStillThere
           ? {
-              sellerType: 'unknown',
-              sellerName: null,
-              sellerReference: null,
-              sellerReferenceKey: null,
+              ...normalizeSeller(
+                moved.principalBefore ?? { sellerType: 'unknown' }
+              ),
             }
           : {}),
         notes,
@@ -1767,6 +1781,13 @@ export class ListingMergeService {
             sellerReference: sellersPlan.principal.sellerReference,
           }
         : null,
+      principalBefore: sellersPlan.completed
+        ? {
+            sellerType: keepSellers.principal.sellerType,
+            sellerName: keepSellers.principal.sellerName ?? null,
+            sellerReference: keepSellers.principal.sellerReference ?? null,
+          }
+        : null,
       visitIds: movedVisits.map(visit => visit.id),
       offerIds: of(offers, absorbId).map(offer => offer.id),
       opinionIds: movedOpinions.map(opinion => opinion.id),
@@ -1800,13 +1821,18 @@ export class ListingMergeService {
     const counts: ListingMergeCounts = {
       ...EMPTY_MERGE_COUNTS,
       links: moved.linkIds.length,
-      sellers: sellersPlan.add.length + (sellersPlan.principal ? 1 : 0),
+      sellers:
+        sellersPlan.add.length +
+        (sellersPlan.principal && !sellersPlan.completed ? 1 : 0),
       visits: moved.visitIds.length,
       offers: moved.offerIds.length,
       opinions: moved.opinionIds.length,
       tasks: moved.taskIds.length,
       agencyRequests: moved.agencyRequestIds.length,
-      fields: fieldPlan.fills.length + (rentFill ? 1 : 0),
+      fields:
+        fieldPlan.fills.length +
+        (rentFill ? 1 : 0) +
+        (sellersPlan.completed ? 1 : 0),
       notes: notes !== null,
       photos: fieldPlan.photos.added,
       prices: priceHistory.filter(event => event.oldPrice !== null).length,
@@ -2116,6 +2142,16 @@ export function mergeFieldValues(listing: ListingDto): MergeFieldValues {
   )
 }
 
+const SELLER_KEYS = ['sellerType', 'sellerName', 'sellerReference'] as const
+
+/** Les champs du vendeur que la fusion a écrits : tous, ou ceux qui manquaient. */
+function changedSellerKeys(
+  before: MergeMoved['principalBefore'],
+  after: Record<(typeof SELLER_KEYS)[number], string | null>
+): string[] {
+  return SELLER_KEYS.filter(key => !before || before[key] !== after[key])
+}
+
 const pickFields = (row: object, fields: readonly string[]) =>
   Object.fromEntries(
     fields.map(field => [field, (row as Record<string, unknown>)[field]])
@@ -2260,6 +2296,7 @@ function sideOf(
     id: item.listing.id,
     title: item.listing.title,
     status: item.listing.status,
+    neverKept: item.neverKept,
     price: item.listing.price,
     surface: item.listing.surface,
     commune: item.listing.location.commune,

@@ -110,6 +110,11 @@ export const DuplicateSideSchema = z.object({
     tasks: z.number().int().min(0),
     agencyRequests: z.number().int().min(0),
   }),
+  values: z
+    .record(z.string(), z.unknown())
+    .describe(
+      'Les caractéristiques que la fusion peut compléter, sans la description ni les photos'
+    ),
   hasContact: z
     .boolean()
     .describe('Vrai si la fiche a un contact d’annonceur (jamais rendu ici)'),

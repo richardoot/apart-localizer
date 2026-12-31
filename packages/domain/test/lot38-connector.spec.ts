@@ -712,6 +712,7 @@ describe('choix du membre', () => {
     title: `[Exemple] ${n}`,
     status: 'to_study',
     neverKept: false,
+    values: {},
     gesClass: null,
     propertyTax: null,
     lotsCount: null,

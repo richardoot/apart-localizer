@@ -743,6 +743,57 @@ describe('Lot 27 : fusion des doublons, agences multiples, « Déjà vue » (e2e
         sellerReference: null,
       })
     })
+
+    it('ADR 0059 : la même agence complète la référence, une moitié de DPE se complète, et l’annulation les retire', async () => {
+      await ctx.prisma.listing.update({
+        where: { id: otherId },
+        data: { sellerType: 'agency', sellerName: AGENCY_B },
+      })
+      await ctx.prisma.listing.update({
+        where: { id: doubleId },
+        data: { dpeConsumption: 300 },
+      })
+      const preview = await api()
+        .get(`/listings/${otherId}/merge-preview?with=${doubleId}`)
+        .set(ctx.auth(richard))
+        .expect(200)
+      expect(preview.body.sellers[0]).toContain('complétée par l’autre fiche')
+      expect(preview.body.keep.neverKept).toBe(false)
+      expect(
+        preview.body.fills.map((f: { field: string }) => f.field)
+      ).toContain('dpeConsumption')
+      const compared = await api()
+        .get(`/duplicates/compare?ids=${otherId},${doubleId}`)
+        .set(ctx.auth(richard))
+        .expect(200)
+      const values = compared.body.sides.find(
+        (s: { id: string }) => s.id === doubleId
+      ).values
+      expect(values).toMatchObject({ dpeConsumption: 300, propertyTax: 1_100 })
+      expect(values).not.toHaveProperty('description')
+
+      const res = await merge(otherId, { absorbedId: doubleId }).expect(200)
+      expect(res.body.listing.listing).toMatchObject({
+        dpeClass: 'E',
+        dpeConsumption: 300,
+        propertyTax: 1_100,
+        sellerName: AGENCY_B,
+        sellerReference: 'CB-77',
+      })
+      expect(res.body.listing.sellers).toEqual([])
+      const undone = await api()
+        .post(`/listing-merges/${res.body.merge.id}/undo`)
+        .set(ctx.auth(richard))
+        .expect(200)
+      expect(undone.body.listing.listing).toMatchObject({
+        dpeClass: 'E',
+        dpeConsumption: null,
+        propertyTax: null,
+        sellerType: 'agency',
+        sellerName: AGENCY_B,
+        sellerReference: null,
+      })
+    })
   })
 
   describe('ce qui n’existe qu’une fois par fiche', () => {

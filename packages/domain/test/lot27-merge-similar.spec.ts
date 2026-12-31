@@ -786,7 +786,7 @@ describe('Lot 27 : fusionner deux fiches', () => {
         absorb: seller({ sellerName: 'Immobilier des Chartrons' }),
         absorbOthers: [],
       })
-    ).toEqual({ principal: null, add: [], dropped: 0 })
+    ).toEqual({ principal: null, completed: false, add: [], dropped: 0 })
     // Une autre agence : elle s'ajoute avec sa référence.
     const added = mergeSellersPlan({
       keep: seller(),
@@ -837,7 +837,27 @@ describe('Lot 27 : fusionner deux fiches', () => {
         absorb: other,
         absorbOthers: [],
       })
-    ).toEqual({ principal: null, add: [], dropped: 1 })
+    ).toEqual({ principal: null, completed: false, add: [], dropped: 1 })
+  })
+
+  it('ADR 0059 : la même agence complète la référence qui manque', () => {
+    const keep = seller({ sellerReference: null })
+    const plan = mergeSellersPlan({
+      keep,
+      keepOthers: [],
+      absorb: seller(),
+      absorbOthers: [seller({ sellerReference: 'EX-9999' })],
+    })
+    expect(plan.completed).toBe(true)
+    expect(plan.principal).toMatchObject({
+      sellerName: AGENCY_A,
+      sellerReference: 'EX-2041',
+    })
+    // Une seconde référence de la même agence reste une ligne à part.
+    expect(plan.add.map(s => s.sellerReference)).toEqual(['EX-9999'])
+    expect(mergedSellerLines({ keep, keepOthers: [], plan })[0]).toBe(
+      `« ${AGENCY_A} », réf. EX-2041 (complétée par l’autre fiche)`
+    )
   })
 
   it('recopie les notes à la suite, et sait les retirer', () => {

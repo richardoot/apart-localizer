@@ -97,6 +97,7 @@ const side = (over: Partial<ListingMergePreview['keep']> = {}) => ({
   id: KEPT,
   title: '[Exemple] T3 68 m², balcon sud',
   status: 'to_study' as const,
+  neverKept: false,
   price: 214_000,
   surface: 68,
   commune: 'Bordeaux',
@@ -506,6 +507,25 @@ describe('lot 27 : le dialogue de fusion', () => {
     // « Choisir une autre fiche » revient à la recherche.
     await wrapper.get('[data-action="merge-back"]').trigger('click')
     expect(wrapper.find('[data-testid="merge-search"]').exists()).toBe(true)
+  })
+
+  it('une jamais gardée ne se choisit pas à la place d’une suivie', async () => {
+    const value = preview()
+    apiMock.merges.preview.mockResolvedValue({
+      ...value,
+      absorb: { ...value.absorb, neverKept: true },
+    })
+    const wrapper = mountDialog({ otherId: DOUBLE })
+    await flushPromises()
+    expect(
+      wrapper.get(`[data-keep="${DOUBLE}"]`).attributes('disabled')
+    ).toBeDefined()
+    expect(
+      wrapper.get(`[data-side="${DOUBLE}"] [data-testid="keep-refusal"]`).text()
+    ).toContain('Jamais gardée')
+    expect(
+      wrapper.get(`[data-keep="${KEPT}"]`).attributes('disabled')
+    ).toBeUndefined()
   })
 
   it('une fusion impossible le dit et ne se confirme pas ; un refus du serveur reste affiché', async () => {

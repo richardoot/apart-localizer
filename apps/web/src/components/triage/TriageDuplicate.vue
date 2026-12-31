@@ -3,6 +3,7 @@
   import type { DuplicateGroup, EvaluatedListing } from '@apart/contracts'
   import {
     defaultMergeRequest,
+    mergeGroupFillLines,
     mergeGroupLeftLines,
     mergeGroupPriceText,
     distinctPairs,
@@ -81,8 +82,12 @@
     if (!group.value) return ''
     const { sides } = group.value
     const { keepId, absorbedIds, choices } = defaultMergeRequest(group.value)
+    const fills = mergeGroupFillLines(sides, keepId, absorbedIds, choices)
     return [
       mergeGroupPriceText(sides, keepId, absorbedIds, choices.price),
+      fills.length
+        ? `Complété sur la fiche gardée : ${fills.map(line => line.label).join(', ')}.`
+        : null,
       ...mergeGroupLeftLines(sides, keepId, absorbedIds),
     ]
       .filter(Boolean)

@@ -181,6 +181,7 @@ const compareSide = (
     agencyRequests: 0,
   },
   priceSource: null,
+  values: {},
   hasContact: false,
   filledFields: 5,
   createdAt: '2026-11-01T10:00:00.000Z',
@@ -193,7 +194,10 @@ function serveDuplicates(keepId = FOUND_ID): void {
   apiMock.duplicates.compare.mockImplementation((ids: string[]) =>
     Promise.resolve({
       key: ids.join('_'),
-      sides: ids.map(id => compareSide(id)),
+      // La fiche gardée n'est jamais une jamais gardée à la place d'une suivie.
+      sides: ids.map(id =>
+        compareSide(id, keepId === FOUND_ID ? {} : { neverKept: true })
+      ),
       pairs: ids.slice(1).map(id => ({
         listingAId: ids[0],
         listingBId: id,

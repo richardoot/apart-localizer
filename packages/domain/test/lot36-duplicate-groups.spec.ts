@@ -30,10 +30,12 @@ import {
   duplicatePairView,
   duplicatePlaceText,
   isEmptyMergeValue,
+  keepChoiceRefusal,
   listingSources,
   mergeChoices,
   mergeFieldPlan,
   mergeFilledFields,
+  mergeGroupFillLines,
   mergeGroupRefusal,
   mergeLocationPlan,
   mergeMoveLines,
@@ -126,6 +128,7 @@ const side = (over: Partial<DuplicateSide> = {}): DuplicateSide => ({
     agencyRequests: 0,
   },
   priceSource: null,
+  values: {},
   hasContact: false,
   filledFields: 10,
   createdAt: '2026-11-01T10:00:00.000Z',
@@ -904,5 +907,80 @@ describe('ADR 0057 : la comparaison complète', () => {
     expect(row('lots')?.differs).toBe(false)
     expect(row('tax')?.values[1]).toBeNull()
     expect(row('parking')).toBeUndefined()
+  })
+})
+
+describe('ADR 0059 : la fiche gardée se choisit sans impasse, et se complète', () => {
+  const card = (id: string, over: Partial<DuplicateSide> = {}) =>
+    side({ id, neverKept: false, ...over })
+
+  it('une jamais gardée ne se choisit pas à la place d’une suivie', () => {
+    const kept = card('a')
+    const found = card('b', { neverKept: true })
+    const other = card('c', { neverKept: true })
+    expect(keepChoiceRefusal(kept, [kept, found])).toBeNull()
+    expect(keepChoiceRefusal(found, [kept, found])).toContain('Jamais gardée')
+    expect(keepChoiceRefusal(found, [found, other])).toBeNull()
+    expect(keepChoiceRefusal(found, [found])).toBeNull()
+    // À trois, deux jamais gardées se réunissent sans la suivie.
+    expect(keepChoiceRefusal(found, [kept, found, other])).toBeNull()
+    expect(defaultAbsorbed([kept, found, other], [], 'b')).toEqual(['c'])
+    expect(defaultAbsorbed([kept, found, other], [], 'a')).toEqual(['b', 'c'])
+  })
+
+  it('dit ce qui manque à la gardée et quelle fiche l’apporte', () => {
+    const agency = {
+      sellerType: 'agency' as const,
+      sellerName: '[Exemple] Agence du Parc',
+      sellerReference: null,
+    }
+    const { figures } = card('a')
+    const keep = card('a', {
+      district: null,
+      commune: null,
+      locationPrecision: null,
+      values: { dpeClass: 'D', rooms: 3 },
+      sellers: [agency],
+    })
+    const second = card('b', {
+      values: { dpeConsumption: 210, rooms: 4, propertyTax: 1_100 },
+      description: 'Texte fictif. '.repeat(20),
+      photos: ['https://exemple.invalid/b/1.jpg'],
+      sellers: [{ ...agency, sellerReference: 'EX-1' }],
+      figures: { ...figures, targetRent: 900 },
+    })
+    const third = card('c', {
+      values: { propertyTax: 1_300, cellar: true },
+      figures: { ...figures, targetRent: 950 },
+    })
+    const lines = mergeGroupFillLines([keep, second, third], 'a', ['b', 'c'])
+    expect(lines.map(line => [line.field, line.listingId])).toEqual([
+      ['description', 'b'],
+      ['dpeConsumption', 'b'],
+      ['propertyTax', 'b'],
+      ['portalPhotos', 'b'],
+      ['location', 'b'],
+      ['rentalPlan.targetRent', 'b'],
+      ['seller', 'b'],
+      ['cellar', 'c'],
+    ])
+    const text = (field: string) =>
+      lines.find(line => line.field === field)?.text ?? ''
+    expect(text('description').length).toBeLessThan(100)
+    expect(text('portalPhotos')).toBe('1')
+    expect(text('seller')).toContain('EX-1')
+  })
+
+  it('ne dit rien quand rien ne manque, et suit les valeurs choisies', () => {
+    const keep = card('a', { values: { dpeClass: 'E' } })
+    const other = card('b', { values: { dpeClass: 'D', dpeConsumption: 210 } })
+    expect(mergeGroupFillLines([keep, other], 'a', ['b'])).toEqual([])
+    expect(
+      mergeGroupFillLines([keep, other], 'a', ['b'], { dpeClass: 'b' }).map(
+        line => line.field
+      )
+    ).toEqual(['dpeConsumption'])
+    expect(mergeGroupFillLines([keep], 'z', ['a'])).toEqual([])
+    expect(mergeGroupFillLines([keep], 'a', ['z'])).toEqual([])
   })
 })

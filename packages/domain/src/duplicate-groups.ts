@@ -24,7 +24,10 @@ import {
   MERGE_FILL_FIELDS,
   fieldsReadTogether,
   isEmptyMergeValue,
+  mergeFieldPlan,
   mergeGroupRefusal,
+  mergeSellersPlan,
+  neverKeptOverKept,
 } from './listing-merge.js'
 import type { MergeFieldValues } from './listing-merge.js'
 import {
@@ -40,6 +43,14 @@ import { otherSellerText } from './seller.js'
  * présélectionner la valeur retenue de chaque champ en conflit, dire ce qui
  * empêche ou déconseille une fusion.
  */
+
+/** La longueur d'une valeur dans « ce qui sera complété ». */
+const FILL_TEXT_MAX = 90
+const NO_SELLER: DuplicateSide['sellers'][number] = {
+  sellerType: 'unknown',
+  sellerName: null,
+  sellerReference: null,
+}
 
 /** Une question en attente entre deux fiches. */
 export interface DuplicateLink {
@@ -428,22 +439,110 @@ export function duplicatePairView(
 
 /**
  * Les fiches à fusionner d'office avec la gardée : toutes, sauf celles qu'un
- * membre a déjà dites distinctes d'elle ou d'une autre déjà prise.
+ * membre a déjà dites distinctes d'elle ou d'une autre déjà prise, et celles
+ * qu'elle ne peut pas absorber (une suivie dans une jamais gardée).
  */
 export function defaultAbsorbed(
-  sides: readonly Pick<DuplicateSide, 'id'>[],
+  sides: readonly Pick<DuplicateSide, 'id' | 'neverKept'>[],
   pairs: readonly DuplicatePairView[],
   keepId: string
 ): string[] {
   const together = [keepId]
-  for (const { id } of sides) {
-    if (id === keepId) continue
+  const keep = sides.find(side => side.id === keepId)
+  for (const side of sides) {
+    const { id } = side
+    if (id === keepId || (keep && neverKeptOverKept(keep, side))) continue
     const apart = together.some(
       other => pairOf(pairs, other, id)?.verdict === 'distinct'
     )
     if (!apart) together.push(id)
   }
   return together.slice(1)
+}
+
+/** Une information qui manque à la fiche gardée, et la fiche qui l'apporte. */
+export interface MergeFillLine {
+  field: string
+  label: string
+  text: string
+  listingId: string
+}
+
+/**
+ * Ce que la fusion d'un groupe complétera sur la fiche gardée, dit avant de
+ * confirmer : la règle est celle de la fusion elle-même (`mergeFieldPlan`,
+ * `mergeSellersPlan`), une fiche absorbée après l'autre.
+ */
+export function mergeGroupFillLines(
+  sides: readonly DuplicateSide[],
+  keepId: string,
+  absorbedIds: readonly string[],
+  choices: Readonly<Record<string, string>> = {}
+): MergeFillLine[] {
+  const keep = sides.find(side => side.id === keepId)
+  if (!keep) return []
+  const lines: MergeFillLine[] = []
+  const valuesOf = (side: DuplicateSide): MergeFieldValues => ({
+    ...side.values,
+    description: side.description,
+    portalPhotos: side.photos,
+  })
+  let values = valuesOf(keep)
+  let place = duplicatePlaceText(keep)
+  let rent = keep.figures
+  let [seller = NO_SELLER, ...others] = keep.sellers
+  for (const id of absorbedIds) {
+    const side = sides.find(other => other.id === id)
+    if (!side) continue
+    const add = (field: string, label: string, text: string): void => {
+      lines.push({ field, label, text, listingId: id })
+    }
+    const chosen = Object.entries(choices)
+      .filter(([, owner]) => owner === id)
+      .map(([field]) => field)
+    const plan = mergeFieldPlan(values, valuesOf(side), new Set(chosen))
+    for (const fill of plan.fills) {
+      const text = fill.other ?? ''
+      add(
+        fill.field,
+        fill.label,
+        fill.field === 'portalPhotos'
+          ? String(side.photos.length)
+          : (descriptionExcerpt(text, FILL_TEXT_MAX) ?? '')
+      )
+    }
+    values = { ...values, ...plan.values }
+    for (const [field, change] of Object.entries(plan.replaced)) {
+      values = { ...values, [field]: change.after }
+    }
+    const otherPlace = duplicatePlaceText(side)
+    if (place === null && otherPlace !== null) {
+      add(MERGE_LOCATION_CHOICE, 'Adresse et repère', otherPlace)
+      place = otherPlace
+    }
+    const { targetRent, rentEstimated } = side.figures
+    if (
+      targetRent !== null &&
+      !rentEstimated &&
+      (rent.targetRent === null || rent.rentEstimated)
+    ) {
+      add('rentalPlan.targetRent', 'Loyer visé', formatEuros(targetRent))
+      rent = side.figures
+    }
+    const [otherSeller = NO_SELLER, ...rest] = side.sellers
+    const sellers = mergeSellersPlan({
+      keep: seller,
+      keepOthers: others,
+      absorb: otherSeller,
+      absorbOthers: rest,
+    })
+    if (sellers.principal) {
+      add('seller', 'Vendeur', otherSellerText(sellers.principal))
+      seller = sellers.principal
+    }
+    others = [...others, ...sellers.add]
+  }
+  return lines
 }
 
 /** Ce que « C'est la même » envoie quand le membre ne règle rien lui-même. */

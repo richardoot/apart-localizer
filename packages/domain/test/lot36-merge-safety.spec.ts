@@ -36,10 +36,47 @@ describe('Lot 36 : les champs qui se lisent ensemble ne se composent pas', () =>
       ['dpeConsumption', null],
       ['dpeDate', null],
     ])
-    // Rien en commun : rien ne prouve que ce soit le même.
-    expect(
-      mergeFieldPlan({ feesPayer: 'buyer' }, { feesPercent: 0.05 }).values
-    ).toEqual({})
+  })
+
+  it('ADR 0059 : sans champ commun, ce qui manque se complète si rien ne se contredit', () => {
+    const filled = (keep: object, absorb: object) =>
+      mergeFieldPlan(keep, absorb).values
+    expect(filled({ feesPayer: 'buyer' }, { feesPercent: 0.05 })).toEqual({
+      feesPercent: 0.05,
+    })
+    // Un montant et un pourcentage disent la même chose : rien ne manque.
+    expect(filled({ feesPercent: 0.05 }, { feesAmount: 9_000 })).toEqual({})
+    expect(filled({ dpeClass: 'D' }, { dpeConsumption: 210 })).toEqual({
+      dpeConsumption: 210,
+    })
+    expect(filled({ dpeClass: 'D' }, { dpeConsumption: 400 })).toEqual({})
+    expect(filled({ dpeClass: 'G' }, { dpeConsumption: 500 })).toEqual({
+      dpeConsumption: 500,
+    })
+    expect(filled({ floorLabel: 'RDC surélevé' }, { floor: 0 })).toEqual({
+      floor: 0,
+    })
+    expect(filled({ floorLabel: 'RDC surélevé' }, { floor: 2 })).toEqual({})
+    expect(filled({ floor: 2 }, { floorLabel: '2e étage' })).toEqual({
+      floorLabel: '2e étage',
+    })
+    expect(filled({ floor: 5 }, { floorLabel: 'dernier étage' })).toEqual({
+      floorLabel: 'dernier étage',
+    })
+    const year = (constructionPeriod: string) =>
+      filled({ constructionPeriod }, { constructionYear: 1965 })
+    for (const period of [
+      '1960-1975',
+      'avant 1970',
+      'après 1950',
+      'années 1960',
+      'récent',
+    ]) {
+      expect(year(period)).toEqual({ constructionYear: 1965 })
+    }
+    for (const period of ['1900-1930', 'avant 1948', 'après 1990', '1930']) {
+      expect(year(period)).toEqual({})
+    }
   })
 
   it('reprend le groupe entier quand le membre choisit l’autre fiche', () => {

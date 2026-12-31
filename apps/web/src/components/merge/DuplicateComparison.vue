@@ -20,10 +20,13 @@
     duplicatePlaceText,
     fieldsReadTogether,
     formatEuros,
+    keepChoiceRefusal,
     listingSources,
     mergeChoices,
+    mergeGroupFillLines,
     mergeGroupLeftLines,
     mergeGroupPriceText,
+    neverKeptOverKept,
   } from '@apart/domain'
   import SourceLines from '@/components/listings/SourceLines.vue'
   import ScrollTable from '@/components/ui/ScrollTable.vue'
@@ -162,6 +165,20 @@
       included: included.value,
       overrides: overrides.value,
     })
+  )
+  /** Une jamais gardée n'absorbe pas une suivie : le choix n'est pas proposé. */
+  const keepRefusal = (side: DuplicateSide): string | undefined =>
+    keepChoiceRefusal(side, sides.value) ?? undefined
+  const cannotJoin = (side: DuplicateSide): boolean =>
+    kept.value !== null && neverKeptOverKept(kept.value, side)
+  /** Ce qui manque à la fiche gardée et que les autres apportent. */
+  const fillLines = computed(() =>
+    mergeGroupFillLines(
+      sides.value,
+      keepId.value,
+      absorbedIds.value,
+      choices.value
+    )
   )
   const numberOf = (id: string): number =>
     sides.value.findIndex(side => side.id === id) + 1
@@ -352,11 +369,14 @@
                   >{{ side.title }}</UiButton
                 >
                 <UiCheckbox
+                  :id="`${uid}-keep-${side.id}`"
                   :model-value="keepId"
                   type="radio"
                   :name="`${uid}-keep`"
                   :value="side.id"
                   label="Garder cette fiche"
+                  :hint="keepRefusal(side)"
+                  :disabled="keepRefusal(side) !== undefined"
                   :data-keep="side.id"
                   @update:model-value="keep(side.id)"
                 />
@@ -364,6 +384,7 @@
                   <UiCheckbox
                     :model-value="absorbedIds.includes(side.id)"
                     label="La réunir"
+                    :disabled="cannotJoin(side)"
                     :data-include="side.id"
                     @update:model-value="
                       (value: unknown) => toggle(side.id, value === true)
@@ -541,6 +562,30 @@
       </div>
     </section>
 
+    <section
+      v-if="fillLines.length"
+      class="grid gap-1 text-sm"
+      data-testid="merge-fills"
+    >
+      <h3 class="font-medium">
+        Ce qui manque à la fiche gardée et sera complété ({{
+          fillLines.length
+        }})
+      </h3>
+      <ul class="m-0 grid list-none gap-1 p-0 sm:grid-cols-2 sm:gap-x-4">
+        <li
+          v-for="line in fillLines"
+          :key="`${line.listingId}-${line.field}`"
+          class="min-w-0 break-words"
+          :data-fill="line.field"
+        >
+          <span class="text-muted">{{ line.label }} :</span> {{ line.text
+          }}<span v-if="several" class="text-muted">
+            (fiche {{ numberOf(line.listingId) }})</span
+          >
+        </li>
+      </ul>
+    </section>
     <ul
       v-if="leftLines.length"
       class="m-0 grid list-none gap-1 p-0 text-sm text-muted"

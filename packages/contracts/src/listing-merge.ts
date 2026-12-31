@@ -407,6 +407,9 @@ export const ListingMergeSideSchema = z.object({
   id: z.string().uuid(),
   title: z.string(),
   status: ListingStatusSchema,
+  neverKept: z
+    .boolean()
+    .describe('Vrai si personne ne l’a gardée : elle n’absorbe pas une suivie'),
   price: z.number(),
   surface: z.number().nullable(),
   commune: z.string().nullable(),

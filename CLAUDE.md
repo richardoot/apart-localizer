@@ -449,6 +449,7 @@ MCP et consentement OAuth : 0017.
 - Lot 38, connecteur : deux parcours guidés par les réponses, liste de travail : 0056
 - Lot 39, calculs dès l'enregistrement, comparaison complète des doublons : 0057
 - « Vendu ou retiré » par le connecteur : tous les liens hors ligne : 0058
+- Fusion : choix sans impasse, vides complétés et annoncés : 0059
 
 Identifiants de code en anglais ; textes d'interface, messages d'erreur métier et descriptions
 Zod en français.

@@ -17,6 +17,7 @@ import {
   duplicateGroupsOf,
   duplicateGroupsSummary,
   duplicatePairOf,
+  isEmptyMergeValue,
   isEmptySeller,
   knownMetrics,
   measurableZone,
@@ -26,7 +27,7 @@ import {
   suggestKeepAmong,
   targetRentIsEstimated,
 } from '@apart/domain'
-import type { SimilarRow } from '@apart/domain'
+import type { MergeFieldValues, SimilarRow } from '@apart/domain'
 import { AssumptionsService } from '../assumptions/assumptions.service'
 import { GeoService } from '../geo/geo.service'
 import type { ListingPairGap } from '../geo/geo.service'
@@ -214,6 +215,18 @@ function pairsAmong(
   )
 }
 
+/** La description et les photos sont déjà sur la fiche comparée. */
+function comparedValues(values: MergeFieldValues): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(values).filter(
+      ([field, value]) =>
+        field !== 'description' &&
+        field !== 'portalPhotos' &&
+        !isEmptyMergeValue(value)
+    )
+  )
+}
+
 function groupOf(
   rows: readonly GroupRow[],
   hidden: number,
@@ -273,6 +286,7 @@ function groupOf(
         .filter(seller => !isEmptySeller(seller)),
       links,
       counts: { links: links.length, ...counts },
+      values: comparedValues(fields[index]?.values ?? {}),
       hasContact: row.contact !== null,
       filledFields: mergeFilledFields(fields[index]?.values ?? {}),
       createdAt: listing.createdAt,

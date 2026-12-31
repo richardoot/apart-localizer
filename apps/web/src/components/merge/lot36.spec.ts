@@ -100,6 +100,7 @@ const side = (
     agencyRequests: 0,
   },
   priceSource: null,
+  values: {},
   hasContact: false,
   filledFields: 8,
   createdAt: NOW,
@@ -335,20 +336,68 @@ describe('lot 36 : les fiches côte à côte', () => {
     ])
   })
 
-  it('la fiche gardée se change ; une jamais gardée ne reprend pas une suivie', async () => {
+  it('une jamais gardée ne se choisit pas à la place d’une suivie, et c’est dit', async () => {
     const value = group([A, B])
     value.sides[1] = side(B, { status: 'to_validate', neverKept: true })
     const wrapper = await mountComparison(value)
+    const radio = wrapper.get(`input[data-keep="${B}"]`)
+    expect(radio.attributes('disabled')).toBeDefined()
+    expect(
+      wrapper.get(`[id="${radio.attributes('aria-describedby')}"]`).text()
+    ).toBe('Jamais gardée : sera fusionnée dans la fiche suivie.')
+    expect(
+      wrapper.get(`input[data-keep="${A}"]`).attributes('disabled')
+    ).toBeUndefined()
+    expect(wrapper.find('[data-testid="merge-refusal"]').exists()).toBe(false)
+    await wrapper.get('[data-action="merge-group"]').trigger('click')
+    expect(wrapper.emitted('merge')?.[0]).toMatchObject([
+      { keepId: A, absorbedIds: [B] },
+    ])
+  })
+
+  it('à trois, garder une jamais gardée laisse la suivie en dehors', async () => {
+    const value = group([A, B, C])
+    value.sides[1] = side(B, { neverKept: true })
+    value.sides[2] = side(C, { neverKept: true })
+    const wrapper = await mountComparison(value)
     await wrapper.get(`input[data-keep="${B}"]`).setValue()
-    // La raison est dans la barre du bouton grisé, à la place de « Gardée… ».
+    const followed = wrapper.get(`input[data-include="${A}"]`)
+    expect((followed.element as HTMLInputElement).checked).toBe(false)
+    expect(followed.attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-action="merge-group"]').trigger('click')
+    expect(wrapper.emitted('merge')?.[0]).toMatchObject([
+      { keepId: B, absorbedIds: [C] },
+    ])
+  })
+
+  it('un refus reste dit dans la barre du bouton grisé', async () => {
+    const value = group([A, B, C])
+    const wrapper = await mountComparison(value)
+    await wrapper.get(`input[data-include="${B}"]`).setValue(false)
+    await wrapper.get(`input[data-include="${C}"]`).setValue(false)
     const refusal = wrapper.get('[data-testid="merge-refusal"]')
-    expect(refusal.text()).toContain('garde plutôt la fiche suivie')
+    expect(refusal.text()).toContain('au moins une fiche')
     expect(wrapper.find('[data-testid="keep-text"]').exists()).toBe(false)
     const button = wrapper.get('[data-action="merge-group"]')
     expect(button.attributes('aria-describedby')).toBe(refusal.attributes('id'))
     expect(refusal.element.parentElement?.contains(button.element)).toBe(true)
-    await wrapper.get('[data-action="merge-group"]').trigger('click')
+    await button.trigger('click')
     expect(wrapper.emitted('merge')).toBeUndefined()
+  })
+
+  it('dit ce qui manque à la fiche gardée et sera complété', async () => {
+    const value = group([A, B])
+    value.sides[0] = side(A, { photos: [] })
+    value.sides[1] = side(B, { photos: [], values: { cellar: true } })
+    const wrapper = await mountComparison(value)
+    const fills = wrapper.get('[data-testid="merge-fills"]')
+    expect(fills.text()).toContain('sera complété (1)')
+    expect(fills.findAll('li').map(li => li.attributes('data-fill'))).toEqual([
+      'cellar',
+    ])
+    // L'autre fiche gardée : elle a déjà tout.
+    await wrapper.get(`input[data-keep="${B}"]`).setValue()
+    expect(wrapper.find('[data-testid="merge-fills"]').exists()).toBe(false)
   })
 
   it('à trois : une fiche reste dehors, ou est dite un autre bien', async () => {

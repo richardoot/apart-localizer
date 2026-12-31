@@ -9,7 +9,7 @@
     LISTING_STATUS_LABELS,
     MERGED_LISTING_RETENTION_DAYS,
   } from '@apart/contracts'
-  import { formatEuros } from '@apart/domain'
+  import { formatEuros, keepChoiceRefusal } from '@apart/domain'
   import QueryState from '@/components/ui/QueryState.vue'
   import SidePanel from '@/components/ui/SidePanel.vue'
   import UiAlert from '@/components/ui/UiAlert.vue'
@@ -82,6 +82,9 @@
   const sides = computed<ListingMergeSide[]>(() =>
     data.value ? [data.value.keep, data.value.absorb] : []
   )
+  /** Une jamais gardée n'absorbe pas une suivie : le choix n'est pas proposé. */
+  const keepRefusal = (side: ListingMergeSide): string | null =>
+    keepChoiceRefusal(side, sides.value)
   const merges = useListingMerge()
   const action = useAction('La fusion a échoué.')
 
@@ -147,12 +150,13 @@
             <label
               v-for="side in sides"
               :key="side.id"
-              class="grid cursor-pointer gap-1 rounded-xl border px-3.5 py-3"
-              :class="
+              class="grid gap-1 rounded-xl border px-3.5 py-3"
+              :class="[
                 side.id === keepId
                   ? 'border-accent bg-accent-soft'
-                  : 'border-line bg-surface'
-              "
+                  : 'border-line bg-surface',
+                keepRefusal(side) ? 'cursor-not-allowed' : 'cursor-pointer',
+              ]"
               :data-side="side.id"
             >
               <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -162,6 +166,7 @@
                   name="merge-keep"
                   class="size-4 accent-[var(--color-accent)]"
                   :value="side.id"
+                  :disabled="keepRefusal(side) !== null"
                   :data-keep="side.id"
                 />
                 <span class="min-w-0 flex-1 font-semibold">{{
@@ -178,6 +183,12 @@
               <span class="text-sm text-muted">{{
                 mergeSideHistory(side)
               }}</span>
+              <span
+                v-if="keepRefusal(side)"
+                class="text-xs text-muted"
+                data-testid="keep-refusal"
+                >{{ keepRefusal(side) }}</span
+              >
               <span
                 v-if="side.id === data.suggestedKeepId"
                 class="text-xs text-accent"
