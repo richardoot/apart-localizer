@@ -192,7 +192,10 @@ service en ligne. Une annonce sans repère dont seule la commune est connue reç
 intérieur de sa commune (contours importés) ; une annonce sans commune reste à géocoder
 (`geocode:missing`). Sans `import:places`, seuls les contours servent (aucune erreur). Après
 le déploiement du web, la première visite recharge la page une fois pour passer à la nouvelle
-version (service worker, ADR 0022).
+version (service worker, ADR 0022). Le worker prend la main dès son installation (`skipWaiting` et
+`clientsClaim` de `apps/web/vite.config.ts`, vérifiés à la fin du build) ; une application restée
+ouverte cherche une nouvelle version toutes les heures. Sur une saisie en cours, le rechargement
+attend « Mettre à jour ».
 
 ### Exploration par les critères (lot 16)
 

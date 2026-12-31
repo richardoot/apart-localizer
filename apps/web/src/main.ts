@@ -11,7 +11,11 @@ import { useFeedbackStore } from './stores/feedback'
 import { useLeaveGuardStore } from './stores/leave-guard'
 import { createQueryClient } from './lib/query'
 import { installSentry, setSentryUser } from './lib/sentry'
-import { installServiceWorker, sessionStorageOrNull } from './lib/pwa'
+import {
+  installServiceWorker,
+  installStalePageFallback,
+  sessionStorageOrNull,
+} from './lib/pwa'
 // Imported early to validate the environment at startup.
 import './lib/supabase'
 import 'maplibre-gl/dist/maplibre-gl.css'
@@ -51,6 +55,11 @@ auth.initialize().then(() => {
 // la page une fois (lib/pwa.ts), sauf sur une saisie en cours (lot 22).
 // Pas en développement (devOptions désactivé).
 if (import.meta.env.PROD) {
+  let updatePending = false
+  installStalePageFallback(router, {
+    updatePending: () => updatePending,
+    open: path => window.location.assign(path),
+  })
   void import('virtual:pwa-register').then(({ registerSW }) =>
     installServiceWorker({
       register: registerSW,
@@ -61,6 +70,7 @@ if (import.meta.env.PROD) {
       // Lot 22 : jamais de rechargement sur une saisie en cours.
       canReload: () => !useLeaveGuardStore().anyDirty(),
       onDeferred: reload => {
+        updatePending = true
         useFeedbackStore().notify(
           'Une nouvelle version de l’application est prête.',
           {

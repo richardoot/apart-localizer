@@ -1,9 +1,11 @@
 import type { RegisterSWOptions } from 'virtual:pwa-register'
+import type { Router } from 'vue-router'
 
 /**
  * Le service worker de l'application (vite-plugin-pwa, `autoUpdate`) :
  * après un déploiement, la nouvelle version s'installe et prend la main
- * aussitôt (skipWaiting, clientsClaim), mais la page déjà ouverte garde
+ * aussitôt (`skipWaiting` et `clientsClaim` de vite.config.ts, vérifiés sur
+ * le worker construit par scripts/check-build.mjs), mais la page déjà ouverte garde
  * l'ancienne coquille précachée. On la recharge une fois quand le nouveau
  * worker est actif (`onNeedReload`), jamais deux fois de suite : un second
  * signal dans les `RELOAD_GUARD_MS` qui suivent un rechargement est ignoré
@@ -13,7 +15,9 @@ import type { RegisterSWOptions } from 'virtual:pwa-register'
  * Lot 22 : le rechargement passe par la garde des modifications. Si une
  * saisie est en cours (`canReload` faux), il attend : `onDeferred` reçoit
  * de quoi recharger quand le membre le choisit (« Mettre à jour », après la
- * confirmation de la garde).
+ * confirmation de la garde). Pendant cette attente, les pages pas encore
+ * chargées de l'ancienne version n'existent plus : en ouvrir une charge la
+ * nouvelle version (`installStalePageFallback`).
  */
 
 /** La clé (stockage de session) du dernier rechargement dû à une mise à jour. */
@@ -71,6 +75,20 @@ export function installServiceWorker(deps: PwaDeps): unknown {
         void registration.update().catch(() => undefined)
       }, UPDATE_CHECK_MS)
     },
+  })
+}
+
+/**
+ * Une page de l'ancienne version, demandée alors que la nouvelle a pris la
+ * main, ne se charge plus : l'ouvrir par un chargement complet. Sans mise à
+ * jour en attente, l'erreur reste celle du routeur (réseau coupé, etc.).
+ */
+export function installStalePageFallback(
+  router: Pick<Router, 'onError'>,
+  deps: { updatePending: () => boolean; open: (path: string) => void }
+): void {
+  router.onError((_error, to) => {
+    if (deps.updatePending()) deps.open(to.fullPath)
   })
 }
 

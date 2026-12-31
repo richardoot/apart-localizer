@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { RegisterSWOptions } from 'virtual:pwa-register'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import {
   RELOAD_GUARD_KEY,
   RELOAD_GUARD_MS,
   UPDATE_CHECK_MS,
   installServiceWorker,
+  installStalePageFallback,
   sessionStorageOrNull,
   shouldReload,
 } from './pwa'
@@ -113,5 +115,37 @@ describe('lot 22 : jamais de rechargement sur une saisie en cours', () => {
     dirty = false
     options.onNeedReload?.()
     expect(reload).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('page de l’ancienne version, disparue après une mise à jour', () => {
+  async function openMissingPage(pending: boolean) {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        {
+          path: '/taches',
+          component: () => Promise.reject(new Error('fichier absent')),
+        },
+      ],
+    })
+    const open = vi.fn()
+    installStalePageFallback(router, { updatePending: () => pending, open })
+    await router.push('/')
+    await expect(router.push('/taches?filtre=visite')).rejects.toThrow(
+      'fichier absent'
+    )
+    return open
+  }
+
+  it('mise à jour en attente : la page demandée s’ouvre par un chargement complet', async () => {
+    const open = await openMissingPage(true)
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledWith('/taches?filtre=visite')
+  })
+
+  it('sans mise à jour en attente : aucun rechargement', async () => {
+    expect(await openMissingPage(false)).not.toHaveBeenCalled()
   })
 })

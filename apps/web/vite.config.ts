@@ -69,6 +69,12 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // The plugin only sets these two for `autoUpdate` when it injects the
+        // registration itself; with `injectRegister: false` a new version
+        // would wait until every tab of the app is closed.
+        // Checked on the built worker by scripts/check-build.mjs.
+        skipWaiting: true,
+        clientsClaim: true,
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
         // API calls are never served from the cache by the shell's worker.
         navigateFallbackDenylist: [/^\/api/],

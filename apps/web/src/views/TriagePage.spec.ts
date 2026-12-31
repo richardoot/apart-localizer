@@ -114,6 +114,12 @@ vi.mock('@/lib/api', async importOriginal => ({
 
 import TriagePage from './TriagePage.vue'
 
+// La page prépare ses annonces après un court délai (`TRIAGE_SETTLE_MS`), qu'un
+// test lent peut dépasser : l'API factice a toujours une réponse.
+beforeEach(() => {
+  apiMock.listings.complete.mockRejectedValue(new Error('hors ligne'))
+})
+
 const FOUND_ID = '77777777-7777-4777-8777-777777777777'
 const SESSION = '99999999-9999-4999-8999-999999999999'
 const CHLOE = {

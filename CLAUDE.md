@@ -374,7 +374,8 @@ Repères :
   action qui change de carte passe par la garde des modifications.
 - Photos : couverture par `useCovers.ts` (relue avant l'expiration des URL) ; `PortalPhotos.vue`
   charge les images depuis le portail, sans référent.
-- Service worker : `lib/pwa.ts` (rechargement unique après une mise à jour).
+- Service worker : `lib/pwa.ts` (rechargement unique après une mise à jour) ; il prend la main
+  aussitôt, ce que `scripts/check-build.mjs` vérifie sur le build.
 - Requêtes (ADR 0048) : toutes par `apiFetch`, réécriture `/api` de même origine
   (`lib/api-base.ts`) et portier `lib/request-gate.ts` ; relectures réglées dans `lib/query.ts`,
   le retour sur l'onglet ne relit que la cloche et les étapes.
